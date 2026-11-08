@@ -114,6 +114,7 @@ products:
 # CUSTOMERS
 # ------------------------------------------------------------------
 customers:
+  seed: null                        # override.seed > seed > defaults.seed; null inherits
   active_ratio: 0.95
   household_pct: 0.35               # fraction of individuals in multi-person households
 
@@ -122,8 +123,8 @@ customers:
 
   scd2:
     enabled: false                    # enable SCD Type 2 history tracking
-    change_rate: 0.15                # fraction of customers with life event changes
-    max_versions: 4                  # max version rows per customer
+    change_rate: 0.15                # fraction of individuals selected across the observation window
+    max_versions: 4                  # sampled personal versions; household splits can add more
 
 # ------------------------------------------------------------------
 # WISHLISTS

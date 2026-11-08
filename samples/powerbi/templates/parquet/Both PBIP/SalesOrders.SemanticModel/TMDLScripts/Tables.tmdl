@@ -839,13 +839,38 @@ createOrReplace
 		annotation PBI_NavigationStepName = Navigation
 
 	table CustomerProfile
+		description: End-of-window customer snapshot, repeated by CustomerKey for all historical versions. Use CustomerID for entity counts; ProfileAsOfDate is the reference date.
 		lineageTag: e02d81bc-ab02-4df1-a28f-695bd7c941de
+
+		column CustomerID
+			dataType: int64
+			lineageTag: dbbd9bc2-618c-5abd-a861-7a8f04569c6a
+			summarizeBy: none
+			sourceColumn: CustomerID
+
+		column ProfileAsOfDate
+			dataType: dateTime
+			lineageTag: dfbc538e-803a-5930-b6a1-6684c20a7840
+			summarizeBy: none
+			sourceColumn: ProfileAsOfDate
+
+		column ConsentSMS
+			dataType: boolean
+			lineageTag: 63a7d953-db9f-57cc-8fc6-a79cd51c3a83
+			summarizeBy: none
+			sourceColumn: ConsentSMS
+
+		column ConsentCall
+			dataType: boolean
+			lineageTag: 8484d3d3-70b9-5301-901b-401041bccf11
+			summarizeBy: none
+			sourceColumn: ConsentCall
 
 		column CustomerKey
 			dataType: int64
 			formatString: 0
 			lineageTag: 40c5a88a-a8ca-4b62-9725-a452ba99c960
-			summarizeBy: count
+			summarizeBy: none
 			sourceColumn: CustomerKey
 
 			annotation SummarizationSetBy = Automatic
@@ -877,7 +902,7 @@ createOrReplace
 		column NumberOfCars
 			dataType: int64
 			lineageTag: 13f31f87-394b-43bf-b888-66cfd710660f
-			summarizeBy: sum
+			summarizeBy: none
 			sourceColumn: NumberOfCars
 
 			annotation SummarizationSetBy = Automatic
@@ -887,7 +912,7 @@ createOrReplace
 		column CreditScore
 			dataType: int64
 			lineageTag: 5502e7b5-a8fa-43af-8500-215de08df96d
-			summarizeBy: sum
+			summarizeBy: none
 			sourceColumn: CreditScore
 
 			annotation SummarizationSetBy = Automatic
@@ -926,11 +951,11 @@ createOrReplace
 
 			annotation SummarizationSetBy = Automatic
 
-		column DistanceToNearestStoreKm
+		column EstimatedStoreAccessDistanceKm
 			dataType: double
 			lineageTag: e0dbec86-de7e-4aef-bf54-3028c07b1746
-			summarizeBy: sum
-			sourceColumn: DistanceToNearestStoreKm
+			summarizeBy: none
+			sourceColumn: EstimatedStoreAccessDistanceKm
 
 			annotation SummarizationSetBy = Automatic
 
@@ -953,12 +978,12 @@ createOrReplace
 
 			annotation SummarizationSetBy = Automatic
 
-		column OptInMarketing
+		column ConsentEmail
 			dataType: boolean
 			formatString: """TRUE"";""TRUE"";""FALSE"""
 			lineageTag: 8939d37a-ce43-46d4-86ef-84727c5f58ea
 			summarizeBy: none
-			sourceColumn: OptInMarketing
+			sourceColumn: ConsentEmail
 
 			annotation SummarizationSetBy = Automatic
 
@@ -1055,11 +1080,11 @@ createOrReplace
 
 			annotation SummarizationSetBy = Automatic
 
-		column AnnualSpendBucket
+		column EstimatedAnnualSpendBucket
 			dataType: string
 			lineageTag: 4704c3c7-13fd-42dc-8cc9-44f939bcc2f1
 			summarizeBy: none
-			sourceColumn: AnnualSpendBucket
+			sourceColumn: EstimatedAnnualSpendBucket
 
 			annotation SummarizationSetBy = Automatic
 
@@ -1072,21 +1097,21 @@ createOrReplace
 
 			annotation SummarizationSetBy = Automatic
 
-		column RewardPointsBalance
+		column SimulatedRewardPointsBalance
 			dataType: int64
 			formatString: 0
 			lineageTag: 2bb525ba-3a82-4944-82ee-f5f0bac3bac6
-			summarizeBy: sum
-			sourceColumn: RewardPointsBalance
+			summarizeBy: none
+			sourceColumn: SimulatedRewardPointsBalance
 
 			annotation SummarizationSetBy = Automatic
 
-		column AvgOrderFrequencyDays
+		column EstimatedOrderFrequencyDays
 			dataType: int64
 			formatString: 0
 			lineageTag: d0e62fd6-a444-40d8-ab80-c23c9873a506
-			summarizeBy: sum
-			sourceColumn: AvgOrderFrequencyDays
+			summarizeBy: none
+			sourceColumn: EstimatedOrderFrequencyDays
 
 			annotation SummarizationSetBy = Automatic
 
@@ -1094,25 +1119,25 @@ createOrReplace
 			dataType: int64
 			formatString: 0
 			lineageTag: d6eafcf4-e5be-4dff-b870-4f270a269e9f
-			summarizeBy: sum
+			summarizeBy: none
 			sourceColumn: CustomerSatisfactionScore
 
 			annotation SummarizationSetBy = Automatic
 
-		column NPS
+		column RecommendationScore
 			dataType: int64
 			formatString: 0
 			lineageTag: 6a503a6a-5434-4f88-b636-5e846879e3a3
-			summarizeBy: sum
-			sourceColumn: NPS
+			summarizeBy: none
+			sourceColumn: RecommendationScore
 
 			annotation SummarizationSetBy = Automatic
 
-		column CustomerLifetimeValue
+		column EstimatedCustomerValueUSD
 			dataType: double
 			lineageTag: b0a2fa60-f8b7-4376-92f2-91296038b368
-			summarizeBy: sum
-			sourceColumn: CustomerLifetimeValue
+			summarizeBy: none
+			sourceColumn: EstimatedCustomerValueUSD
 
 			annotation SummarizationSetBy = Automatic
 
@@ -2426,13 +2451,26 @@ createOrReplace
 		annotation PBI_NavigationStepName = Navigation
 
 	table OrganizationProfile
+		description: End-of-window customer snapshot, repeated by CustomerKey for all historical versions. Use CustomerID for entity counts; ProfileAsOfDate is the reference date.
 		lineageTag: 7db111d9-3709-453f-8a59-9be2d3d0d438
+
+		column CustomerID
+			dataType: int64
+			lineageTag: eb9070cf-625c-57f4-a378-1161eda580e2
+			summarizeBy: none
+			sourceColumn: CustomerID
+
+		column ProfileAsOfDate
+			dataType: dateTime
+			lineageTag: bcc878fb-be40-5aea-acc6-eba9fc7277e2
+			summarizeBy: none
+			sourceColumn: ProfileAsOfDate
 
 		column CustomerKey
 			dataType: int64
 			formatString: 0
 			lineageTag: 7195838c-f9ea-463f-9b96-a8472b962025
-			summarizeBy: count
+			summarizeBy: none
 			sourceColumn: CustomerKey
 
 			annotation SummarizationSetBy = Automatic
@@ -2456,7 +2494,7 @@ createOrReplace
 		column AnnualRevenue
 			dataType: double
 			lineageTag: ca056f82-e271-4290-b512-51460958086d
-			summarizeBy: sum
+			summarizeBy: none
 			sourceColumn: AnnualRevenue
 
 			annotation SummarizationSetBy = Automatic
@@ -2467,7 +2505,7 @@ createOrReplace
 			dataType: int64
 			formatString: 0
 			lineageTag: 60a47339-4a36-44a3-8345-dcf0c03b733f
-			summarizeBy: sum
+			summarizeBy: none
 			sourceColumn: FoundedYear
 
 			annotation SummarizationSetBy = Automatic
@@ -2533,7 +2571,7 @@ createOrReplace
 			dataType: int64
 			formatString: 0
 			lineageTag: 39114dd5-9fa5-4d55-83b4-79f0644e759d
-			summarizeBy: sum
+			summarizeBy: none
 			sourceColumn: NumberOfEmployees
 
 			annotation SummarizationSetBy = Automatic
@@ -2542,7 +2580,7 @@ createOrReplace
 			dataType: int64
 			formatString: 0
 			lineageTag: 28412fa9-4d82-47ac-830f-cddca41aae71
-			summarizeBy: sum
+			summarizeBy: none
 			sourceColumn: NumberOfLocations
 
 			annotation SummarizationSetBy = Automatic
@@ -2596,11 +2634,11 @@ createOrReplace
 
 			annotation SummarizationSetBy = Automatic
 
-		column AvgOrderValueUSD
+		column EstimatedAvgOrderValueUSD
 			dataType: double
 			lineageTag: 4c196f35-f72e-40b2-896c-ec1297b3dbe5
-			summarizeBy: sum
-			sourceColumn: AvgOrderValueUSD
+			summarizeBy: none
+			sourceColumn: EstimatedAvgOrderValueUSD
 
 			annotation SummarizationSetBy = Automatic
 
@@ -2618,7 +2656,7 @@ createOrReplace
 		column YearsAsCustomer
 			dataType: double
 			lineageTag: 84b96f57-3f59-40f6-9173-dd6a5d73cc45
-			summarizeBy: sum
+			summarizeBy: none
 			sourceColumn: YearsAsCustomer
 
 			annotation SummarizationSetBy = Automatic

@@ -895,6 +895,7 @@ def normalize_customers_config(cfg: Dict[str, Any]) -> Dict[str, Any]:
                 raise ConfigError(f"customers.{pct_key} must be >= 0, got {v}")
             cfg[pct_key] = v
     _coerce_optional_ratio(cfg, "active_ratio", "customers")
+    _coerce_optional_ratio(cfg, "household_pct", "customers")
     return cfg
 
 

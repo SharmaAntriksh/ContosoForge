@@ -1921,7 +1921,7 @@ class TestCustomerGenerator:
             on="CustomerKey", how="left",
         )
         cols = ["TimeZone", "PreferredLanguage", "UrbanRural",
-                "DistanceToNearestStoreKm"]
+                "EstimatedStoreAccessDistanceKm"]
         heads = merged[merged["HouseholdRole"] == "Head"][["HouseholdKey"] + cols]
         heads = heads.rename(columns={c: f"head_{c}" for c in cols})
         members = merged[merged["HouseholdRole"].isin(["Spouse", "Dependent"])].merge(
@@ -2035,11 +2035,11 @@ class TestCustomerGenerator:
         assert (large / large.max()).mean() < ml
 
     def test_spend_and_churn_buckets_populated(self):
-        """AnnualSpendBucket and ChurnRisk populate every tier instead of
+        """EstimatedAnnualSpendBucket and ChurnRisk populate every tier instead of
         collapsing onto Low (AN-10)."""
         cfg = self._minimal_cfg(n=4000)
         _, profile_df, *_ = self._run(cfg)
-        sb = profile_df["AnnualSpendBucket"].value_counts(normalize=True)
+        sb = profile_df["EstimatedAnnualSpendBucket"].value_counts(normalize=True)
         for tier in ("Low", "Medium", "High", "VIP"):
             assert sb.get(tier, 0) > 0.005, f"spend tier {tier} empty"
         cr = profile_df["ChurnRisk"].value_counts(normalize=True)

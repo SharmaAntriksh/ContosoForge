@@ -305,6 +305,17 @@ class _ViewWriter:
         body = self._select(exprs, self.table_ref("Sales"))
         return self._block(["Sales"], body)
 
+    def subscriptions_by_current_attributes(self) -> str:
+        """Lifetime billing keyed to current customer attributes, explicitly named."""
+        self._current_base = "CustomerSubscriptionsByCurrentAttributes"
+        columns = ["b.*", self.col_ref("c", "CustomerID")]
+        for column in ("GeographyKey", "YearlyIncome", "MaritalStatus"):
+            columns.append(f"{self.col_ref('c', column)} AS {self.q(self.resolve_view('Current' + column))}")
+        body = self._select(columns,
+            f"{self.table_ref('CustomerSubscriptions')} AS b\nJOIN {self.table_ref('Customers')} AS c\n"
+            f"  ON {self.col_ref('b', 'CustomerKey')} = {self.col_ref('c', 'CustomerKey')}")
+        return self._block(["CustomerSubscriptions", "Customers"], body)
+
     def sales_from_join(self) -> str:
         self._current_base = "Sales"
         exprs = [self._proj(c) for c in _SALES_COLS]  # keep h/d aliases
@@ -453,6 +464,8 @@ def render_views_sql(
 
     parts.append("-- Pass-through views")
     parts.extend(w.pass_through(t) for t in PASS_THROUGH_VIEWS)
+    parts.append("-- Lifetime subscription activity attributed to current customer attributes")
+    parts.append(w.subscriptions_by_current_attributes())
 
     parts.append("-- Curated analytical dimension views")
     parts.extend(w.projection(view) for view in PUBLISHED_DIMENSION_VIEWS)

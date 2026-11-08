@@ -33,9 +33,7 @@ from src.defaults import (
     CUSTOMER_PERSONAL_EMAIL_DOMAINS as PERSONAL_EMAIL_DOMAINS,
     CUSTOMER_MARITAL_STATUS_LABELS as MARITAL_STATUS_LABELS,
     CUSTOMER_EDUCATION_LABELS as EDUCATION_LABELS,
-    CUSTOMER_EDUCATION_PROBS as EDUCATION_PROBS,
     CUSTOMER_OCCUPATION_LABELS as OCCUPATION_LABELS,
-    CUSTOMER_OCCUPATION_PROBS as OCCUPATION_PROBS,
     CUSTOMER_AGE_MIN_YEARS as AGE_MIN_YEARS,
     CUSTOMER_AGE_MODE_YEARS as AGE_MODE_YEARS,
     CUSTOMER_AGE_MAX_YEARS as AGE_MAX_YEARS,
@@ -60,10 +58,8 @@ from src.defaults import (
     CUSTOMER_HOME_OWNERSHIP_AGE_SHIFT as HOME_OWNERSHIP_AGE_SHIFT,
     CUSTOMER_CAR_LAMBDA_BY_AGE as CAR_LAMBDA_BY_AGE,
     CUSTOMER_ORG_EMAIL_PREFIXES as ORG_EMAIL_PREFIXES,
-    CUSTOMER_REGION_TIMEZONE as _REGION_TIMEZONE,
     CUSTOMER_URBAN_RURAL_LABELS as _URBAN_RURAL_LABELS,
     CUSTOMER_URBAN_RURAL_PROBS as _URBAN_RURAL_PROBS,
-    CUSTOMER_LANGUAGE_BY_REGION as _LANGUAGE_BY_REGION,
     CUSTOMER_HOUSEHOLD_PCT as _HOUSEHOLD_PCT_DEFAULT,
     CUSTOMER_DEPENDENT_INCOME_CAP as _DEPENDENT_INCOME_CAP,
     CUSTOMER_CHUNK_TARGET_ROWS as CHUNK_TARGET_ROWS,
@@ -91,9 +87,13 @@ from src.defaults import (
     CUSTOMER_SPEND_BUCKET_EDGES as SPEND_BUCKET_EDGES,
     CUSTOMER_SPEND_BUCKET_LABELS as SPEND_BUCKET_LABELS,
     CUSTOMER_DISTANCE_BY_AREA,
+    CUSTOMER_WORK_STATUS_LABELS,
+    CUSTOMER_WORK_STATUS_PROBS_BY_AGE,
+    CUSTOMER_LANGUAGE_BY_COUNTRY,
 )
 
 from src.dimensions.customers.helpers import (
+    age_years_at,
     parse_cfg_dates,
     month_index_space,
     month_idx_to_date,
@@ -113,6 +113,7 @@ from src.dimensions.customers.helpers import (
     generate_postal_codes,
 )
 from src.dimensions.customers.org_profile import generate_org_profile
+from src.dimensions.customers.profile_contract import reconcile_household_history, snapshot_profiles
 from src.dimensions.customers.households import assign_households, head_indices_for_members
 from src.dimensions.customers.scd2 import (
     generate_scd2_versions,
@@ -151,24 +152,6 @@ def _build_country_city_pools(geography: pd.DataFrame) -> Dict[str, np.ndarray]:
     countries = geography["Country"].to_numpy().astype(object)
     cities = geography["City"].to_numpy().astype(object)
     return {ctry: cities[countries == ctry] for ctry in np.unique(countries)}
-
-
-def _remap_profiles_to_current_version(customers_df, profile_df, org_profile_df) -> None:
-    """Repoint profile / org-profile CustomerKey at the IsCurrent=1 version's key.
-
-    Profiles are entity-level (one row per customer), but SCD2 reassigns a fresh
-    CustomerKey to every version row. After expansion, repoint each profile at its
-    family's current version via CustomerID. Mutates the profile frames in place.
-    """
-    current_map = (
-        customers_df.loc[customers_df["IsCurrent"] == 1, ["CustomerID", "CustomerKey"]]
-        .set_index("CustomerID")["CustomerKey"]
-    )
-    profile_df["CustomerKey"] = profile_df["CustomerKey"].map(current_map).astype("int64")
-    if not org_profile_df.empty:
-        org_profile_df["CustomerKey"] = (
-            org_profile_df["CustomerKey"].map(current_map).astype("int64")
-        )
 
 
 def _vectorized_cdf_sample(cdfs: np.ndarray, brackets: np.ndarray, u: np.ndarray) -> np.ndarray:
@@ -390,6 +373,17 @@ def _build_demographics(
         _occ_idx = np.clip(_occ_idx, 0, len(_occ_labels) - 1)
         Occupation[person_idx] = _occ_labels[_occ_idx]
 
+        status_probs = np.array(CUSTOMER_WORK_STATUS_PROBS_BY_AGE)[person_age_bracket].copy()
+        advanced = np.isin(_person_edu, ["Masters", "PhD"])
+        student_reduction = np.where(advanced, status_probs[:, 1] * 0.5, 0.0)
+        status_probs[:, 0] += student_reduction
+        status_probs[:, 1] -= student_reduction
+        status_cdf = np.cumsum(status_probs, axis=1)
+        status_cdf[:, -1] = 1.0
+        status = (rng.random(n_person)[:, None] > status_cdf).sum(axis=1)
+        non_employed = status > 0
+        Occupation[person_idx[non_employed]] = CUSTOMER_WORK_STATUS_LABELS[status[non_employed]]
+
     income_raw = generate_correlated_income(
         rng, Education, Occupation, person_mask, N,
         age_bracket=person_age_bracket, region=Region,
@@ -425,7 +419,7 @@ def _build_demographics(
     AgeGroup = np.empty(N, dtype=object)
     AgeGroup[:] = None
     if n_person:
-        idx = np.searchsorted(AGE_GROUP_EDGES, ages_years[person_mask])
+        idx = np.searchsorted(AGE_GROUP_EDGES, ages_years[person_mask], side="right")
         AgeGroup[person_mask] = AGE_GROUP_LABELS[idx]
 
     income_for_grouping = income_raw.astype("float64")
@@ -503,7 +497,7 @@ def _build_demographics(
 def _build_engagement_profile(
     *,
     rng, N, Region, IsOrg, person_mask, n_person, ages_years,
-    end_date, _end_dt64, CustomerStartDate, income_norm, CustomerWeight,
+    end_date, _end_dt64, CustomerStartDate, CustomerEndDate, GeographyKey, geography, income_norm, CustomerWeight,
     CustomerSatisfactionScore, churn_norm, LoyaltyTierKey, tier_keys,
     T, CustomerStartMonth,
 ) -> Dict[str, np.ndarray]:
@@ -528,36 +522,27 @@ def _build_engagement_profile(
             p=_URBAN_RURAL_PROBS["US"],
         )
 
-    TimeZone = np.empty(N, dtype=object)
-    for rc, tz_pool in _REGION_TIMEZONE.items():
-        mask = Region == rc
-        n_rc = int(mask.sum())
-        if n_rc:
-            TimeZone[mask] = rng.choice(tz_pool, size=n_rc)
-    remaining_tz = pd.isna(TimeZone) | (TimeZone == None)  # noqa: E711
-    if remaining_tz.any():
-        TimeZone[remaining_tz] = "America/New_York"
+    TimeZone = (pd.Series(GeographyKey).map(geography.set_index("GeographyKey")["Timezone"])
+                .fillna("UTC").to_numpy(dtype=object) if "Timezone" in geography.columns
+                else np.full(N, "UTC", dtype=object))
 
     # --- Distance to nearest store (correlated with UrbanRural) ---
-    DistanceToNearestStoreKm = np.zeros(N, dtype="float64")
+    EstimatedStoreAccessDistanceKm = np.zeros(N, dtype="float64")
     for area, (lo, hi) in CUSTOMER_DISTANCE_BY_AREA.items():
         mask = UrbanRural == area
         n_a = int(mask.sum())
         if n_a:
-            DistanceToNearestStoreKm[mask] = np.round(
+            EstimatedStoreAccessDistanceKm[mask] = np.round(
                 rng.uniform(lo, hi, size=n_a), 1
             )
 
     # --- Digital & Engagement ---
-    PreferredLanguage = np.empty(N, dtype=object)
-    for rc, lang_pool in _LANGUAGE_BY_REGION.items():
-        mask = Region == rc
-        n_rc = int(mask.sum())
-        if n_rc:
-            PreferredLanguage[mask] = rng.choice(lang_pool, size=n_rc)
-    remaining_lang = pd.isna(PreferredLanguage) | (PreferredLanguage == None)  # noqa: E711
-    if remaining_lang.any():
-        PreferredLanguage[remaining_lang] = "English"
+    # English is the explicit fallback for user-added countries without metadata.
+    PreferredLanguage = np.full(N, "English", dtype=object)
+    country = pd.Series(GeographyKey).map(geography.set_index("GeographyKey")["Country"]).to_numpy()
+    for name, languages in CUSTOMER_LANGUAGE_BY_COUNTRY.items():
+        mask = country == name
+        PreferredLanguage[mask] = rng.choice(languages, size=int(mask.sum()))
 
     age_young = np.zeros(N, dtype="float64")
     if n_person:
@@ -601,9 +586,12 @@ def _build_engagement_profile(
             CUSTOMER_DEVICE_PREF_LABELS, size=n_old, p=CUSTOMER_DEVICE_PROBS_OLD,
         )
 
-    days_back = rng.integers(0, 180, size=N)
-    LastWebVisitDate = pd.to_datetime(end_date) - pd.to_timedelta(days_back, unit="D")
-    LastWebVisitDate = LastWebVisitDate.to_numpy("datetime64[ns]")
+    # Visits model registered-customer engagement, within the last 180 days
+    # of the eligible lifecycle. Prospects/post-churn visitors are not modeled.
+    life_end = np.where(pd.isna(CustomerEndDate), _end_dt64, CustomerEndDate)
+    visit_start = np.maximum(CustomerStartDate, life_end - np.timedelta64(179, "D"))
+    span = (life_end - visit_start).astype("timedelta64[D]").astype("int64")
+    LastWebVisitDate = visit_start + np.floor(rng.random(N) * (span + 1)).astype("timedelta64[D]")
 
     # --- Financial & Behavioral ---
     PreferredPaymentMethod = rng.choice(
@@ -613,7 +601,7 @@ def _build_engagement_profile(
     start_dates_ts = pd.to_datetime(CustomerStartDate)
     days_after_start = rng.integers(0, 90, size=N)
     MemberSinceDate = (start_dates_ts + pd.to_timedelta(days_after_start, unit="D")).to_numpy("datetime64[ns]")
-    MemberSinceDate = np.minimum(MemberSinceDate, _end_dt64)
+    MemberSinceDate = np.minimum(MemberSinceDate, life_end)
 
     IsEmployee = rng.random(N) < 0.02
     IsEmployee[IsOrg] = False
@@ -627,26 +615,26 @@ def _build_engagement_profile(
     # Fixed cut points on spend_score (calibrated to ~40/35/20/5), like
     # IncomeGroup / AgeGroup. The normalization above is data-independent, so a
     # customer's tier is the same regardless of which parallel chunk produced it.
-    AnnualSpendBucket = SPEND_BUCKET_LABELS[
+    EstimatedAnnualSpendBucket = SPEND_BUCKET_LABELS[
         np.searchsorted(SPEND_BUCKET_EDGES, spend_score)
     ]
 
     HasGiftCardBalance = rng.random(N) < 0.15
 
     tier_norm = LoyaltyTierKey.astype("float64") / max(tier_keys.max(), 1)
-    RewardPointsBalance = np.clip(
+    SimulatedRewardPointsBalance = np.clip(
         (tier_norm * 30000 + rng.exponential(5000, size=N)).astype(int),
         0, 50000,
     )
 
-    AvgOrderFrequencyDays = np.clip(
+    EstimatedOrderFrequencyDays = np.clip(
         (90.0 / (CustomerWeight + 0.1) + rng.normal(0, 10, size=N)).astype(int),
         7, 365,
     )
 
     # --- CX analytics ---
     nps_base = (CustomerSatisfactionScore - 1) * 2.5
-    NPS = np.clip(
+    RecommendationScore = np.clip(
         (nps_base + rng.normal(0, 1.0, size=N)).astype(int),
         0, 10,
     )
@@ -658,7 +646,7 @@ def _build_engagement_profile(
         + tenure_months * 20
         + rng.exponential(300, size=N)
     )
-    CustomerLifetimeValue = np.round(np.clip(clv_raw, 50, 100_000), 2)
+    EstimatedCustomerValueUSD = np.round(np.clip(clv_raw, 50, 100_000), 2)
 
     churn_risk_score = (
         0.45 * churn_norm
@@ -673,7 +661,7 @@ def _build_engagement_profile(
     return {
         "UrbanRural": UrbanRural,
         "TimeZone": TimeZone,
-        "DistanceToNearestStoreKm": DistanceToNearestStoreKm,
+        "EstimatedStoreAccessDistanceKm": EstimatedStoreAccessDistanceKm,
         "PreferredLanguage": PreferredLanguage,
         "HasOnlineAccount": HasOnlineAccount,
         "ConsentEmail": ConsentEmail,
@@ -687,13 +675,14 @@ def _build_engagement_profile(
         "PreferredPaymentMethod": PreferredPaymentMethod,
         "MemberSinceDate": MemberSinceDate,
         "IsEmployee": IsEmployee,
-        "AnnualSpendBucket": AnnualSpendBucket,
+        "EstimatedAnnualSpendBucket": EstimatedAnnualSpendBucket,
         "HasGiftCardBalance": HasGiftCardBalance,
-        "RewardPointsBalance": RewardPointsBalance,
-        "AvgOrderFrequencyDays": AvgOrderFrequencyDays,
-        "NPS": NPS,
-        "CustomerLifetimeValue": CustomerLifetimeValue,
+        "SimulatedRewardPointsBalance": SimulatedRewardPointsBalance,
+        "EstimatedOrderFrequencyDays": EstimatedOrderFrequencyDays,
+        "RecommendationScore": RecommendationScore,
+        "EstimatedCustomerValueUSD": EstimatedCustomerValueUSD,
         "ChurnRisk": ChurnRisk,
+        "_SpendScore": spend_score,
     }
 
 
@@ -713,13 +702,24 @@ def _append_gender_code(customers_df: pd.DataFrame) -> None:
 
 
 def generate_synthetic_customers(cfg: Dict, parquet_dims_folder: Path,
-                                  *, _skip_post_phases: bool = False):
+                                  *, _skip_post_phases: bool = False,
+                                  _resolved_seed: int | None = None):
     cust_cfg = cfg.customers
     total_customers = int(cust_cfg.total_customers)
     if total_customers <= 0:
         raise DimensionError("customers.total_customers must be > 0")
 
-    seed = resolve_seed(cfg, cust_cfg, fallback=42)
+    # Logical partitions depend on population size, including when scheduled
+    # serially. Resolve random mode once at the run boundary, never per worker.
+    from src.defaults import CUSTOMER_PARALLEL_THRESHOLD
+    if not _skip_post_phases and total_customers >= CUSTOMER_PARALLEL_THRESHOLD:
+        from multiprocessing import cpu_count
+        workers = cfg.sales.workers
+        return _generate_parallel(
+            cfg, parquet_dims_folder,
+            max(1, int(workers)) if workers is not None else max(1, cpu_count() - 1),
+        )
+    seed = _resolved_seed if _resolved_seed is not None else resolve_seed(cfg, cust_cfg, fallback=42)
     rng = np.random.default_rng(seed)
 
     start_date, end_date = parse_cfg_dates(cfg)
@@ -856,60 +856,6 @@ def generate_synthetic_customers(cfg: Dict, parquet_dims_folder: Path,
     )
 
     # -----------------------------------------------------
-    # Demographics
-    # -----------------------------------------------------
-    BirthDate = np.full(N, np.datetime64("NaT"), dtype="datetime64[ns]")
-    ages_days = np.zeros(N, dtype="int64")
-    person_mask = ~IsOrg
-    n_person = int(person_mask.sum())
-    if n_person:
-        ages_yr = rng.triangular(
-            AGE_MIN_YEARS, AGE_MODE_YEARS, AGE_MAX_YEARS, size=n_person,
-        )
-        ages_days[person_mask] = np.rint(ages_yr * 365.25).astype("int64")
-        anchor = end_date.normalize()
-        dates = anchor - pd.to_timedelta(ages_days[person_mask], unit="D")
-        BirthDate[person_mask] = pd.to_datetime(dates).to_numpy("datetime64[ns]")
-
-    # Age bracket for person rows (0=18-24 .. 5=65+), used to condition demographics
-    ages_years = ages_days / 365.25
-    person_age_bracket = (
-        np.searchsorted(AGE_GROUP_EDGES, ages_years[person_mask])
-        if n_person else np.array([], dtype="int64")
-    )
-    person_idx = np.where(person_mask)[0]
-
-    # --- Conditioned demographics (marital, title, education, income, etc.) ---
-    _demo = _build_demographics(
-        rng=rng, N=N, IsOrg=IsOrg, Region=Region, Gender=Gender,
-        person_mask=person_mask, person_idx=person_idx, n_person=n_person,
-        person_age_bracket=person_age_bracket, ages_years=ages_years,
-    )
-    MaritalStatus = _demo["MaritalStatus"]
-    Title = _demo["Title"]
-    Education = _demo["Education"]
-    Occupation = _demo["Occupation"]
-    YearlyIncome = _demo["YearlyIncome"]
-    income_norm = _demo["income_norm"]
-    IncomeGroup = _demo["IncomeGroup"]
-    children_raw = _demo["children_raw"]
-    TotalChildren = _demo["TotalChildren"]
-    AgeGroup = _demo["AgeGroup"]
-    CreditScore = _demo["CreditScore"]
-    HomeOwnership = _demo["HomeOwnership"]
-    NumberOfCars = _demo["NumberOfCars"]
-
-    PhoneNumber = generate_phone_numbers(rng, N)
-
-    ReferralSource = rng.choice(
-        CUSTOMER_REFERRAL_SOURCE_LABELS, size=N, p=CUSTOMER_REFERRAL_SOURCE_PROBS,
-    )
-
-    PreferredContactMethod = rng.choice(
-        CONTACT_METHOD_LABELS, size=N, p=CONTACT_METHOD_PROBS
-    )
-
-    # -----------------------------------------------------
     # Lifecycle + behavioral knobs
     # -----------------------------------------------------
     lifecycle_cfg = getattr(cust_cfg, "lifecycle", {}) or {}
@@ -921,8 +867,6 @@ def generate_synthetic_customers(cfg: Dict, parquet_dims_folder: Path,
     else:
         initial_active_customers = int(initial_active_raw)
     initial_spread_months = int(lifecycle_cfg.get("initial_spread_months", 3) or 0)
-
-    even_start_months = bool(lifecycle_cfg.get("even_start_months", False))
 
     acquisition_curve = lifecycle_cfg.get("acquisition_curve")
     if acquisition_curve is None:
@@ -966,12 +910,103 @@ def generate_synthetic_customers(cfg: Dict, parquet_dims_folder: Path,
     bias_sigma = float(churn_bias_cfg.get("sigma", 0.5))
     CustomerChurnBias = rng.lognormal(mean=0.0, sigma=bias_sigma, size=N).astype("float64")
 
+    CustomerEndMonth = simulate_end_month(
+        rng=rng,
+        start_month=CustomerStartMonth,
+        churn_bias=CustomerChurnBias,
+        T=T,
+        enable=enable_churn,
+        base_monthly_churn=base_monthly_churn,
+        min_tenure_months=min_tenure_months,
+    )
+
+    CustomerStartDate = month_idx_to_date(start_month0, CustomerStartMonth)
+    # Add random day-of-month offset (0-27 days) so dates aren't always the 1st
+    day_offsets = rng.integers(0, 28, size=N).astype("timedelta64[D]")
+    CustomerStartDate = CustomerStartDate + day_offsets
+    # Clamp to end_date so customers never appear to start past the timeline
+    # (CustomerStartMonth=T-1 + day_offset can otherwise overshoot a mid-month end_date)
+    _end_dt64 = np.datetime64(end_date.normalize().to_datetime64(), "ns")
+    CustomerStartDate = np.clip(CustomerStartDate, np.datetime64(start_date, "ns"), _end_dt64)
+
+    if enable_churn:
+        _cem = pd.to_numeric(CustomerEndMonth, errors="coerce")
+        end_idx = np.where(np.isnan(_cem), -1, _cem).astype(np.int64)
+        has_end = end_idx >= 0
+        CustomerEndDate = np.empty(N, dtype="datetime64[ns]")
+        CustomerEndDate[:] = np.datetime64("NaT")
+        if has_end.any():
+            end_base = month_idx_to_date(start_month0, end_idx[has_end])
+            n_with_end = int(has_end.sum())
+            end_offsets = rng.integers(0, 28, size=n_with_end).astype("timedelta64[D]")
+            CustomerEndDate[has_end] = np.minimum(end_base + end_offsets, _end_dt64)
+    else:
+        CustomerEndDate = np.empty(N, dtype="datetime64[ns]")
+        CustomerEndDate[:] = np.datetime64("NaT")
+
+    # -----------------------------------------------------
+    # Demographics
+    # -----------------------------------------------------
+    BirthDate = np.full(N, np.datetime64("NaT"), dtype="datetime64[ns]")
+    ages_days = np.zeros(N, dtype="int64")
+    person_mask = ~IsOrg
+    n_person = int(person_mask.sum())
+    if n_person:
+        ages_yr = rng.triangular(
+            AGE_MIN_YEARS, AGE_MODE_YEARS, AGE_MAX_YEARS, size=n_person,
+        )
+        ages_days[person_mask] = np.rint(ages_yr * 365.25).astype("int64")
+        anchor = end_date.normalize()
+        dates = anchor - pd.to_timedelta(ages_days[person_mask], unit="D")
+        # Calendar birthdays, including leap-day acquisitions. Adult at acquisition;
+        # ages and demographics are an end-of-window snapshot.
+        latest_dob = (pd.DatetimeIndex(CustomerStartDate[person_mask]) - pd.DateOffset(years=18)).to_numpy()
+        BirthDate[person_mask] = np.minimum(pd.to_datetime(dates).to_numpy("datetime64[ns]"), latest_dob)
+        ages_days[person_mask] = (np.datetime64(end_date, "ns") - BirthDate[person_mask]).astype("timedelta64[D]").astype("int64")
+
+    # Age bracket for person rows (0=18-24 .. 5=65+), used to condition demographics
+    ages_years = age_years_at(BirthDate, end_date)
+    person_age_bracket = (
+        np.searchsorted(AGE_GROUP_EDGES, ages_years[person_mask], side="right")
+        if n_person else np.array([], dtype="int64")
+    )
+    person_idx = np.where(person_mask)[0]
+
+    # --- Conditioned demographics (marital, title, education, income, etc.) ---
+    _demo = _build_demographics(
+        rng=rng, N=N, IsOrg=IsOrg, Region=Region, Gender=Gender,
+        person_mask=person_mask, person_idx=person_idx, n_person=n_person,
+        person_age_bracket=person_age_bracket, ages_years=ages_years,
+    )
+    MaritalStatus = _demo["MaritalStatus"]
+    Title = _demo["Title"]
+    Education = _demo["Education"]
+    Occupation = _demo["Occupation"]
+    YearlyIncome = _demo["YearlyIncome"]
+    income_norm = _demo["income_norm"]
+    IncomeGroup = _demo["IncomeGroup"]
+    children_raw = _demo["children_raw"]
+    TotalChildren = _demo["TotalChildren"]
+    AgeGroup = _demo["AgeGroup"]
+    CreditScore = _demo["CreditScore"]
+    HomeOwnership = _demo["HomeOwnership"]
+    NumberOfCars = _demo["NumberOfCars"]
+
+    PhoneNumber = generate_phone_numbers(rng, N)
+
+    ReferralSource = rng.choice(
+        CUSTOMER_REFERRAL_SOURCE_LABELS, size=N, p=CUSTOMER_REFERRAL_SOURCE_PROBS,
+    )
+
+    PreferredContactMethod = rng.choice(
+        CONTACT_METHOD_LABELS, size=N, p=CONTACT_METHOD_PROBS
+    )
+
     # -----------------------------------------------------
     # Loyalty tier + acquisition channel
     # -----------------------------------------------------
     enrich_cfg = cust_cfg.enrichment or {}
     loyalty_cfg = (enrich_cfg.get("loyalty_tier") or {}) if isinstance(enrich_cfg, Mapping) else {}
-    acq_cfg = (enrich_cfg.get("acquisition_channel") or {}) if isinstance(enrich_cfg, Mapping) else {}
 
     loyalty_dim = read_parquet_dim(parquet_dims_folder, "loyalty_tiers")
     acq_dim = read_parquet_dim(parquet_dims_folder, "customer_acquisition_channels")
@@ -1033,40 +1068,8 @@ def generate_synthetic_customers(cfg: Dict, parquet_dims_folder: Path,
     if IsOrg.any():
         CustomerAcquisitionChannelKey[IsOrg] = rng.choice(acq_keys, size=int(IsOrg.sum()), replace=True, p=w_org)
 
-    CustomerEndMonth = simulate_end_month(
-        rng=rng,
-        start_month=CustomerStartMonth,
-        churn_bias=CustomerChurnBias,
-        T=T,
-        enable=enable_churn,
-        base_monthly_churn=base_monthly_churn,
-        min_tenure_months=min_tenure_months,
-    )
-
-    CustomerStartDate = month_idx_to_date(start_month0, CustomerStartMonth)
-    # Add random day-of-month offset (0-27 days) so dates aren't always the 1st
-    day_offsets = rng.integers(0, 28, size=N).astype("timedelta64[D]")
-    CustomerStartDate = CustomerStartDate + day_offsets
-    # Clamp to end_date so customers never appear to start past the timeline
-    # (CustomerStartMonth=T-1 + day_offset can otherwise overshoot a mid-month end_date)
-    _end_dt64 = np.datetime64(end_date.normalize().to_datetime64(), "ns")
-    CustomerStartDate = np.minimum(CustomerStartDate, _end_dt64)
-
-    if enable_churn:
-        _cem = pd.to_numeric(CustomerEndMonth, errors="coerce")
-        end_idx = np.where(np.isnan(_cem), -1, _cem).astype(np.int64)
-        has_end = end_idx >= 0
-        CustomerEndDate = np.empty(N, dtype="datetime64[ns]")
-        CustomerEndDate[:] = np.datetime64("NaT")
-        if has_end.any():
-            end_base = month_idx_to_date(start_month0, end_idx[has_end])
-            n_with_end = int(has_end.sum())
-            end_offsets = rng.integers(0, 28, size=n_with_end).astype("timedelta64[D]")
-            CustomerEndDate[has_end] = np.minimum(end_base + end_offsets, _end_dt64)
-    else:
-        CustomerEndDate = np.empty(N, dtype="datetime64[ns]")
-        CustomerEndDate[:] = np.datetime64("NaT")
-
+    CustomerEndDate = np.where(pd.isna(CustomerEndDate), CustomerEndDate,
+                               np.maximum(CustomerEndDate, CustomerStartDate))
     CustomerType = np.where(IsOrg, "Organization", "Individual")
     CompanyName = np.where(IsOrg, OrgName, None)
 
@@ -1111,39 +1114,6 @@ def generate_synthetic_customers(cfg: Dict, parquet_dims_folder: Path,
     Latitude = np.round(geo_lat + rng.uniform(-_CITY_LATLON_JITTER, _CITY_LATLON_JITTER, size=N), 4)
     Longitude = np.round(geo_lon + rng.uniform(-_CITY_LATLON_JITTER, _CITY_LATLON_JITTER, size=N), 4)
 
-    # --- Engagement / digital / financial / CX columns (all profile-only) ---
-    _eng = _build_engagement_profile(
-        rng=rng, N=N, Region=Region, IsOrg=IsOrg, person_mask=person_mask,
-        n_person=n_person, ages_years=ages_years, end_date=end_date, _end_dt64=_end_dt64,
-        CustomerStartDate=CustomerStartDate, income_norm=income_norm,
-        CustomerWeight=CustomerWeight, CustomerSatisfactionScore=CustomerSatisfactionScore,
-        churn_norm=churn_norm, LoyaltyTierKey=LoyaltyTierKey, tier_keys=tier_keys,
-        T=T, CustomerStartMonth=CustomerStartMonth,
-    )
-    UrbanRural = _eng["UrbanRural"]
-    TimeZone = _eng["TimeZone"]
-    DistanceToNearestStoreKm = _eng["DistanceToNearestStoreKm"]
-    PreferredLanguage = _eng["PreferredLanguage"]
-    HasOnlineAccount = _eng["HasOnlineAccount"]
-    ConsentEmail = _eng["ConsentEmail"]
-    ConsentSMS = _eng["ConsentSMS"]
-    ConsentCall = _eng["ConsentCall"]
-    SocialMediaFollower = _eng["SocialMediaFollower"]
-    AppInstalled = _eng["AppInstalled"]
-    NewsletterFrequency = _eng["NewsletterFrequency"]
-    DevicePreference = _eng["DevicePreference"]
-    LastWebVisitDate = _eng["LastWebVisitDate"]
-    PreferredPaymentMethod = _eng["PreferredPaymentMethod"]
-    MemberSinceDate = _eng["MemberSinceDate"]
-    IsEmployee = _eng["IsEmployee"]
-    AnnualSpendBucket = _eng["AnnualSpendBucket"]
-    HasGiftCardBalance = _eng["HasGiftCardBalance"]
-    RewardPointsBalance = _eng["RewardPointsBalance"]
-    AvgOrderFrequencyDays = _eng["AvgOrderFrequencyDays"]
-    NPS = _eng["NPS"]
-    CustomerLifetimeValue = _eng["CustomerLifetimeValue"]
-    ChurnRisk = _eng["ChurnRisk"]
-
     # =====================================================
     # Household assignment (skipped in parallel chunk mode)
     # =====================================================
@@ -1167,10 +1137,11 @@ def generate_synthetic_customers(cfg: Dict, parquet_dims_folder: Path,
             household_pct=household_pct,
         )
 
-        n_multi = int((HouseholdRole == "Spouse").sum() + (HouseholdRole == "Dependent").sum()
-                      + (HouseholdRole == "Relative").sum())
-        n_households = int(np.max(HouseholdKey))
-        info(f"Households: {n_households} total, {n_multi} customers in multi-person households")
+        _hh_counts = np.bincount(HouseholdKey)
+        n_multi = int((_hh_counts[HouseholdKey[~IsOrg]] > 1).sum())
+        n_households = int(np.unique(HouseholdKey).size)
+        info(f"Households: {n_households} total, {n_multi} individuals in multi-person households "
+             f"({n_multi / max(int((~IsOrg).sum()), 1):.1%} achieved; {household_pct:.1%} requested)")
 
         # Copy head's home address columns to household members. The region- and
         # geography-derived profile columns (UrbanRural/TimeZone/language/distance)
@@ -1179,9 +1150,7 @@ def generate_synthetic_customers(cfg: Dict, parquet_dims_folder: Path,
         moved, head_of = head_indices_for_members(HouseholdKey, HouseholdRole)
         if moved.any():
             for arr in (Region, HomeAddress, PostalCode, Latitude, Longitude,
-                        geo_city, geo_state, CurrentCity,
-                        UrbanRural, TimeZone, PreferredLanguage,
-                        DistanceToNearestStoreKm):
+                        geo_city, geo_state, CurrentCity):
                 arr[moved] = arr[head_of]
 
         # Dependents (18-24, recruited into a head's household) are students /
@@ -1194,6 +1163,47 @@ def generate_synthetic_customers(cfg: Dict, parquet_dims_folder: Path,
         # assign_households may have flipped Single spouses to Married; keep the
         # salutation in step (Ms -> Mrs) so Title matches the final MaritalStatus.
         _reconcile_titles_with_marital(Title, MaritalStatus)
+
+    income_norm = np.clip((np.asarray(YearlyIncome.to_numpy(dtype="float64", na_value=0)) - INCOME_MIN)
+                          / max(INCOME_NORM_REF - INCOME_MIN, 1), 0.0, 1.0)
+    # --- Engagement / digital / financial / CX columns (all profile-only) ---
+    _eng = _build_engagement_profile(
+        rng=rng, N=N, Region=Region, IsOrg=IsOrg, person_mask=person_mask,
+        n_person=n_person, ages_years=ages_years, end_date=end_date, _end_dt64=_end_dt64,
+        CustomerStartDate=CustomerStartDate, CustomerEndDate=CustomerEndDate,
+        GeographyKey=GeographyKey, geography=geography, income_norm=income_norm,
+        CustomerWeight=CustomerWeight, CustomerSatisfactionScore=CustomerSatisfactionScore,
+        churn_norm=churn_norm, LoyaltyTierKey=LoyaltyTierKey, tier_keys=tier_keys,
+        T=T, CustomerStartMonth=CustomerStartMonth,
+    )
+    UrbanRural = _eng["UrbanRural"]
+    TimeZone = _eng["TimeZone"]
+    EstimatedStoreAccessDistanceKm = _eng["EstimatedStoreAccessDistanceKm"]
+    PreferredLanguage = _eng["PreferredLanguage"]
+    HasOnlineAccount = _eng["HasOnlineAccount"]
+    ConsentEmail = _eng["ConsentEmail"]
+    ConsentSMS = _eng["ConsentSMS"]
+    ConsentCall = _eng["ConsentCall"]
+    SocialMediaFollower = _eng["SocialMediaFollower"]
+    AppInstalled = _eng["AppInstalled"]
+    NewsletterFrequency = _eng["NewsletterFrequency"]
+    DevicePreference = _eng["DevicePreference"]
+    LastWebVisitDate = _eng["LastWebVisitDate"]
+    PreferredPaymentMethod = _eng["PreferredPaymentMethod"]
+    MemberSinceDate = _eng["MemberSinceDate"]
+    IsEmployee = _eng["IsEmployee"]
+    EstimatedAnnualSpendBucket = _eng["EstimatedAnnualSpendBucket"]
+    HasGiftCardBalance = _eng["HasGiftCardBalance"]
+    SimulatedRewardPointsBalance = _eng["SimulatedRewardPointsBalance"]
+    EstimatedOrderFrequencyDays = _eng["EstimatedOrderFrequencyDays"]
+    RecommendationScore = _eng["RecommendationScore"]
+    EstimatedCustomerValueUSD = _eng["EstimatedCustomerValueUSD"]
+    ChurnRisk = _eng["ChurnRisk"]
+
+    if not _skip_post_phases:
+        moved, head_of = head_indices_for_members(HouseholdKey, HouseholdRole)
+        for values in (UrbanRural, TimeZone, PreferredLanguage, EstimatedStoreAccessDistanceKm):
+            values[moved] = values[head_of]
 
     # =====================================================
     # Build Customers dataframe (identity + engine + SCD2 tracked cols)
@@ -1267,7 +1277,7 @@ def generate_synthetic_customers(cfg: Dict, parquet_dims_folder: Path,
             "TimeZone": TimeZone[person_mask],
             "BirthCity": BirthCity[person_mask],
             "CurrentCity": CurrentCity[person_mask],
-            "DistanceToNearestStoreKm": DistanceToNearestStoreKm[person_mask],
+            "EstimatedStoreAccessDistanceKm": EstimatedStoreAccessDistanceKm[person_mask],
             "PreferredLanguage": PreferredLanguage[person_mask],
             "HasOnlineAccount": HasOnlineAccount[person_mask],
             "ConsentEmail": ConsentEmail[person_mask],
@@ -1283,14 +1293,16 @@ def generate_synthetic_customers(cfg: Dict, parquet_dims_folder: Path,
             "ReferralSource": ReferralSource[person_mask],
             "MemberSinceDate": pd.to_datetime(MemberSinceDate[person_mask]),
             "IsEmployee": IsEmployee[person_mask],
-            "AnnualSpendBucket": AnnualSpendBucket[person_mask],
+            "EstimatedAnnualSpendBucket": EstimatedAnnualSpendBucket[person_mask],
             "HasGiftCardBalance": HasGiftCardBalance[person_mask],
-            "RewardPointsBalance": RewardPointsBalance[person_mask].astype(np.int32),
-            "AvgOrderFrequencyDays": AvgOrderFrequencyDays[person_mask].astype(np.int32),
+            "SimulatedRewardPointsBalance": SimulatedRewardPointsBalance[person_mask].astype(np.int32),
+            "EstimatedOrderFrequencyDays": EstimatedOrderFrequencyDays[person_mask].astype(np.int32),
             "CustomerSatisfactionScore": CustomerSatisfactionScore[person_mask].astype(np.int32),
-            "NPS": NPS[person_mask].astype(np.int32),
-            "CustomerLifetimeValue": CustomerLifetimeValue[person_mask],
+            "RecommendationScore": RecommendationScore[person_mask].astype(np.int32),
+            "EstimatedCustomerValueUSD": EstimatedCustomerValueUSD[person_mask],
             "ChurnRisk": ChurnRisk[person_mask],
+            "_ProfileIncomeNorm": income_norm[person_mask],
+            "_SpendScore": _eng["_SpendScore"][person_mask],
         }
     )
 
@@ -1333,7 +1345,14 @@ def generate_synthetic_customers(cfg: Dict, parquet_dims_folder: Path,
                 region_pools=_scd2_region_pools,
             )
 
-            _remap_profiles_to_current_version(customers_df, profile_df, org_profile_df)
+
+    if not _skip_post_phases:
+        customers_df = reconcile_household_history(customers_df)
+        _titles = customers_df["Title"].to_numpy(dtype=object).copy()
+        _reconcile_titles_with_marital(_titles, customers_df["MaritalStatus"].to_numpy())
+        customers_df["Title"] = _titles
+        profile_df, org_profile_df = snapshot_profiles(
+            customers_df, profile_df, org_profile_df, geography, end_date)
 
     if not _skip_post_phases:
         # GenderCode is derived only on the full (serial) path. Chunk workers
@@ -1402,11 +1421,9 @@ def _generate_parallel(cfg, parquet_dims_folder: Path, n_workers: int):
         )
 
         chunk_results = []
-        for result in iter_imap_unordered(
-            tasks=tasks,
-            task_fn=customer_chunk_worker,
-            spec=pool_spec,
-        ):
+        results = (map(customer_chunk_worker, tasks) if n_actual_workers == 1 else
+                   iter_imap_unordered(tasks=tasks, task_fn=customer_chunk_worker, spec=pool_spec))
+        for result in results:
             chunk_results.append(result)
 
         chunk_results.sort(key=lambda r: r["chunk_idx"])
@@ -1461,8 +1478,7 @@ def _generate_parallel(cfg, parquet_dims_folder: Path, n_workers: int):
         IsOrg = (customers_df["CustomerType"] == "Organization").to_numpy()
         Gender = customers_df["Gender"].to_numpy()
         GeographyKey = customers_df["GeographyKey"].to_numpy().copy()
-        ages_days_raw = (pd.Timestamp(end_date) - pd.to_datetime(customers_df["DOB"])).dt.days
-        ages_years = (ages_days_raw / 365.25).to_numpy(dtype="float64", na_value=0.0)
+        ages_years = age_years_at(customers_df["DOB"], end_date)
         MaritalStatus = customers_df["MaritalStatus"].to_numpy()
         children_raw = customers_df["NumberOfChildren"].to_numpy(dtype="int64", na_value=0)
 
@@ -1518,7 +1534,7 @@ def _generate_parallel(cfg, parquet_dims_folder: Path, n_workers: int):
             full_city[moved] = full_city[head_of]
             profile_df["CurrentCity"] = full_city[person_mask_p]
             for col in ("UrbanRural", "TimeZone", "PreferredLanguage",
-                        "DistanceToNearestStoreKm"):
+                        "EstimatedStoreAccessDistanceKm"):
                 src = profile_df[col].to_numpy()
                 full = np.empty(N_full, dtype=src.dtype)
                 full[person_mask_p] = src
@@ -1535,10 +1551,11 @@ def _generate_parallel(cfg, parquet_dims_folder: Path, n_workers: int):
         customers_df["YearlyIncome"] = yi_new
         customers_df["IncomeGroup"] = ig_new
 
-        n_multi = int((HouseholdRole == "Spouse").sum() + (HouseholdRole == "Dependent").sum()
-                      + (HouseholdRole == "Relative").sum())
-        n_households = int(np.max(HouseholdKey))
-        info(f"Households: {n_households} total, {n_multi} customers in multi-person households")
+        _hh_counts = np.bincount(HouseholdKey)
+        n_multi = int((_hh_counts[HouseholdKey[~IsOrg]] > 1).sum())
+        n_households = int(np.unique(HouseholdKey).size)
+        info(f"Households: {n_households} total, {n_multi} individuals in multi-person households "
+             f"({n_multi / max(int((~IsOrg).sum()), 1):.1%} achieved; {household_pct:.1%} requested)")
 
         # Generate org_profile (serial, small)
         org_rng = np.random.default_rng(
@@ -1572,7 +1589,7 @@ def _generate_parallel(cfg, parquet_dims_folder: Path, n_workers: int):
         scd2_cfg = getattr(cust_cfg, "scd2", None)
         scd2_enabled = bool(getattr(scd2_cfg, "enabled", False)) if scd2_cfg else False
 
-        if scd2_enabled:
+        if scd2_enabled and scd2_cfg.max_versions > 1 and scd2_cfg.change_rate > 0:
             change_rate = float(getattr(scd2_cfg, "change_rate", 0.15))
             max_versions = int(getattr(scd2_cfg, "max_versions", 4))
 
@@ -1667,11 +1684,17 @@ def _generate_parallel(cfg, parquet_dims_folder: Path, n_workers: int):
                 n_versions = len(customers_df) - N
                 info(f"SCD2: {n_change} customers expanded, {n_versions} version rows added ({len(customers_df)} total)")
 
-                _remap_profiles_to_current_version(customers_df, profile_df, org_profile_df)
 
     finally:
         import shutil
         shutil.rmtree(scratch_dir, ignore_errors=True)
+
+    customers_df = reconcile_household_history(customers_df)
+    _titles = customers_df["Title"].to_numpy(dtype=object).copy()
+    _reconcile_titles_with_marital(_titles, customers_df["MaritalStatus"].to_numpy())
+    customers_df["Title"] = _titles
+    profile_df, org_profile_df = snapshot_profiles(
+        customers_df, profile_df, org_profile_df, geography, end_date)
 
     # GenderCode is derived after all post-phases (household matching consumed the
     # readable Gender labels above; SCD2 carried them through).
@@ -1694,7 +1717,11 @@ def run_customers(cfg: Dict, parquet_folder: Path):
     cust_cfg = cfg.customers
 
     version_cfg = dict(cust_cfg)
-    version_cfg["_schema_version"] = 9  # Stable household/revenue tie ordering
+    version_cfg["_schema_version"] = 11  # Customer semantics and snapshot schema
+    version_cfg["_defaults"] = {
+        "seed": cfg.defaults.seed, "random": cfg.defaults.random,
+        "dates": cfg.defaults.dates.model_dump(),
+    }
     version_cfg["_has_loyalty_tier"] = True
     version_cfg["_has_acquisition_channel"] = True
     version_cfg["_has_customer_profile"] = True
@@ -1703,7 +1730,8 @@ def run_customers(cfg: Dict, parquet_folder: Path):
     version_cfg["_has_customer_base_weight"] = True
     version_cfg["_has_region_weighted_relocation"] = True
 
-    if not should_regenerate("customers", version_cfg, out_path):
+    outputs_exist = profile_out_path.exists() and org_profile_out_path.exists()
+    if not cfg.defaults.random and outputs_exist and not should_regenerate("customers", version_cfg, out_path):
         skip("Customers up-to-date")
         return
 
@@ -1719,7 +1747,7 @@ def run_customers(cfg: Dict, parquet_folder: Path):
         else:
             n_workers = max(1, cpu_count() - 1)
 
-        if N >= CUSTOMER_PARALLEL_THRESHOLD and n_workers >= 2:
+        if N >= CUSTOMER_PARALLEL_THRESHOLD:
             customers_df, profile_df, org_profile_df, _active = _generate_parallel(
                 cfg, parquet_folder, n_workers,
             )
@@ -1735,8 +1763,7 @@ def run_customers(cfg: Dict, parquet_folder: Path):
         info(f"Customers: {len(customers_df):,} rows ({n_ind:,} individual, {n_org:,} org)")
         info(f"Customer Profile: {len(profile_df):,} rows")
 
-        if not org_profile_df.empty:
-            write_parquet_with_date32(org_profile_df, org_profile_out_path, cast_all_datetime=True)
-            info(f"Organization Profile: {len(org_profile_df):,} rows")
+        write_parquet_with_date32(org_profile_df, org_profile_out_path, cast_all_datetime=True)
+        info(f"Organization Profile: {len(org_profile_df):,} rows")
 
     save_version("customers", version_cfg, out_path)

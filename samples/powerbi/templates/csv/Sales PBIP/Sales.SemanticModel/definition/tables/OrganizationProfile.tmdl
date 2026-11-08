@@ -1,5 +1,18 @@
 table OrganizationProfile
+	description: End-of-window customer snapshot, repeated by CustomerKey for all historical versions. Use CustomerID for entity counts; ProfileAsOfDate is the reference date.
 	lineageTag: e8be79cd-70da-4388-bf4d-6b305462aff1
+
+	column CustomerID
+		dataType: int64
+		lineageTag: eb9070cf-625c-57f4-a378-1161eda580e2
+		summarizeBy: none
+		sourceColumn: CustomerID
+
+	column ProfileAsOfDate
+		dataType: dateTime
+		lineageTag: bcc878fb-be40-5aea-acc6-eba9fc7277e2
+		summarizeBy: none
+		sourceColumn: ProfileAsOfDate
 
 	column CustomerKey
 		dataType: int64
@@ -30,7 +43,7 @@ table OrganizationProfile
 		dataType: int64
 		formatString: 0
 		lineageTag: 4f63242c-ea34-42f5-95c0-16b66c91c99d
-		summarizeBy: sum
+		summarizeBy: none
 		sourceColumn: AnnualRevenue
 
 		annotation SummarizationSetBy = Automatic
@@ -39,7 +52,7 @@ table OrganizationProfile
 		dataType: int64
 		formatString: 0
 		lineageTag: 88ae813f-5629-4915-94a0-8e35000aea52
-		summarizeBy: sum
+		summarizeBy: none
 		sourceColumn: FoundedYear
 
 		annotation SummarizationSetBy = Automatic
@@ -48,7 +61,7 @@ table OrganizationProfile
 		dataType: int64
 		formatString: 0
 		lineageTag: 5a9346a8-b6ba-4ca9-9a51-1b6eb295d8df
-		summarizeBy: sum
+		summarizeBy: none
 		sourceColumn: IsPubliclyTraded
 
 		annotation SummarizationSetBy = Automatic
@@ -105,7 +118,7 @@ table OrganizationProfile
 		dataType: int64
 		formatString: 0
 		lineageTag: 475649f1-9dff-4993-91e8-d1f39226aaf1
-		summarizeBy: sum
+		summarizeBy: none
 		sourceColumn: NumberOfEmployees
 
 		annotation SummarizationSetBy = Automatic
@@ -114,7 +127,7 @@ table OrganizationProfile
 		dataType: int64
 		formatString: 0
 		lineageTag: f123a51f-9676-47ea-a193-30eeb0634af2
-		summarizeBy: sum
+		summarizeBy: none
 		sourceColumn: NumberOfLocations
 
 		annotation SummarizationSetBy = Automatic
@@ -163,16 +176,16 @@ table OrganizationProfile
 		dataType: int64
 		formatString: 0
 		lineageTag: 55a86d2b-d126-49f8-995a-cfc3a757cf28
-		summarizeBy: sum
+		summarizeBy: none
 		sourceColumn: HasDedicatedAccountTeam
 
 		annotation SummarizationSetBy = Automatic
 
-	column AvgOrderValueUSD
+	column EstimatedAvgOrderValueUSD
 		dataType: double
 		lineageTag: 41c36015-d8c1-4821-8144-d81d5f175929
-		summarizeBy: sum
-		sourceColumn: AvgOrderValueUSD
+		summarizeBy: none
+		sourceColumn: EstimatedAvgOrderValueUSD
 
 		annotation SummarizationSetBy = Automatic
 
@@ -182,7 +195,7 @@ table OrganizationProfile
 		dataType: int64
 		formatString: 0
 		lineageTag: 3082b442-6b36-4098-875e-2329d8d58c45
-		summarizeBy: sum
+		summarizeBy: none
 		sourceColumn: IsStrategicAccount
 
 		annotation SummarizationSetBy = Automatic
@@ -190,7 +203,7 @@ table OrganizationProfile
 	column YearsAsCustomer
 		dataType: double
 		lineageTag: 9998ea1c-5f70-4edb-81a8-dc2ebacb6e1f
-		summarizeBy: sum
+		summarizeBy: none
 		sourceColumn: YearsAsCustomer
 
 		annotation SummarizationSetBy = Automatic
@@ -209,7 +222,7 @@ table OrganizationProfile
 		dataType: int64
 		formatString: 0
 		lineageTag: 175bb7c8-7021-4e7d-a96d-f90830d4d6cd
-		summarizeBy: sum
+		summarizeBy: none
 		sourceColumn: HasExclusiveDeal
 
 		annotation SummarizationSetBy = Automatic
@@ -228,7 +241,7 @@ table OrganizationProfile
 		source =
 				let
 				    Source = FxReadCSVFile ( "dimensions", "organization_profile" ),
-				    ChangedType = Table.TransformColumnTypes(Source,{{"CustomerKey", Int64.Type}, {"Industry", type text}, {"CompanySize", type text}, {"AnnualRevenue", Int64.Type}, {"FoundedYear", Int64.Type}, {"IsPubliclyTraded", Int64.Type}, {"HeadquarterCountry", type text}, {"Website", type text}, {"OrgDomain", type text}, {"OrgAddress", type text}, {"PrimaryContactName", type text}, {"PrimaryContactRole", type text}, {"NumberOfEmployees", Int64.Type}, {"NumberOfLocations", Int64.Type}, {"ProcurementCycle", type text}, {"ContractType", type text}, {"CreditRating", type text}, {"PaymentTerms", type text}, {"PreferredShippingMethod", type text}, {"HasDedicatedAccountTeam", Int64.Type}, {"AvgOrderValueUSD", type number}, {"IsStrategicAccount", Int64.Type}, {"YearsAsCustomer", type number}, {"SatisfactionTier", type text}, {"HasExclusiveDeal", Int64.Type}, {"ESGRating", type text}})
+				    ChangedType = Table.TransformColumnTypes(Source,{{"CustomerKey", Int64.Type}, {"CustomerID", Int64.Type}, {"ProfileAsOfDate", type date}, {"Industry", type text}, {"CompanySize", type text}, {"AnnualRevenue", Int64.Type}, {"FoundedYear", Int64.Type}, {"IsPubliclyTraded", Int64.Type}, {"HeadquarterCountry", type text}, {"Website", type text}, {"OrgDomain", type text}, {"OrgAddress", type text}, {"PrimaryContactName", type text}, {"PrimaryContactRole", type text}, {"NumberOfEmployees", Int64.Type}, {"NumberOfLocations", Int64.Type}, {"ProcurementCycle", type text}, {"ContractType", type text}, {"CreditRating", type text}, {"PaymentTerms", type text}, {"PreferredShippingMethod", type text}, {"HasDedicatedAccountTeam", Int64.Type}, {"EstimatedAvgOrderValueUSD", type number}, {"IsStrategicAccount", Int64.Type}, {"YearsAsCustomer", type number}, {"SatisfactionTier", type text}, {"HasExclusiveDeal", Int64.Type}, {"ESGRating", type text}})
 				in
 				    ChangedType
 

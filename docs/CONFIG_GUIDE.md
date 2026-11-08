@@ -1,5 +1,11 @@
 # Configuration Reference (`config.yaml`)
 
+Customer seed precedence, household percentage, snapshot dates and schema
+migration are documented in [Customer dimensions](CUSTOMER_DIMENSIONS.md).
+`customers.seed` is optional; null inherits `defaults.seed`, while
+`customers.override.seed` takes precedence over both. `household_pct` is in
+[0, 1] and counts all individuals in multi-person households, including heads.
+
 This guide documents every section and knob in `config.yaml`. Sections are listed in the same order as the config file.
 
 ---
@@ -130,8 +136,9 @@ Customer dimension: demographics, regional distribution, and SCD2 versioning.
 
 | Key | Description | Example |
 |-----|-------------|---------|
+| `customers.seed` | Optional customer seed; null inherits defaults.seed. customers.override.seed takes precedence. | `null` |
 | `customers.active_ratio` | Fraction of customers who are active buyers. Inactive customers exist in the dimension but won't generate sales. | `0.95` |
-| `customers.household_pct` | Fraction of individual customers placed into multi-person households (spouse/dependent matching). 0.35 = 35% of customers share a HouseholdKey. | `0.35` |
+| `customers.household_pct` | Target fraction of individuals in multi-person households, including heads and members. Infeasible targets log achieved participation. | `0.35` |
 | `customers.region_mix` | Regional distribution of customers by weight. Values are relative (auto-normalized to 100%). Accepted keys: `Americas` (aliases: `US`, `USA`), `Europe` (alias: `EU`), `India`, `APAC` (aliases: `Asia`, `Asia-Pacific`). | `{ Americas: 41, Europe: 39, India: 2, APAC: 18 }` |
 | `customers.org_pct` | Percentage of customers that are organizations (B2B accounts) rather than individuals. Organizations get an OrganizationProfile record. | `1` |
 
@@ -140,8 +147,8 @@ Customer dimension: demographics, regional distribution, and SCD2 versioning.
 | Key | Description | Example |
 |-----|-------------|---------|
 | `customers.scd2.enabled` | Enable SCD Type 2 history tracking. Simulates life events (career changes, marriage, relocation) that create new version rows. | `false` |
-| `customers.scd2.change_rate` | Fraction of customers who experience at least one life event change per year. | `0.15` |
-| `customers.scd2.max_versions` | Maximum version rows per customer. | `4` |
+| `customers.scd2.change_rate` | Fraction of individuals selected for personal changes over the observation window. Short histories may have no eligible events. | `0.15` |
+| `customers.scd2.max_versions` | Maximum sampled personal versions per entity. Additional household-boundary splits may exceed this cap. | `4` |
 
 ---
 

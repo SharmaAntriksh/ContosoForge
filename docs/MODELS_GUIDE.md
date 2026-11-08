@@ -1,5 +1,8 @@
 # Models Reference (`models.yaml`)
 
+For customer snapshots, historical attributes, estimated versus realized values,
+and currency/observation-window rules, see [Customer dimensions](CUSTOMER_DIMENSIONS.md).
+
 This file controls product-level sales behavior: basket sizes, pricing dynamics, brand popularity, and return patterns. Unlike `config.yaml` (which controls shape and scale), `models.yaml` controls *how* sales behave at the transaction level.
 
 Business shape (revenue trajectory, customer lifecycle, demand curves) is controlled by the `macro_demand.trend` preset — see [Macro Demand](#macro-demand) below.

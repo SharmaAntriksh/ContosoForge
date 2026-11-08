@@ -205,6 +205,7 @@ class BudgetConfig(_Base):
 # -- Customers --
 
 class CustomersConfig(_Base):
+    seed: Optional[int] = Field(default=None, ge=0)
     total_customers: Optional[int] = None
     active_ratio: float = 0.98
     profile: Optional[str] = None  # DEPRECATED: use models.macro_demand.trend
@@ -227,7 +228,7 @@ class CustomersConfig(_Base):
     # Injected by dimensions_runner
     global_dates: Optional[Any] = None
     # Household grouping: fraction of individual customers in multi-person households
-    household_pct: Optional[float] = None
+    household_pct: Optional[float] = Field(default=None, ge=0, le=1)
     # SCD Type 2 settings (nested block)
     scd2: Optional["CustomersSCD2Config"] = None
 

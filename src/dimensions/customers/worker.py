@@ -27,7 +27,8 @@ def customer_chunk_worker(args: Tuple) -> Dict[str, Any]:
     ) = args
 
     # Chunk-local RNG seed via SeedSequence
-    chunk_seed_val = int(np.random.SeedSequence(seed).spawn(n_chunks)[chunk_idx].entropy)
+    child = np.random.SeedSequence(seed).spawn(n_chunks)[chunk_idx]
+    chunk_seed_val = int(child.generate_state(1, dtype=np.uint32)[0])
 
     # Reconstruct config with chunk-specific overrides
     from src.engine.config.config_schema import AppConfig
@@ -51,7 +52,7 @@ def customer_chunk_worker(args: Tuple) -> Dict[str, Any]:
     from src.dimensions.customers.generator import generate_synthetic_customers
 
     customers_df, profile_df, _org, _active = generate_synthetic_customers(
-        cfg, parquet_dims, _skip_post_phases=True,
+        cfg, parquet_dims, _skip_post_phases=True, _resolved_seed=chunk_seed_val,
     )
 
     # Reassign CustomerKey based on chunk position (will be fixed up after merge)

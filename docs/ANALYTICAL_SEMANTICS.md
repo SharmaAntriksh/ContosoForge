@@ -3,6 +3,10 @@
 This document defines the generator contracts that matter when aggregating the
 model or validating a generated dataset.
 
+See [Customer dimensions](CUSTOMER_DIMENSIONS.md) for identity, end-window
+snapshots, household history, subscription attribution, estimate renames and
+observed customer activity metrics.
+
 ## Monetary fields
 
 - `Sales.UnitPrice`, `Sales.UnitCost`, and `Sales.NetPrice` are **per-unit**

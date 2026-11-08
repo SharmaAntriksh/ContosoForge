@@ -1,11 +1,36 @@
 table CustomerProfile
+	description: End-of-window customer snapshot, repeated by CustomerKey for all historical versions. Use CustomerID for entity counts; ProfileAsOfDate is the reference date.
 	lineageTag: c41d8c0c-3d6f-4182-ac7a-bed71dce4578
+
+	column CustomerID
+		dataType: int64
+		lineageTag: dbbd9bc2-618c-5abd-a861-7a8f04569c6a
+		summarizeBy: none
+		sourceColumn: CustomerID
+
+	column ProfileAsOfDate
+		dataType: dateTime
+		lineageTag: dfbc538e-803a-5930-b6a1-6684c20a7840
+		summarizeBy: none
+		sourceColumn: ProfileAsOfDate
+
+	column ConsentSMS
+		dataType: boolean
+		lineageTag: 63a7d953-db9f-57cc-8fc6-a79cd51c3a83
+		summarizeBy: none
+		sourceColumn: ConsentSMS
+
+	column ConsentCall
+		dataType: boolean
+		lineageTag: 8484d3d3-70b9-5301-901b-401041bccf11
+		summarizeBy: none
+		sourceColumn: ConsentCall
 
 	column CustomerKey
 		dataType: int64
 		formatString: 0
 		lineageTag: 33c6beab-7804-4da9-b534-9dd215d35d18
-		summarizeBy: count
+		summarizeBy: none
 		sourceColumn: CustomerKey
 
 		annotation SummarizationSetBy = Automatic
@@ -38,7 +63,7 @@ table CustomerProfile
 		dataType: int64
 		formatString: 0
 		lineageTag: b5257c5d-e1ca-4b17-abe0-138cdd547786
-		summarizeBy: sum
+		summarizeBy: none
 		sourceColumn: NumberOfCars
 
 		annotation SummarizationSetBy = Automatic
@@ -47,7 +72,7 @@ table CustomerProfile
 		dataType: int64
 		formatString: 0
 		lineageTag: 60f119ce-7f58-4c48-a01d-507662d71f72
-		summarizeBy: sum
+		summarizeBy: none
 		sourceColumn: CreditScore
 
 		annotation SummarizationSetBy = Automatic
@@ -84,11 +109,11 @@ table CustomerProfile
 
 		annotation SummarizationSetBy = Automatic
 
-	column DistanceToNearestStoreKm
+	column EstimatedStoreAccessDistanceKm
 		dataType: double
 		lineageTag: 8f89c43d-5d12-44b2-ae6c-61606b8eaff1
-		summarizeBy: sum
-		sourceColumn: DistanceToNearestStoreKm
+		summarizeBy: none
+		sourceColumn: EstimatedStoreAccessDistanceKm
 
 		annotation SummarizationSetBy = Automatic
 
@@ -106,17 +131,17 @@ table CustomerProfile
 		dataType: int64
 		formatString: 0
 		lineageTag: a3fe26f4-6e43-4049-a084-205ce91a9459
-		summarizeBy: sum
+		summarizeBy: none
 		sourceColumn: HasOnlineAccount
 
 		annotation SummarizationSetBy = Automatic
 
-	column OptInMarketing
+	column ConsentEmail
 		dataType: int64
 		formatString: 0
 		lineageTag: 65bfa4c1-7db5-4c59-be20-2799df957d1b
-		summarizeBy: sum
-		sourceColumn: OptInMarketing
+		summarizeBy: none
+		sourceColumn: ConsentEmail
 
 		annotation SummarizationSetBy = Automatic
 
@@ -124,7 +149,7 @@ table CustomerProfile
 		dataType: int64
 		formatString: 0
 		lineageTag: 82e46134-96dd-48b6-ab72-d5cff46b0f68
-		summarizeBy: sum
+		summarizeBy: none
 		sourceColumn: SocialMediaFollower
 
 		annotation SummarizationSetBy = Automatic
@@ -133,7 +158,7 @@ table CustomerProfile
 		dataType: int64
 		formatString: 0
 		lineageTag: 65a1ec45-fb18-4a13-8ebb-f58440b4434a
-		summarizeBy: sum
+		summarizeBy: none
 		sourceColumn: AppInstalled
 
 		annotation SummarizationSetBy = Automatic
@@ -204,16 +229,16 @@ table CustomerProfile
 		dataType: int64
 		formatString: 0
 		lineageTag: 897777c5-0801-4be0-a3fd-8de2b9c2b4b1
-		summarizeBy: sum
+		summarizeBy: none
 		sourceColumn: IsEmployee
 
 		annotation SummarizationSetBy = Automatic
 
-	column AnnualSpendBucket
+	column EstimatedAnnualSpendBucket
 		dataType: string
 		lineageTag: 65e31181-7381-4872-abb2-ef26fc7873ff
 		summarizeBy: none
-		sourceColumn: AnnualSpendBucket
+		sourceColumn: EstimatedAnnualSpendBucket
 
 		annotation SummarizationSetBy = Automatic
 
@@ -221,26 +246,26 @@ table CustomerProfile
 		dataType: int64
 		formatString: 0
 		lineageTag: b3c4dfa7-9df2-405e-9220-bb926d75fb30
-		summarizeBy: sum
+		summarizeBy: none
 		sourceColumn: HasGiftCardBalance
 
 		annotation SummarizationSetBy = Automatic
 
-	column RewardPointsBalance
+	column SimulatedRewardPointsBalance
 		dataType: int64
 		formatString: 0
 		lineageTag: d89abfed-1247-4d7e-a209-674a139c6ae7
-		summarizeBy: sum
-		sourceColumn: RewardPointsBalance
+		summarizeBy: none
+		sourceColumn: SimulatedRewardPointsBalance
 
 		annotation SummarizationSetBy = Automatic
 
-	column AvgOrderFrequencyDays
+	column EstimatedOrderFrequencyDays
 		dataType: int64
 		formatString: 0
 		lineageTag: 21577d64-d026-43a5-b55c-4f86cc0148d7
-		summarizeBy: sum
-		sourceColumn: AvgOrderFrequencyDays
+		summarizeBy: none
+		sourceColumn: EstimatedOrderFrequencyDays
 
 		annotation SummarizationSetBy = Automatic
 
@@ -248,25 +273,25 @@ table CustomerProfile
 		dataType: int64
 		formatString: 0
 		lineageTag: da1b292e-c689-491d-bc84-5e75481b0520
-		summarizeBy: sum
+		summarizeBy: none
 		sourceColumn: CustomerSatisfactionScore
 
 		annotation SummarizationSetBy = Automatic
 
-	column NPS
+	column RecommendationScore
 		dataType: int64
 		formatString: 0
 		lineageTag: b105861e-8455-441e-be0d-67f30e2a461f
-		summarizeBy: sum
-		sourceColumn: NPS
+		summarizeBy: none
+		sourceColumn: RecommendationScore
 
 		annotation SummarizationSetBy = Automatic
 
-	column CustomerLifetimeValue
+	column EstimatedCustomerValueUSD
 		dataType: double
 		lineageTag: f9534bd6-6d2c-412d-a4c1-2dd730bd1ab8
-		summarizeBy: sum
-		sourceColumn: CustomerLifetimeValue
+		summarizeBy: none
+		sourceColumn: EstimatedCustomerValueUSD
 
 		annotation SummarizationSetBy = Automatic
 
@@ -286,7 +311,7 @@ table CustomerProfile
 		source =
 				let
 				    Source = FxReadCSVFile ( "dimensions", "customer_profile" ),
-				    ChangedType = Table.TransformColumnTypes(Source,{{"CustomerKey", Int64.Type}, {"AgeGroup", type text}, {"Education", type text}, {"Occupation", type text}, {"NumberOfCars", Int64.Type}, {"CreditScore", Int64.Type}, {"UrbanRural", type text}, {"TimeZone", type text}, {"BirthCity", type text}, {"CurrentCity", type text}, {"DistanceToNearestStoreKm", type number}, {"PreferredLanguage", type text}, {"HasOnlineAccount", Int64.Type}, {"OptInMarketing", Int64.Type}, {"SocialMediaFollower", Int64.Type}, {"AppInstalled", Int64.Type}, {"NewsletterFrequency", type text}, {"DevicePreference", type text}, {"LastWebVisitDate", type date}, {"PreferredPaymentMethod", type text}, {"PreferredContactMethod", type text}, {"ReferralSource", type text}, {"MemberSinceDate", type date}, {"IsEmployee", Int64.Type}, {"AnnualSpendBucket", type text}, {"HasGiftCardBalance", Int64.Type}, {"RewardPointsBalance", Int64.Type}, {"AvgOrderFrequencyDays", Int64.Type}, {"CustomerSatisfactionScore", Int64.Type}, {"NPS", Int64.Type}, {"CustomerLifetimeValue", type number}, {"ChurnRisk", type text}})
+				    ChangedType = Table.TransformColumnTypes(Source,{{"CustomerKey", Int64.Type}, {"CustomerID", Int64.Type}, {"ProfileAsOfDate", type date}, {"AgeGroup", type text}, {"Education", type text}, {"Occupation", type text}, {"NumberOfCars", Int64.Type}, {"CreditScore", Int64.Type}, {"UrbanRural", type text}, {"TimeZone", type text}, {"BirthCity", type text}, {"CurrentCity", type text}, {"EstimatedStoreAccessDistanceKm", type number}, {"PreferredLanguage", type text}, {"HasOnlineAccount", Int64.Type}, {"ConsentEmail", Int64.Type}, {"ConsentSMS", Int64.Type}, {"ConsentCall", Int64.Type}, {"SocialMediaFollower", Int64.Type}, {"AppInstalled", Int64.Type}, {"NewsletterFrequency", type text}, {"DevicePreference", type text}, {"LastWebVisitDate", type date}, {"PreferredPaymentMethod", type text}, {"PreferredContactMethod", type text}, {"ReferralSource", type text}, {"MemberSinceDate", type date}, {"IsEmployee", Int64.Type}, {"EstimatedAnnualSpendBucket", type text}, {"HasGiftCardBalance", Int64.Type}, {"SimulatedRewardPointsBalance", Int64.Type}, {"EstimatedOrderFrequencyDays", Int64.Type}, {"CustomerSatisfactionScore", Int64.Type}, {"RecommendationScore", Int64.Type}, {"EstimatedCustomerValueUSD", type number}, {"ChurnRisk", type text}})
 				in
 				    ChangedType
 

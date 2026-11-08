@@ -378,9 +378,10 @@ CUSTOMER_EDUCATION_LABELS = np.array(["High School", "Bachelors", "Masters", "Ph
 CUSTOMER_EDUCATION_PROBS = np.array([0.20, 0.50, 0.25, 0.05])
 
 CUSTOMER_OCCUPATION_LABELS = np.array(
-    ["Professional", "Clerical", "Skilled", "Service", "Executive"]
+    ["Professional", "Clerical", "Skilled", "Service", "Executive", "Student", "Retired", "Unemployed"]
 )
-CUSTOMER_OCCUPATION_PROBS = np.array([0.50, 0.20, 0.15, 0.10, 0.05])
+# Base employment mix; non-employment states use the age-conditioned overlay.
+CUSTOMER_OCCUPATION_PROBS = np.array([0.50, 0.20, 0.15, 0.10, 0.05, 0.0, 0.0, 0.0])
 
 # Customer age (years), sampled from a triangular distribution: a broad
 # working-age population peaking in the late 30s with a realistic, thinning
@@ -472,6 +473,64 @@ CUSTOMER_OCCUPATION_INCOME_MULT = {
     "Skilled":      1.00,
     "Clerical":     0.85,
     "Service":      0.75,
+    "Student":      0.25,
+    "Retired":      0.60,
+    "Unemployed":   0.15,
+}
+
+# Age-conditioned status overlay: employed, student, retired, unemployed.
+# Education further conditions student propensity in the generator.
+CUSTOMER_WORK_STATUS_LABELS = np.array(["Employed", "Student", "Retired", "Unemployed"])
+CUSTOMER_WORK_STATUS_PROBS_BY_AGE = [
+    np.array([0.51, 0.42, 0.00, 0.07]),
+    np.array([0.86, 0.07, 0.00, 0.07]),
+    np.array([0.91, 0.02, 0.00, 0.07]),
+    np.array([0.90, 0.01, 0.02, 0.07]),
+    np.array([0.69, 0.01, 0.24, 0.06]),
+    np.array([0.22, 0.01, 0.73, 0.04]),
+]
+
+CUSTOMER_LANGUAGE_BY_COUNTRY = {
+    "United States": ["English", "English", "English", "Spanish"],
+    "Canada": ["English", "English", "French"],
+    "United Kingdom": ["English"], "Australia": ["English"],
+    "Germany": ["German", "German", "English"],
+    "France": ["French", "French", "English"],
+    "Spain": ["Spanish", "Spanish", "English"],
+    "Italy": ["Italian", "Italian", "English"],
+    "Japan": ["Japanese", "Japanese", "English"],
+    "China": ["Mandarin", "Mandarin", "English"],
+    "India": ["Hindi", "English", "Hindi", "English"],
+    "Netherlands": ["Dutch", "Dutch", "English"],
+    "Sweden": ["Swedish", "Swedish", "English"],
+    "Norway": ["Norwegian", "Norwegian", "English"],
+    "Poland": ["Polish", "Polish", "English"],
+    "Ireland": ["English", "English", "Irish"],
+    "Switzerland": ["German", "French", "Italian", "English"],
+    "Argentina": ["Spanish", "Spanish", "English"],
+    "Austria": ["German", "German", "English"],
+    "Belgium": ["Dutch", "French", "German", "English"],
+    "Brazil": ["Portuguese", "Portuguese", "English"],
+    "Chile": ["Spanish", "Spanish", "English"],
+    "Colombia": ["Spanish", "Spanish", "English"],
+    "Denmark": ["Danish", "Danish", "English"],
+    "Egypt": ["Arabic", "Arabic", "English"],
+    "Hong Kong": ["Cantonese", "Cantonese", "English"],
+    "Indonesia": ["Indonesian", "Indonesian", "English"],
+    "Malaysia": ["Malay", "English", "Mandarin"],
+    "Mexico": ["Spanish", "Spanish", "English"],
+    "New Zealand": ["English", "English", "Maori"],
+    "Nigeria": ["English", "Yoruba", "Hausa", "Igbo"],
+    "Peru": ["Spanish", "Spanish", "Quechua", "English"],
+    "Philippines": ["Filipino", "Filipino", "English"],
+    "Portugal": ["Portuguese", "Portuguese", "English"],
+    "Saudi Arabia": ["Arabic", "Arabic", "English"],
+    "Singapore": ["English", "Mandarin", "Malay", "Tamil"],
+    "South Africa": ["English", "Zulu", "Xhosa", "Afrikaans"],
+    "South Korea": ["Korean", "Korean", "English"],
+    "Taiwan": ["Mandarin", "Mandarin", "English"],
+    "Thailand": ["Thai", "Thai", "English"],
+    "United Arab Emirates": ["Arabic", "English", "Hindi"],
 }
 
 CUSTOMER_INCOME_ROUND_TO = 1_000
@@ -543,10 +602,10 @@ CUSTOMER_EDUCATION_PROBS_BY_AGE = [
 ]
 
 CUSTOMER_OCCUPATION_PROBS_BY_EDUCATION = {
-    "High School":  np.array([0.15, 0.30, 0.30, 0.20, 0.05]),
-    "Bachelors":    np.array([0.50, 0.20, 0.15, 0.10, 0.05]),
-    "Masters":      np.array([0.50, 0.10, 0.10, 0.05, 0.25]),
-    "PhD":          np.array([0.55, 0.05, 0.05, 0.02, 0.33]),
+    "High School":  np.array([0.15, 0.30, 0.30, 0.20, 0.05, 0.0, 0.0, 0.0]),
+    "Bachelors":    np.array([0.50, 0.20, 0.15, 0.10, 0.05, 0.0, 0.0, 0.0]),
+    "Masters":      np.array([0.50, 0.10, 0.10, 0.05, 0.25, 0.0, 0.0, 0.0]),
+    "PhD":          np.array([0.55, 0.05, 0.05, 0.02, 0.33, 0.0, 0.0, 0.0]),
 }
 
 # Poisson lambda for TotalChildren by (marital_status, age_bracket)
@@ -874,6 +933,7 @@ def _validate_probability_arrays() -> None:
 
     # Validate lists of probability arrays
     _PROB_LISTS = {
+        "CUSTOMER_WORK_STATUS_PROBS_BY_AGE": CUSTOMER_WORK_STATUS_PROBS_BY_AGE,
         "CUSTOMER_MARITAL_PROBS_BY_AGE": CUSTOMER_MARITAL_PROBS_BY_AGE,
         "CUSTOMER_EDUCATION_PROBS_BY_AGE": CUSTOMER_EDUCATION_PROBS_BY_AGE,
     }
