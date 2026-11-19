@@ -118,6 +118,28 @@ class TestGenerateScd2Versions:
         result = generate_scd2_versions(rng, base_products, cfg, start, end)
         assert (result["EffectiveStartDate"] >= start).all()
 
+    @pytest.mark.parametrize(("start", "end", "expected"), [
+        ("2023-01-29", "2023-02-28", ["2023-01-29", "2023-02-28"]),
+        ("2024-01-30", "2024-02-29", ["2024-01-30", "2024-02-29"]),
+        ("2024-01-31", "2024-03-31", ["2024-01-31", "2024-02-29", "2024-03-31"]),
+        ("2024-02-29", "2024-03-29", ["2024-02-29", "2024-03-29"]),
+        ("2024-01-31", "2024-02-28", ["2024-01-31"]),
+    ])
+    def test_revisions_keep_calendar_day_when_possible(self, base_products, start, end, expected):
+        from src.dimensions.products.scd2 import generate_scd2_versions
+
+        cfg = SimpleNamespace(revision_frequency=1, max_versions=4, revision_probability=0.99)
+        result = generate_scd2_versions(
+            np.random.default_rng(42), base_products.iloc[:1], cfg,
+            pd.Timestamp(start), pd.Timestamp(end),
+        )
+
+        assert list(result["EffectiveStartDate"]) == list(pd.to_datetime(expected))
+        assert list(result["EffectiveEndDate"].iloc[:-1]) == [
+            date - pd.Timedelta(days=1) for date in pd.to_datetime(expected[1:])
+        ]
+        assert result["IsCurrent"].tolist() == [False] * (len(expected) - 1) + [True]
+
     def test_version_dates_sequential(self, base_products):
         """Within each ProductID, EffectiveStartDate should be non-decreasing."""
         from src.dimensions.products.scd2 import generate_scd2_versions

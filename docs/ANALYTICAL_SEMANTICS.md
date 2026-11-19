@@ -7,16 +7,68 @@ See [Customer dimensions](CUSTOMER_DIMENSIONS.md) for identity, end-window
 snapshots, household history, subscription attribution, estimate renames and
 observed customer activity metrics.
 
-## Monetary fields
+## Sales and returns
+
+### Grain and attribution
+
+- `Sales` and `OrderDetail` each contain one row per sold line, identified by
+  `(OrderNumber, OrderLineNumber)` when order identifiers are available. A
+  dataset that publishes both representations contains the same sales in each.
+- `OrderHeader` contains one row per order. Join it to `OrderDetail` on
+  `OrderNumber` to recover order-level attribution in split output.
+- `Returns` contains one row per return event, identified by
+  `(OrderNumber, OrderLineNumber, ReturnSequence)`. The first two columns link
+  each event to its original sold line. Customer, product, store, and employee
+  keys identify the original sale, including its historical customer and
+  product versions.
+
+### Monetary fields and currency
 
 - `Sales.UnitPrice`, `Sales.UnitCost`, and `Sales.NetPrice` are **per-unit**
   values. Sales line revenue is `NetPrice * Quantity`; line cost is
   `UnitCost * Quantity`.
 - `Sales.DiscountAmount` is a per-unit discount and satisfies
-  `UnitPrice - DiscountAmount = NetPrice` after currency rounding.
-- `Returns.ReturnNetPrice` retains its compatibility name but is a **summable
-  return-event amount**: `Sales.NetPrice * ReturnQuantity`. Sum the field
-  directly; do not multiply it by `ReturnQuantity` again.
+  `UnitPrice - DiscountAmount = NetPrice` after cent rounding.
+- `Returns.ReturnNetPrice` is the positive **return-event amount** calculated
+  from `Sales.NetPrice * ReturnQuantity`. Sum the field directly.
+- Prices are synthetic nominal amounts. The generator assigns the selling
+  store's local `CurrencyKey` and uses the same product-month price schedule
+  across stores without applying FX. Report monetary totals by currency and
+  label them as nominal. A converted total requires an explicit rate, date,
+  and conversion policy.
+- For currency, channel, or promotion analysis, get the attribute from the
+  original sold line or its order header. Returns lacks those keys. Without
+  an explicit sale-line filter, a slicer on those attributes can filter sales
+  while leaving return amounts unchanged.
+
+### Dates, return reasons, and measures
+
+- `OrderDate` defines sale cohorts. `DueDate` and `DeliveryDate` measure line
+  fulfillment. A line is late when `DeliveryDate > DueDate`. `IsOrderDelayed`
+  marks an entire order when any line was late.
+- A `Late delivery` return reason requires that the returned line was late.
+  `Damaged in shipping` is independent of lateness. When none of the configured
+  reasons with positive weight is eligible for a line, the reason is `Other`.
+- `ReturnDate` defines return-event activity and can extend beyond the final
+  sales date. Cohort measures follow the selected sold lines to their later
+  events under an explicit observation cutoff. Recent cohorts can have less
+  follow-up time.
+
+| Measure | Calculation |
+|---|---|
+| Sales lines | Count sold-line rows. |
+| Orders | Count distinct `OrderNumber`. |
+| Sales after discounts | Sum `NetPrice * Quantity`. |
+| Return events | Count return-event rows. |
+| Returned lines | Count distinct returned `(OrderNumber, OrderLineNumber)` pairs. |
+| Returned units | Sum `ReturnQuantity` over eligible return events. |
+| Return amount | Sum `ReturnNetPrice` in the same currency as the sold lines. |
+| Returned-line rate | Returned lines divided by sold lines in the same cohort. |
+| Returned-unit rate | Returned units divided by sold units in the same cohort. |
+
+When calculating sales after returns at line grain, aggregate return amounts
+by `(OrderNumber, OrderLineNumber)` before left-joining them to sold lines.
+Joining raw events repeats sold revenue and quantity on multi-event lines.
 
 ## Dates and customer lifecycle
 

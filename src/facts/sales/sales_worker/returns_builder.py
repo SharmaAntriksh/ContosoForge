@@ -9,6 +9,8 @@ import pyarrow as pa
 from src.defaults import (
     RETURN_REASON_KEYS,
     RETURN_REASON_DEFAULT_WEIGHTS,
+    RETURN_REASON_LATE_DELIVERY_KEY,
+    RETURN_REASON_OTHER_KEY,
     RETURN_REASON_QUALITY_KEYS,
 )
 from src.exceptions import SalesError
@@ -31,10 +33,10 @@ _RETURN_EVENT_SALT = np.uint64(0x8E7040DE00000001)
 RETURNS_REQUIRED_DETAIL_COLS: tuple[str, ...] = (
     "OrderNumber",
     "OrderLineNumber",
+    "DueDate",
     "DeliveryDate",
     "Quantity",
     "NetPrice",
-    "IsOrderDelayed",
     # Snapshot-at-sale dimension keys (carry-through)
     "CustomerKey",
     "ProductKey",
@@ -88,7 +90,6 @@ class ReturnsConfig:
     # Integer-cent (largest-remainder) proration for multi-event returns. Default
     # off reproduces the legacy per-event rounding byte-for-byte.
     reconcile_cents: bool = False
-    logistics_keys: frozenset = frozenset()
     # Fulfillment-friction coupling (recomputed per line from
     # OrderNumber+OrderLineNumber). Defaults 0.0 => no effect (byte-identical to
     # the pre-3.4 behavior for direct/unit construction).
@@ -120,27 +121,47 @@ def _empty_returns_table(so_type: pa.DataType = pa.int32()) -> pa.Table:
     return pa.Table.from_arrays(arrays, schema=schema)
 
 
-def _ontime_reason_probs(reason_probs: np.ndarray, logistics_mask: np.ndarray) -> np.ndarray:
-    """Reason distribution for on-time orders: logistics reasons are invalid, so
-    their weight is zeroed and redistributed.
+def _reason_cdf(weights: np.ndarray) -> np.ndarray:
+    """Normalize cumulative weights while preserving zero-weight intervals."""
+    cdf = np.cumsum(weights, axis=-1)
+    total = cdf[..., -1:].copy()
+    np.divide(cdf, total, out=cdf, where=total > 0)
+    return cdf
 
-    The renormalization residual is placed on the largest NON-logistics slot so
-    logistics reasons stay at exactly 0 (RETURNS-2). Forcing the last slot (as the
-    old CDF boundary guard did) could revive a zeroed logistics reason there — or
-    push it negative and break ``rng.choice``. Falls back to the last slot only in
-    the degenerate case where every reason is a logistics reason.
-    """
-    p = np.asarray(reason_probs, dtype=np.float64).copy()
-    p[logistics_mask] = 0.0
-    s = float(p.sum())
-    if s > 0:
-        p /= s
+
+def _sample_return_reasons(
+    rng: np.random.Generator,
+    reason_keys: np.ndarray,
+    reason_probs: np.ndarray,
+    delivered_late: np.ndarray,
+    quality_mask: np.ndarray,
+    quality_multiplier: np.ndarray | None,
+) -> np.ndarray:
+    late_reason = reason_keys == RETURN_REASON_LATE_DELIVERY_KEY
+    on_time_weights = np.where(late_reason, 0.0, reason_probs)
+    # A row with no eligible positive weights has a zero CDF and selects Other.
+    # This can occur when the configuration gives all weight to Late delivery.
+    keys = np.append(reason_keys, np.int32(RETURN_REASON_OTHER_KEY))
+    draw = rng.random(delivered_late.size)
+
+    if quality_multiplier is None:
+        reason_idx = np.searchsorted(_reason_cdf(reason_probs), draw, side="right")
+        on_time = ~delivered_late
+        reason_idx[on_time] = np.searchsorted(
+            _reason_cdf(on_time_weights), draw[on_time], side="right",
+        )
     else:
-        p = np.full_like(p, 1.0 / max(1, p.size))
-    non_log = np.where(logistics_mask, -np.inf, p)
-    fix = int(np.argmax(non_log)) if np.isfinite(non_log).any() else p.size - 1
-    p[fix] += 1.0 - float(p.sum())
-    return p
+        weights = np.where(delivered_late[:, None], reason_probs, on_time_weights)
+        weights[:, quality_mask] *= quality_multiplier[:, None]
+        # If risk weighting erases all eligible reasons, keep the eligible base
+        # distribution. This must not restore a reason forbidden for the line.
+        zero_weight = ~weights.any(axis=1)
+        weights[zero_weight] = np.where(
+            delivered_late[zero_weight, None], reason_probs, on_time_weights,
+        )
+        reason_idx = (draw[:, None] >= _reason_cdf(weights)).sum(axis=1)
+
+    return keys[reason_idx]
 
 
 def _as_np_i64(x) -> np.ndarray:
@@ -243,9 +264,7 @@ def _validate_cfg(cfg: ReturnsConfig) -> tuple[float, int, int, np.ndarray, np.n
         raise SalesError("ReturnsConfig.reason_probs must be >= 0.")
 
     s = float(rp.sum())
-    if s <= 0.0:
-        rp = np.full_like(rp, 1.0 / rp.size, dtype=np.float64)
-    else:
+    if s > 0.0:
         rp = rp / s
 
     return rr, min_lag, max_lag, rk, rp
@@ -383,7 +402,7 @@ def build_sales_returns_from_detail(
     delivery = _to_np_date_days(delivery_raw)
     qty = qty_all[mask]
     net_price = _as_np_f64(_col_np(detail_cc, "NetPrice"))[mask]
-    is_delayed = _as_np_i32(_col_np(detail_cc, "IsOrderDelayed"))[mask]
+    due = _to_np_date_days(_col_np(detail_cc, "DueDate")[mask])
     friction = friction_all[mask] if friction_all is not None else None
 
     # Snapshot-at-sale dimension keys — pure carry-through (no RNG consumed), so
@@ -511,58 +530,17 @@ def build_sales_returns_from_detail(
     lag = (base_lag + extra_lag).astype("timedelta64[D]")
     ret_date = (delivery_exp + lag).astype("datetime64[D]", copy=False)
 
-    # --- Reason keys (category-aware per event) ---
-    # Logistics reasons (e.g., "Late delivery", "Damaged in shipping") are only
-    # valid for delayed orders. On-time orders get those weights redistributed.
-    reason = np.empty(total_events, dtype=np.int32)
-    _defect_strength = max(0.0, float(cfg.product_defect_reason_strength))
-    _use_product_reasons = (
-        product_defect_risk_by_key is not None
-        and _defect_strength > 0.0
-        and bool(cfg.quality_keys)
+    # Reason eligibility uses the sold line's dates. A late sibling line does
+    # not make this line late, and shipping damage does not depend on lateness.
+    quality_mask = np.array([key in cfg.quality_keys for key in reason_keys], dtype=bool)
+    defect_strength = max(0.0, float(cfg.product_defect_reason_strength))
+    quality_multiplier = None
+    if product_defect_risk_by_key is not None and defect_strength > 0.0 and quality_mask.any():
+        quality_multiplier = np.maximum(0.0, 1.0 + defect_strength * (defect_risk_exp - 1.0))
+    reason = _sample_return_reasons(
+        rng, reason_keys, reason_probs, np.repeat(delivery > due, num_events),
+        quality_mask, quality_multiplier,
     )
-    if _use_product_reasons:
-        # Row-specific reason distributions: defect-prone products increase the
-        # canonical Quality-category weights. Logistics reasons remain forbidden
-        # on on-time orders before each row is renormalized.
-        _probs = np.broadcast_to(reason_probs, (total_events, len(reason_keys))).copy()
-        is_delayed_exp = np.repeat(is_delayed, num_events) > 0
-        if cfg.logistics_keys:
-            logistics_mask = np.array(
-                [k in cfg.logistics_keys for k in reason_keys], dtype=bool,
-            )
-            _probs[np.ix_(~is_delayed_exp, logistics_mask)] = 0.0
-        _quality_mask = np.array(
-            [k in cfg.quality_keys for k in reason_keys], dtype=bool,
-        )
-        _quality_mult = np.maximum(
-            0.0, 1.0 + _defect_strength * (defect_risk_exp - 1.0),
-        )
-        _probs[:, _quality_mask] *= _quality_mult[:, None]
-        _row_sum = _probs.sum(axis=1)
-        _bad = _row_sum <= 0.0
-        if _bad.any():
-            _probs[_bad] = reason_probs
-            _row_sum[_bad] = 1.0
-        _probs /= _row_sum[:, None]
-        _cdf = np.cumsum(_probs, axis=1)
-        _cdf[:, -1] = 1.0
-        _draw = rng.random(total_events)
-        _reason_idx = (_draw[:, None] > _cdf).sum(axis=1)
-        reason[:] = reason_keys[_reason_idx]
-    elif cfg.logistics_keys:
-        logistics_mask = np.array([k in cfg.logistics_keys for k in reason_keys], dtype=bool)
-        probs_ontime = _ontime_reason_probs(reason_probs, logistics_mask)
-
-        is_delayed_exp = np.repeat(is_delayed, num_events) > 0
-        n_delayed = int(is_delayed_exp.sum())
-        n_ontime = total_events - n_delayed
-        if n_delayed > 0:
-            reason[is_delayed_exp] = rng.choice(reason_keys, size=n_delayed, p=reason_probs).astype(np.int32)
-        if n_ontime > 0:
-            reason[~is_delayed_exp] = rng.choice(reason_keys, size=n_ontime, p=probs_ontime).astype(np.int32)
-    else:
-        reason[:] = rng.choice(reason_keys, size=total_events, p=reason_probs).astype(np.int32)
 
     # --- ReturnNetPrice: summable event amount ---
     # Sales.NetPrice is a PER-UNIT value. A return event therefore carries

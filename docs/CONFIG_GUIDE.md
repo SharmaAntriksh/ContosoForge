@@ -126,6 +126,12 @@ Product dimension configuration: pricing, lifecycle, and SCD2 versioning.
 | `products.scd2.price_drift` | Magnitude of price change per revision as a fraction. 0.20 = prices shift up to ~20% per revision. | `0.20` |
 | `products.scd2.max_versions` | Maximum version rows per product. Caps how many historical price points are tracked. | `4` |
 
+The first product version starts on `defaults.dates.start`. Later revisions use the same day of the target month, or its final day if that month is shorter. Changing the date window refreshes the cached product tables.
+
+### Supplier assignment
+
+Set `products.supplier_assignment.enabled` to `false` to link every ProductProfile row to the `Unassigned` supplier (key `0`). This adds one row to Suppliers beyond the configured real supplier count. The unassigned row has no country or reliability score.
+
 ---
 
 ## Customers

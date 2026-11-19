@@ -246,7 +246,6 @@ def _resolve_returns_config(cfg, sales_output, skip_order_cols, models_cfg) -> R
     from src.defaults import (
         RETURN_REASON_KEYS as _RR_KEYS,
         RETURN_REASON_DEFAULT_WEIGHTS as _RR_DEFAULTS,
-        RETURN_REASON_LOGISTICS_KEYS as _RR_LOGISTICS,
     )
     _models_reasons = getattr(_models_returns, "reasons", None)
     if _models_reasons and len(_models_reasons) > 0:
@@ -255,7 +254,6 @@ def _resolve_returns_config(cfg, sales_output, skip_order_cols, models_cfg) -> R
         _weight_overrides = {}
     returns_reason_keys = list(_RR_KEYS)
     returns_reason_probs = [_weight_overrides.get(k, _RR_DEFAULTS[k]) for k in _RR_KEYS]
-    returns_logistics_keys = list(_RR_LOGISTICS)
 
     # Keep "requested" vs "effective" separate so we can warn+continue.
     returns_enabled_requested = bool(returns_enabled)
@@ -284,7 +282,6 @@ def _resolve_returns_config(cfg, sales_output, skip_order_cols, models_cfg) -> R
         returns_lag_mode=returns_lag_mode,
         returns_reason_keys=returns_reason_keys,
         returns_reason_probs=returns_reason_probs,
-        returns_logistics_keys=returns_logistics_keys,
     )
 
 
@@ -862,7 +859,6 @@ def generate_sales_fact(
         returns_split_max_gap=_returns.returns_split_max_gap,
         returns_lag_distribution=_returns.returns_lag_distribution,
         returns_lag_mode=_returns.returns_lag_mode,
-        returns_logistics_keys=_returns.returns_logistics_keys,
         models_cfg=models_cfg,
     )
 

@@ -81,19 +81,13 @@ def generate_scd2_versions(
         first_offsets[row_idx] + (ver_within - 1) * revision_freq,
     )
 
-    # Convert month offsets to dates via pure numpy arithmetic (no Python loop)
-    start_day = min(start_date.day, 28)  # safe day for all months
-    start_year = start_date.year
-    start_month = start_date.month
-    total_month = start_month - 1 + month_offsets  # 0-based months from Jan of start_year
-    eff_years = start_year + total_month // 12
-    eff_months = total_month % 12 + 1  # back to 1-based
-
-    eff_dates = (
-        (eff_years - 1970).astype("datetime64[Y]")
-        + (eff_months - 1).astype("timedelta64[M]")
-        + np.timedelta64(start_day - 1, "D")
-    ).astype("datetime64[D]")
+    # Keep the launch day in each target month, clamping only when that
+    # month is shorter. Offset zero therefore retains the exact launch date.
+    months = np.datetime64(start_date.date(), "M") + month_offsets.astype("timedelta64[M]")
+    month_starts = months.astype("datetime64[D]")
+    month_lengths = (months + np.timedelta64(1, "M")).astype("datetime64[D]") - month_starts
+    day_offsets = np.minimum(start_date.day, month_lengths.astype(np.int64)) - 1
+    eff_dates = month_starts + day_offsets.astype("timedelta64[D]")
 
     # Clip versions that exceed end_date
     end_np = np.datetime64(end_date.date(), "D")

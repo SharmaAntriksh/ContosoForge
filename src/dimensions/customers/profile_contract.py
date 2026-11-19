@@ -37,6 +37,7 @@ def reconcile_household_history(customers: pd.DataFrame) -> pd.DataFrame:
         boundaries = sorted(pd.to_datetime(family["EffectiveStartDate"]).unique())
         records = []
         household_ids = {}
+        departed = set()
         for i, lo in enumerate(boundaries):
             active = family.loc[(family["EffectiveStartDate"] <= lo) & (family["EffectiveEndDate"] >= lo)]
             segment = []
@@ -45,11 +46,19 @@ def reconcile_household_history(customers: pd.DataFrame) -> pd.DataFrame:
                 if i + 1 < len(boundaries):
                     row["EffectiveEndDate"] = min(pd.Timestamp(row["EffectiveEndDate"]),
                                                   pd.Timestamp(boundaries[i + 1]) - pd.Timedelta(days=1))
-                original = initial.loc[row["CustomerID"]]
-                detach = (row["MaritalStatus"] == "Divorced" or
-                          (original["HouseholdRole"] == "Dependent" and
-                           row["MaritalStatus"] != original["MaritalStatus"]))
-                signature = (row["GeographyKey"], row["HomeAddress"], row["CustomerID"] if detach else 0)
+                customer_id = row["CustomerID"]
+                original = initial.loc[customer_id]
+                address = (row["GeographyKey"], row["HomeAddress"])
+                moved = address != (original["GeographyKey"], original["HomeAddress"])
+                dependent_status_changed = (
+                    original["HouseholdRole"] == "Dependent"
+                    and row["MaritalStatus"] != original["MaritalStatus"]
+                )
+                if moved or row["MaritalStatus"] == "Divorced" or dependent_status_changed:
+                    departed.add(customer_id)
+                # Returning to the same address or marital status is not a
+                # modeled reunion with the original household members.
+                signature = (*address, customer_id if customer_id in departed else 0)
                 if signature not in household_ids:
                     household_ids[signature] = next_household
                     next_household += 1

@@ -58,6 +58,7 @@ times, so a household head may join the customer dataset after another member.
 Households share geography, home address, postal code and coordinates. With
 SCD2, relocation and divorce end co-residence for the affected person. A dependent's
 marriage starts a separate household whose partner need not be registered.
+Later marriage or a return to the same address does not rejoin the original household.
 Peer versions split at household boundaries so a remaining partner can become
 Head after the original head departs. scd2.max_versions caps sampled personal
 versions. Additional household splits can take the total above this cap. Personal

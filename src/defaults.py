@@ -1055,24 +1055,24 @@ NS_PER_DAY: int = 86_400_000_000_000
 #  (key, label, category, default_weight)
 # =================================================================
 
+RETURN_REASON_LATE_DELIVERY_KEY = 6
+RETURN_REASON_OTHER_KEY = 8
+
 RETURN_REASONS: tuple[tuple[int, str, str, float], ...] = (
     (1, "Defective",            "Quality",     0.20),
     (2, "Damaged in shipping",  "Logistics",   0.12),
     (3, "Wrong item",           "Fulfillment", 0.14),
     (4, "Not as described",     "Customer",    0.10),
     (5, "No longer needed",     "Customer",    0.14),
-    (6, "Late delivery",        "Logistics",   0.08),
+    (RETURN_REASON_LATE_DELIVERY_KEY, "Late delivery", "Logistics", 0.08),
     (7, "Better price found",   "Customer",    0.07),
-    (8, "Other",                "Other",       0.15),
+    (RETURN_REASON_OTHER_KEY, "Other", "Other", 0.15),
 )
 
 RETURN_REASON_KEYS: tuple[int, ...] = tuple(r[0] for r in RETURN_REASONS)
 RETURN_REASON_LABELS: dict[int, str] = {r[0]: r[1] for r in RETURN_REASONS}
 RETURN_REASON_CATEGORIES: dict[int, str] = {r[0]: r[2] for r in RETURN_REASONS}
 RETURN_REASON_DEFAULT_WEIGHTS: dict[int, float] = {r[0]: r[3] for r in RETURN_REASONS}
-RETURN_REASON_LOGISTICS_KEYS: frozenset[int] = frozenset(
-    r[0] for r in RETURN_REASONS if r[2] == "Logistics"
-)
 RETURN_REASON_QUALITY_KEYS: frozenset[int] = frozenset(
     r[0] for r in RETURN_REASONS if r[2] == "Quality"
 )

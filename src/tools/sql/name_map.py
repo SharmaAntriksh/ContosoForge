@@ -126,7 +126,9 @@ def _checked_map(originals: Iterable[str], case: IdentifierCase, scope: str) -> 
     return out
 
 
-def build_name_map(case: IdentifierCase) -> NameMap:
+def build_name_map(
+    case: IdentifierCase, *, column_overrides: Mapping[str, Iterable[str]] | None = None,
+) -> NameMap:
     """Build the validated name map for ``case``.
 
     Raises :class:`ValidationError` if any table names collide or any table's
@@ -134,6 +136,8 @@ def build_name_map(case: IdentifierCase) -> NameMap:
     is the identity and cannot collide.
     """
     t2c = _table_to_columns()
+    if column_overrides is not None:
+        t2c.update({table: list(cols) for table, cols in column_overrides.items()})
 
     tables = _checked_map(t2c.keys(), case, "table names")
 

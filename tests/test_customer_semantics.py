@@ -265,6 +265,33 @@ def test_known_move_splits_partner_history_without_changing_identity():
     assert result.CustomerKey.is_unique and result.groupby("CustomerID").IsCurrent.sum().eq(1).all()
 
 
+@pytest.mark.parametrize("second_home,second_status", [("Home", "Divorced"), ("Away", "Married")])
+def test_household_departure_survives_remarriage_or_return_to_address(second_home, second_status):
+    start, departure, later = pd.to_datetime(["2024-01-01", "2024-07-01", "2025-01-01"])
+    open_end = pd.Timestamp("2099-12-31")
+    day = pd.Timedelta(days=1)
+    family = pd.DataFrame([
+        (10, 1, start, departure - day, "Home", "Married", "Head"),
+        (10, 2, departure, later - day, second_home, second_status, "Head"),
+        (10, 3, later, open_end, "Home", "Married", "Head"),
+        (20, 1, start, open_end, "Home", "Married", "Spouse"),
+    ], columns=["CustomerID", "VersionNumber", "EffectiveStartDate", "EffectiveEndDate",
+                "HomeAddress", "MaritalStatus", "HouseholdRole"])
+    family = family.assign(
+        HouseholdKey=1, GeographyKey=1, DOB=pd.Timestamp("1980-01-01"),
+        CustomerStartDate=start, CustomerEndDate=pd.NaT,
+    )
+
+    result = reconcile_household_history(family)
+    original = result.loc[result.EffectiveStartDate == start]
+    assert original.HouseholdKey.nunique() == 1
+    departed = result.loc[(result.CustomerID == 10) & (result.EffectiveStartDate >= departure)]
+    assert not departed.HouseholdKey.isin(original.HouseholdKey).any()
+    current = result.loc[result.IsCurrent]
+    assert current.HouseholdKey.nunique() == 2
+    assert current.HouseholdRole.tolist() == ["Head", "Head"]
+
+
 @pytest.mark.parametrize("dialect_name", ["sqlserver", "postgres"])
 def test_subscription_current_attribute_view_preserves_billing(dialect_name):
     from src.tools.sql.dialect import REGISTRY

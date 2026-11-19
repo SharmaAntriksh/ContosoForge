@@ -51,7 +51,6 @@ class ReturnsResolved:
     returns_lag_mode: int
     returns_reason_keys: List[int]
     returns_reason_probs: List[float]
-    returns_logistics_keys: List[int]
 
 
 @dataclass(frozen=True)

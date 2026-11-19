@@ -244,6 +244,8 @@ DIM_SPECS: List[DimensionSpec] = [
         run_fn=run_products,
         deps=("suppliers",),
         force_also=("suppliers",),
+        # The product cache keys on resolved dates. Explicit product rebuilds
+        # only need to force Suppliers alongside Products.
         regenerated_from_return_key="_regenerated",
         outputs_all=("products.parquet", "product_profile.parquet"),
     ),

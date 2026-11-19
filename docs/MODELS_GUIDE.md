@@ -213,11 +213,14 @@ returns.reasons:
 ```
 
 - `key` — integer key written to the `ReturnReasonKey` column (joins to the `ReturnReason` dimension)
-- `weight` — probability of this reason being selected
+- `weight` — relative selection weight among eligible reasons. `Late delivery`
+  applies only when the returned line's delivery date is after its due date.
+  Shipping damage can occur on an on-time line. If eligible reasons have no
+  positive weight, the sampler assigns `Other`.
 
 ### Return timing
 
-Controls the delay between the sale date and the return date.
+Controls the delay between the line's delivery date and the return date.
 
 | Key | Description | Example |
 |-----|-------------|---------|

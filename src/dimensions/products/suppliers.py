@@ -13,6 +13,10 @@ from src.utils.logging_utils import debug, skip, stage
 from src.versioning.version_store import should_regenerate, save_version
 
 
+# Real suppliers use positive keys. Key 0 is reserved for unassigned profiles.
+_NO_SUPPLIER_KEY = 0
+
+
 def _signature(df: pd.DataFrame) -> Dict[str, Any]:
     """Lightweight signature so changes in generation params trigger regeneration."""
     if df.empty:
@@ -157,6 +161,9 @@ def run_suppliers(cfg: Dict[str, Any], parquet_folder: Path) -> None:
     """
     cfg = cfg or {}
     sup_cfg = _as_dict(getattr(cfg, "suppliers", None))
+    products = getattr(cfg, "products", None)
+    assignment = getattr(products, "supplier_assignment", None) or {}
+    include_unassigned = not bool(assignment.get("enabled", True))
 
     parquet_folder = Path(parquet_folder)
     parquet_folder.mkdir(parents=True, exist_ok=True)
@@ -187,6 +194,8 @@ def run_suppliers(cfg: Dict[str, Any], parquet_folder: Path) -> None:
     version_cfg["seed"] = int(seed)
 
     version_cfg["schema_version"] = 1
+    if include_unassigned:
+        version_cfg["include_unassigned"] = True
     version_cfg["_sig"] = {
         "rows": int(num_suppliers),
         "min_key": int(start_key),
@@ -212,6 +221,13 @@ def run_suppliers(cfg: Dict[str, Any], parquet_folder: Path) -> None:
             include_reliability=include_reliability,
             countries=countries,
         )
+        if include_unassigned:
+            unassigned = pd.DataFrame({
+                "SupplierKey": np.array([_NO_SUPPLIER_KEY], dtype=np.int32),
+                "SupplierName": ["Unassigned"],
+                "SupplierType": ["Unassigned"],
+            }).reindex(columns=df.columns)
+            df = pd.concat([df, unassigned], ignore_index=True)
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
     df.to_parquet(

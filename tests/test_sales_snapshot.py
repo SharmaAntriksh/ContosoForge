@@ -53,6 +53,7 @@ pytest.importorskip("pyarrow.parquet")
 import pyarrow.parquet as pq  # noqa: E402
 
 from tests import sales_gen  # noqa: E402
+from src.defaults import RETURN_REASON_LATE_DELIVERY_KEY  # noqa: E402
 
 _SNAPSHOT_FILE = Path(__file__).parent / "_snapshots" / "sales_fact_fingerprints.json"
 
@@ -204,6 +205,20 @@ def _load_csv(*roots: Path) -> pd.DataFrame:
     return pd.concat(frames, ignore_index=True)
 
 
+def _check_packaged_returns(final: Path, sales: pd.DataFrame) -> str:
+    paths = sorted(final.rglob("returns_chunk*.csv"))
+    assert paths, "no packaged return events"
+    returns = pd.concat([pd.read_csv(path, dtype=str) for path in paths], ignore_index=True)
+    sold_lines = sales[_SORT_KEYS + ["DueDate", "DeliveryDate"]]
+    matched = returns.merge(sold_lines, on=_SORT_KEYS, how="left", validate="many_to_one")
+    assert matched["DeliveryDate"].notna().all()
+    late_reason = matched["ReturnReasonKey"] == str(RETURN_REASON_LATE_DELIVERY_KEY)
+    assert late_reason.any()
+    assert (matched.loc[late_reason, "DeliveryDate"] > matched.loc[late_reason, "DueDate"]).all()
+    # Canonical event order within a line before computing its fingerprint.
+    return _fingerprint(returns.sort_values("ReturnSequence", kind="stable"))
+
+
 def _load_delta(*roots: Path) -> pd.DataFrame:
     from deltalake import DeltaTable
     for root in roots:
@@ -265,6 +280,7 @@ def matrix(tmp_path_factory):
         for name, (_mutate, fmt, needs_scd2) in _FIXTURES.items():
             ddir = dims[needs_scd2]
             per_grid: dict[str, str] = {}
+            return_fingerprints: dict[str, str] = {}
             for label, workers, chunk in _GRID:
                 run = base / f"{name}__{label}"
                 scratch, final = run / "s", run / "f"
@@ -277,6 +293,11 @@ def matrix(tmp_path_factory):
                 sales_gen.run_pipeline_stage(run, cfg, only="sales")
                 df = _load_sales_fact(final, scratch, fmt)
                 per_grid[label] = _fingerprint(df)
+                if name == "returns_both_csv":
+                    return_fingerprints[label] = _check_packaged_returns(final, _load_csv(final))
+            if return_fingerprints:
+                a, b = _WORKER_INVARIANT_PAIR
+                assert return_fingerprints[a] == return_fingerprints[b], "Returns depend on worker count"
             results[name] = per_grid
     return results
 

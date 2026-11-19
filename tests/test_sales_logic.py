@@ -93,7 +93,6 @@ from src.facts.sales.sales_worker.returns_builder import (
     RETURNS_SCHEMA,
     ReturnsConfig,
     _empty_returns_table,
-    _ontime_reason_probs,
     build_sales_returns_from_detail,
 )
 from src.facts.sales.sales_worker.schemas import (
@@ -1571,12 +1570,12 @@ def _make_detail_table(n: int = 50) -> pa.Table:
     return pa.table({
         "OrderNumber": pa.array(np.arange(1, n + 1, dtype=np.int32), type=pa.int32()),
         "OrderLineNumber": pa.array(np.ones(n, dtype=np.int32), type=pa.int32()),
+        "DueDate": pa.array(np.full(n, np.datetime64("2023-06-15", "D")), type=pa.date32()),
         "DeliveryDate": pa.array(
             np.array(["2023-06-15"] * n, dtype="datetime64[D]"), type=pa.date32()
         ),
         "Quantity": pa.array(rng.integers(1, 10, size=n, dtype=np.int32), type=pa.int32()),
         "NetPrice": pa.array(rng.uniform(10.0, 100.0, size=n), type=pa.float64()),
-        "IsOrderDelayed": pa.array(rng.integers(0, 2, size=n, dtype=np.int32), type=pa.int32()),
         **dim_keys(n),
     })
 
@@ -1602,12 +1601,12 @@ class TestBuildReturns:
         return pa.table({
             "OrderNumber": pa.array(so, type=pa.int64()),
             "OrderLineNumber": pa.array(np.ones(n, dtype=np.int32), type=pa.int32()),
+            "DueDate": pa.array(np.full(n, np.datetime64("2023-06-15", "D")), type=pa.date32()),
             "DeliveryDate": pa.array(
                 np.array(["2023-06-15"] * n, dtype="datetime64[D]"), type=pa.date32()
             ),
             "Quantity": pa.array(rng.integers(1, 10, size=n, dtype=np.int32), type=pa.int32()),
             "NetPrice": pa.array(rng.uniform(10.0, 100.0, size=n), type=pa.float64()),
-            "IsOrderDelayed": pa.array(np.zeros(n, dtype=np.int32), type=pa.int32()),
             **dim_keys(n),
         })
 
@@ -2197,37 +2196,8 @@ class TestRecomputeABC:
 
 
 # ===================================================================
-# RETURNS-2 (on-time reason probabilities) + CORE-3 (exact row removal)
+# CORE-3 (exact row removal)
 # ===================================================================
-
-class TestOntimeReasonProbs:
-    """RETURNS-2: logistics reasons must stay at exactly 0 for on-time orders,
-    and the distribution must be valid (non-negative, sums to 1)."""
-
-    def test_logistics_stays_zero_and_valid(self):
-        reason_probs = np.array([0.1, 0.2, 0.3, 0.4])
-        # Last reason is logistics — the old boundary guard forced mass onto it.
-        logistics_mask = np.array([False, False, False, True])
-        p = _ontime_reason_probs(reason_probs, logistics_mask)
-        assert p[3] == 0.0                      # logistics slot never revived
-        assert np.all(p >= 0.0)                 # never negative -> rng.choice safe
-        assert abs(float(p.sum()) - 1.0) < 1e-12
-
-    def test_multiple_logistics_including_last(self):
-        reason_probs = np.array([0.25, 0.25, 0.25, 0.25])
-        logistics_mask = np.array([False, True, False, True])
-        p = _ontime_reason_probs(reason_probs, logistics_mask)
-        assert p[1] == 0.0 and p[3] == 0.0
-        assert np.all(p >= 0.0)
-        assert abs(float(p.sum()) - 1.0) < 1e-12
-
-    def test_all_logistics_falls_back_to_uniform(self):
-        reason_probs = np.array([0.5, 0.5])
-        logistics_mask = np.array([True, True])
-        p = _ontime_reason_probs(reason_probs, logistics_mask)
-        assert np.all(p >= 0.0)
-        assert abs(float(p.sum()) - 1.0) < 1e-12
-
 
 class TestRemoveRowsStochastic:
     """CORE-3: must remove exactly `need` rows (loop to completion), not stop

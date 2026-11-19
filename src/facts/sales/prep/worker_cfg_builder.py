@@ -70,7 +70,6 @@ def build_returns_policy(
     returns_split_max_gap,
     returns_lag_distribution,
     returns_lag_mode,
-    returns_logistics_keys,
     models_cfg,
 ):
     """Build the base ``ReturnsConfig`` once in the coordinator (``None`` when
@@ -104,7 +103,6 @@ def build_returns_policy(
         split_max_gap=int(returns_split_max_gap),
         lag_distribution=str(returns_lag_distribution),
         lag_mode=int(returns_lag_mode),
-        logistics_keys=frozenset(returns_logistics_keys or ()),
         friction_return_boost=float(_ff.get("return_prob_boost", 0.0)) if _ff_on else 0.0,
         friction_lag_shorten=float(_ff.get("return_lag_shorten", 0.0)) if _ff_on else 0.0,
         product_return_risk_strength=(

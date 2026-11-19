@@ -140,6 +140,7 @@ def generate_all_create_tables(
     dialect: Dialect = DEFAULT_DIALECT,
     order_id_int64: bool | None = None,
     name_map: "NameMap | None" = None,
+    dimension_schemas: Mapping[str, Schema] | None = None,
 ):
     """
     Writes:
@@ -150,6 +151,8 @@ def generate_all_create_tables(
       - STATIC_SCHEMAS for everything except Sales and Dates
       - get_sales_schema(skip_order_cols) for Sales
       - get_dates_schema(cfg['dates']) for Dates
+
+    An import-time re-render may supply dimension schemas from the CSV package.
     """
     if schema is None:
         schema = dialect.default_schema
@@ -200,7 +203,9 @@ def generate_all_create_tables(
         if table_name in skip_tables:
             continue
 
-        if table_name == "Dates":
+        if dimension_schemas is not None and table_name in dimension_schemas:
+            cols = dimension_schemas[table_name]
+        elif table_name == "Dates":
             dates_cfg = getattr(cfg, "dates", None)
             if dates_cfg is None:
                 raise KeyError("cfg.dates is required to generate Dates schema.")

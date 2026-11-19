@@ -1717,7 +1717,7 @@ def run_customers(cfg: Dict, parquet_folder: Path):
     cust_cfg = cfg.customers
 
     version_cfg = dict(cust_cfg)
-    version_cfg["_schema_version"] = 11  # Customer semantics and snapshot schema
+    version_cfg["_schema_version"] = 12  # Persist household departures across versions
     version_cfg["_defaults"] = {
         "seed": cfg.defaults.seed, "random": cfg.defaults.random,
         "dates": cfg.defaults.dates.model_dump(),

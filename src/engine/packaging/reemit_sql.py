@@ -15,18 +15,22 @@ effective run shape (CLI overrides such as ``--sales-rows`` / ``--skip-order-col
 and the authoritative OrderNumber width) is read from
 ``<run>/config/sql_generation.json``, since the packaged config.yaml is a snapshot
 taken before overrides; runs predating that manifest fall back to config.yaml with
-a warning. The data files are never touched (CSV load is positional).
+a warning. The profile CSV headers identify the schema used by the packaged run.
+The data files are never touched (CSV load is positional).
 """
 from __future__ import annotations
 
+import csv
 from pathlib import Path
 
 from src.engine.config.config import load_config
 from src.exceptions import PackagingError
 from src.tools.sql.dialect import REGISTRY
+from src.tools.sql.generate_create_table_scripts import Schema
 from src.tools.sql.identifier_case import IdentifierCase
 from src.tools.sql.name_map import build_name_map, find_reserved_conflicts
 from src.utils.logging_utils import warn
+from src.utils.static_schemas import STATIC_SCHEMAS, VARCHAR
 
 from .sql_scripts import (
     compose_constraints_sql,
@@ -40,6 +44,43 @@ from .sql_scripts import (
     write_bulk_insert_scripts,
     write_create_table_scripts,
 )
+
+
+_LEGACY_PROFILE_NAMES = {
+    "CustomerProfile": {
+        "EstimatedStoreAccessDistanceKm": "DistanceToNearestStoreKm",
+        "EstimatedAnnualSpendBucket": "AnnualSpendBucket",
+        "SimulatedRewardPointsBalance": "RewardPointsBalance",
+        "EstimatedOrderFrequencyDays": "AvgOrderFrequencyDays",
+        "RecommendationScore": "NPS",
+        "EstimatedCustomerValueUSD": "CustomerLifetimeValue",
+    },
+    "OrganizationProfile": {"EstimatedAvgOrderValueUSD": "AvgOrderValueUSD"},
+}
+
+
+def _profile_schema_overrides(dims_out: Path) -> dict[str, Schema]:
+    """Select legacy profile schemas from the headers consumed by positional loads."""
+    tables = {name.lower(): name for name in _LEGACY_PROFILE_NAMES}
+    overrides = {}
+    for path in dims_out.glob("*.csv"):
+        table = tables.get(path.stem.replace("_", "").lower())
+        if table is None:
+            continue
+        with path.open(encoding="utf-8-sig", newline="") as stream:
+            header = next(csv.reader(stream), [])
+        current = STATIC_SCHEMAS[table]
+        if header == [column for column, _ in current]:
+            continue
+        legacy_names = _LEGACY_PROFILE_NAMES[table]
+        legacy = tuple(
+            (legacy_names.get(column, column), VARCHAR(30, not_null=False) if column == "TimeZone" else spec)
+            for column, spec in current if column not in {"CustomerID", "ProfileAsOfDate"}
+        )
+        if header != [column for column, _ in legacy]:
+            raise PackagingError(f"Unrecognized column order or schema in {path}. Cannot re-render positional load SQL.")
+        overrides[table] = legacy
+    return overrides
 
 
 def _load_sql_generation_manifest(run_dir: Path) -> dict | None:
@@ -67,7 +108,13 @@ def reemit_run_sql(*, run_dir: Path, out_sql_root: Path, case: str) -> None:
     """
     run_dir = Path(run_dir)
     ident = IdentifierCase(str(case).strip().lower())
-    name_map = None if ident is IdentifierCase.PASCAL else build_name_map(ident)
+    dims_out = run_dir / "dimensions"
+    facts_out = run_dir / "facts"
+    dimension_schemas = _profile_schema_overrides(dims_out)
+    name_map = None if ident is IdentifierCase.PASCAL else build_name_map(
+        ident,
+        column_overrides={table: [column for column, _ in cols] for table, cols in dimension_schemas.items()},
+    )
 
     if name_map is not None:
         for dialect in REGISTRY.values():
@@ -108,8 +155,6 @@ def reemit_run_sql(*, run_dir: Path, out_sql_root: Path, case: str) -> None:
         )
 
     sales_cfg = cfg.sales
-    dims_out = run_dir / "dimensions"
-    facts_out = run_dir / "facts"
 
     out_sql_root = Path(out_sql_root)
     out_sql_root.mkdir(parents=True, exist_ok=True)
@@ -120,7 +165,7 @@ def reemit_run_sql(*, run_dir: Path, out_sql_root: Path, case: str) -> None:
     # can promote to BIGINT slightly earlier than the estimate).
     write_create_table_scripts(
         dims_out=dims_out, facts_out=facts_out, sql_root=out_sql_root, cfg=cfg,
-        order_id_int64=order_id_int64, name_map=name_map,
+        order_id_int64=order_id_int64, name_map=name_map, dimension_schemas=dimension_schemas,
     )
     compose_constraints_sql(sql_root=out_sql_root, sales_cfg=sales_cfg, cfg=cfg, name_map=name_map)
     compose_postgres_constraints_sql(sql_root=out_sql_root, sales_cfg=sales_cfg, cfg=cfg, name_map=name_map)

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from hashlib import sha256
 from pathlib import Path
 
 import numpy as np
@@ -7,17 +8,22 @@ import pandas as pd
 
 from src.exceptions import ConfigError, DimensionError
 from src.utils import info, skip, warn
+from src.utils.config_helpers import int_or, str_or
 from src.utils.output_utils import write_parquet_with_date32
-from src.versioning import should_regenerate, save_version
+from src.versioning import delete_version, should_regenerate, save_version
 
 from src.utils.config_precedence import resolve_dates, resolve_seed
 from src.defaults import SCD2_END_OF_TIME
 
-from .contoso_loader import load_contoso_products
+from .contoso_loader import load_contoso_products, resolve_catalog_source
 from .contoso_expander import expand_contoso_products
 from .pricing import apply_product_pricing
-from .product_profile import enrich_products_attributes, apply_post_merge_enrichment
+from .product_profile import (
+    enrich_products_attributes, apply_post_merge_enrichment, _subcategory_source,
+)
 from .scd2 import generate_scd2_versions
+from .static_loader import _file_sha256
+from .suppliers import _NO_SUPPLIER_KEY
 
 
 # ---------------------------------------------------------------------
@@ -45,16 +51,10 @@ def _load_supplier_keys(output_folder: Path) -> np.ndarray:
         raise DimensionError(f"suppliers.parquet missing SupplierKey/Key. Available: {list(sup.columns)}")
 
     keys = pd.to_numeric(sup[key_col], errors="coerce").dropna().astype("int64").to_numpy()
-    keys = np.unique(keys)
+    keys = np.unique(keys[keys > _NO_SUPPLIER_KEY])
     if keys.size == 0:
         raise DimensionError("suppliers.parquet has zero valid SupplierKey values")
-    return np.sort(keys)
-
-
-# Sentinel for products with no supplier assigned. Real SupplierKeys start at
-# 1 (suppliers.start_key default), so 0 is unambiguous and keeps the column
-# non-null to satisfy STATIC_SCHEMAS['ProductProfile'] (SupplierKey INT NOT NULL).
-_NO_SUPPLIER_KEY = 0
+    return keys
 
 
 def _assign_supplier_keys(
@@ -189,6 +189,14 @@ def load_product_dimension(config, output_folder: Path, *, log_skip: bool = True
     # honors the global seed and random mode like every other dimension.
     seed = resolve_seed(config, p, fallback=42)
 
+    # Use the same resolved window for cache invalidation and effective dates.
+    try:
+        start_date, end_date = resolve_dates(config, p, section_name="products")
+    except (KeyError, ValueError, ConfigError):
+        warn("Could not resolve dates for products; using fallback 2020-01-01 to 2025-12-31")
+        start_date = pd.Timestamp("2020-01-01")
+        end_date = pd.Timestamp("2025-12-31")
+
     # Supplier assignment
     sup_cfg = p.get("supplier_assignment") or {}
     sup_enabled = bool(sup_cfg.get("enabled", True))
@@ -196,30 +204,34 @@ def load_product_dimension(config, output_folder: Path, *, log_skip: bool = True
     sup_strategy = str(sup_cfg.get("strategy", "by_base_product")).lower()
 
     supplier_keys = None
-    supplier_sig = None
+    supplier_version = {"enabled": sup_enabled}
     if sup_enabled:
         supplier_keys = _load_supplier_keys(output_folder)
-        supplier_sig = {"n": int(supplier_keys.size), "min": int(supplier_keys.min()), "max": int(supplier_keys.max())}
+        supplier_version.update(
+            strategy=sup_strategy,
+            seed=sup_seed,
+            keys_sha256=sha256(supplier_keys.astype("<i8", copy=False).tobytes()).hexdigest(),
+        )
 
     # Versioning / skip
     parquet_path = output_folder / "products.parquet"
-    version_key = _version_key(p, seed)
+    profile_path = output_folder / "product_profile.parquet"
+    catalog = str_or(p.get("catalog"), "all").strip().lower()
+    catalog_path, source_filter = resolve_catalog_source(catalog)
+    version_key = {
+        **_version_key(p, seed),
+        "dates": (start_date.date().isoformat(), end_date.date().isoformat()),
+        "catalog_source": (catalog_path.name, source_filter, _file_sha256(catalog_path)),
+        "subcategory_sha256": _file_sha256(_subcategory_source(output_folder)),
+        "supplier_assignment": supplier_version,
+    }
 
-    if sup_enabled:
-        version_key = dict(version_key)
-        version_key["supplier_assignment"] = {"enabled": True, "strategy": sup_strategy, "seed": sup_seed}
-        version_key["supplier_sig"] = supplier_sig
-
-    if not should_regenerate("products", version_key, parquet_path):
+    if profile_path.exists() and not should_regenerate("products", version_key, parquet_path):
         if log_skip:
             skip("Products up-to-date")
-        profile_path = output_folder / "product_profile.parquet"
-        profile_df = pd.read_parquet(profile_path) if profile_path.exists() else pd.DataFrame()
-        return pd.read_parquet(parquet_path), profile_df, False
+        return pd.read_parquet(parquet_path), pd.read_parquet(profile_path), False
 
     # Base catalog
-    from src.utils.config_helpers import str_or
-    catalog = str_or(p.get("catalog"), "all").strip().lower()
     base_df = load_contoso_products(output_folder, catalog=catalog)
     base_count = int(len(base_df))
 
@@ -263,7 +275,6 @@ def load_product_dimension(config, output_folder: Path, *, log_skip: bool = True
 
     sales_cfg = getattr(config, "sales", None)
     configured_workers = getattr(sales_cfg, "workers", None) if sales_cfg else None
-    from src.utils.config_helpers import int_or
     n_workers = max(1, int_or(configured_workers, cpu_count() - 1))
 
     if len(df) >= PRODUCT_PARALLEL_THRESHOLD and n_workers >= 2:
@@ -303,14 +314,6 @@ def load_product_dimension(config, output_folder: Path, *, log_skip: bool = True
     df["ProductID"] = df["ProductKey"].copy()
     df["VersionNumber"] = np.ones(N, dtype=np.int32)
 
-    # Resolve date range for SCD2 effective dates
-    try:
-        start_date, end_date = resolve_dates(config, p, section_name="products")
-    except (KeyError, ValueError, ConfigError):
-        warn("Could not resolve dates for products; using fallback 2020-01-01 to 2025-12-31")
-        start_date = pd.Timestamp("2020-01-01")
-        end_date = pd.Timestamp("2025-12-31")
-
     df["EffectiveStartDate"] = start_date
     df["EffectiveEndDate"] = SCD2_END_OF_TIME
     df["IsCurrent"] = np.ones(N, dtype=bool)
@@ -343,7 +346,9 @@ def load_product_dimension(config, output_folder: Path, *, log_skip: bool = True
     # -----------------------------------------------------------------
     products_df, profile_df = _split_products_and_profile(df)
 
-    profile_path = output_folder / "product_profile.parquet"
+    # Invalidate the old stamp before replacing either half of the pair so
+    # a retry with the prior config also rebuilds after an interrupted write.
+    delete_version("products")
     write_parquet_with_date32(products_df, parquet_path, cast_all_datetime=True)
     write_parquet_with_date32(profile_df, profile_path, cast_all_datetime=True)
 

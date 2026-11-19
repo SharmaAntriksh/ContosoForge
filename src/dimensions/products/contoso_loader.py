@@ -1,4 +1,3 @@
-import numpy as np
 import pandas as pd
 from pathlib import Path
 
@@ -7,6 +6,10 @@ from src.utils.logging_utils import info, warn
 from .contoso_expander import _stratified_trim_indices
 
 _SOURCE_DIR = Path("data/contoso_products")
+_CATALOG_SOURCES = {
+    "contoso": ("contoso_products.parquet", "Contoso"),
+    "synthetic": ("synthetic_products.parquet", "Synthetic"),
+}
 
 # House brand trim parameters (only applied in "all" mode to prevent
 # the Contoso house brand from dominating — 710 products vs Fabrikam's 267)
@@ -75,6 +78,28 @@ def _trim_house_brand(df: pd.DataFrame) -> pd.DataFrame:
     return df.drop(drop_idx).reset_index(drop=True)
 
 
+def resolve_catalog_source(catalog: str) -> tuple[Path, str | None]:
+    """Return the selected parquet and any Source filter needed for fallback."""
+    combined = _SOURCE_DIR / "products.parquet"
+    if catalog in _CATALOG_SOURCES:
+        filename, source_label = _CATALOG_SOURCES[catalog]
+        path = _SOURCE_DIR / filename
+        if path.exists():
+            return path, None
+        if combined.exists():
+            return combined, source_label
+        missing = f"neither {path} nor {combined} exists"
+    elif combined.exists():
+        return combined, None
+    else:
+        missing = f"{combined} does not exist"
+
+    raise DimensionError(
+        f"Product catalog not found: {missing}. "
+        "Run `python -m src.dimensions.products.catalog_builder` to (re)build the catalog parquets."
+    )
+
+
 def load_contoso_products(output_folder: Path, catalog: str = "all"):
     """
     Load base product catalog based on catalog selection.
@@ -91,37 +116,15 @@ def load_contoso_products(output_folder: Path, catalog: str = "all"):
 
     catalog = str(catalog).strip().lower()
 
-    _combined = _SOURCE_DIR / "products.parquet"
-    _source_files = {
-        "contoso": ("contoso_products.parquet", "Contoso"),
-        "synthetic": ("synthetic_products.parquet", "Synthetic"),
-    }
-
-    if catalog in _source_files:
-        filename, source_label = _source_files[catalog]
-        path = _SOURCE_DIR / filename
-        if path.exists():
-            df = pd.read_parquet(path)
-        else:
-            if not _combined.exists():
-                raise DimensionError(
-                    f"Product catalog not found: neither {path} nor {_combined} exists. "
-                    "Run `python -m src.dimensions.products.catalog_builder` to (re)build the catalog parquets."
-                )
-            df = pd.read_parquet(_combined)
-            if "Source" not in df.columns:
-                raise DimensionError(
-                    f"{_combined} is missing the 'Source' column required to select the "
-                    f"'{catalog}' catalog. Rebuild via `python -m src.dimensions.products.catalog_builder`."
-                )
-            df = df[df["Source"] == source_label].copy()
-    else:  # "all"
-        if not _combined.exists():
+    path, source_filter = resolve_catalog_source(catalog)
+    df = pd.read_parquet(path)
+    if source_filter is not None:
+        if "Source" not in df.columns:
             raise DimensionError(
-                f"Product catalog not found: {_combined} does not exist. "
-                "Run `python -m src.dimensions.products.catalog_builder` to (re)build the catalog parquets."
+                f"{path} is missing the 'Source' column required to select the "
+                f"'{catalog}' catalog. Rebuild via `python -m src.dimensions.products.catalog_builder`."
             )
-        df = pd.read_parquet(_combined)
+        df = df[df["Source"] == source_filter].copy()
 
     df = _normalize_products(df)
 
