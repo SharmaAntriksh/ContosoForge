@@ -19,6 +19,7 @@ table Inventory
 
 		annotation SummarizationSetBy = Automatic
 
+	/// First day of the snapshot period (month, or quarter at quarterly grain); a period label, not an as-of date. QuantityOnHand is the balance at the period end; QuantitySold, QuantityReceived and ShrinkageQuantity are period totals.
 	column SnapshotDate
 		dataType: dateTime
 		formatString: Long Date
@@ -30,6 +31,7 @@ table Inventory
 
 		annotation UnderlyingDateTimeDataType = Date
 
+	/// Units on hand at the end of the snapshot period. A balance: across dates take the last period in the filter, never the sum.
 	column QuantityOnHand
 		dataType: int64
 		formatString: 0
@@ -73,6 +75,7 @@ table Inventory
 		sourceColumn: ShrinkageQuantity
 
 		annotation SummarizationSetBy = Automatic
+	/// Replenishment requirement: on hand + on order was at or below the reorder threshold. Not an order placed (orders can be skipped by reorder compliance or round to zero). The legacy threshold includes ProductProfile ReorderPointUnits, so the flag is true in practically every row.
 	column ReorderFlag
 		dataType: int64
 		formatString: 0

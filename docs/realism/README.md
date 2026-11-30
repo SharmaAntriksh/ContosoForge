@@ -19,6 +19,7 @@ whether the working tree had uncommitted changes, and package versions.
 | `results/inventory_ablation_<catalog>_bands.csv` | | Coverage by product-warehouse demand band, per variant |
 | `results/inventory_ablation_<catalog>_years.csv` | | Published coverage by year |
 | `results/inventory_ablation_<catalog>_profile.csv` | | Profile reorder points and case packs against actual demand |
+| `results/semantics_reference.jsonl` / `.csv` | 1 | Reference run (`T42`) figures behind [Analytical semantics](../ANALYTICAL_SEMANTICS.md): nominal vs converted currency totals and ratios, return lag and cohort maturity, the three coverage metrics and coverage targets, clearance inventory states, `ReorderFlag` against the profile reorder point, unit vs cost-based turnover |
 
 `<catalog>` is `full_catalog` (7,930 products) or `contoso_catalog` (2,517).
 
@@ -41,8 +42,20 @@ The reference run (seed 42, 1M rows, full catalog, 2021–2025) is `T42`.
 Defined in `scripts/realism/metrics.py`. Monetary ratios (discount rate, gross
 margin, list margin) are computed on **nominal amounts summed across
 currencies**. That is a labelled convention for comparing runs of the same
-configuration; it is not a currency-correct financial measure (see the
-roadmap, Phase 2). Coverage metrics are unit-based and use Inventory only.
+configuration; it is not a currency-correct financial measure. A nominal ratio
+is an average of the per-currency ratios weighted by nominal amounts, so it
+matches the converted ratio only when every currency has the same ratio (see
+[Totals and ratios across currencies](../ANALYTICAL_SEMANTICS.md#totals-and-ratios-across-currencies);
+the reference run's converted figures are in `semantics_reference`).
+
+Coverage metrics are unit-based and use Inventory only. `inv_agg_cov_days` is
+the *aggregate coverage* and `inv_median_pair_cov_days` the *product-warehouse
+coverage* of [Analytical semantics](../ANALYTICAL_SEMANTICS.md#coverage);
+`semantics_reference` adds the *subcategory coverage* compared with
+`TargetStockCoverageDays`. "Realized turnover" in the inventory ablation
+(`unit_turnover_median_warehouse`) is **unit** turnover: annualized units sold
+÷ average units on hand, compared with the unit target
+`Warehouses.TargetInventoryTurnover`.
 
 ## Headline results
 
@@ -67,6 +80,7 @@ refuse a work directory inside the repository.
 .venv/Scripts/python.exe scripts/realism/promotion_counterfactuals.py --results docs/realism/results/promotion_counterfactuals.jsonl
 .venv/Scripts/python.exe scripts/realism/inventory_ablation.py --build --set defaults.seed=42 --label full_catalog --out-dir docs/realism/results
 .venv/Scripts/python.exe scripts/realism/inventory_ablation.py --build --set defaults.seed=42 --set scale.products.catalog=contoso --label contoso_catalog --out-dir docs/realism/results
+.venv/Scripts/python.exe scripts/realism/semantics_reference.py --results docs/realism/results/semantics_reference.jsonl
 .venv/Scripts/python.exe scripts/realism/export_results.py docs/realism/results
 ```
 

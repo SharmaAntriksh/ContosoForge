@@ -5,7 +5,7 @@ and the generator realism assessment. Evidence for every number here is in
 [realism results](realism/README.md); the experiments are reproducible with
 `scripts/realism/`.
 
-Status: Phase 1 is complete. Phases 2–6 are proposals for review. No inventory or
+Status: Phases 1 and 2 are complete. Phases 3–6 are proposals for review. No inventory or
 promotion generation algorithm changes until its own design (Phase 3a, 4a) is
 reviewed.
 
@@ -31,7 +31,7 @@ reviewed.
 | Phase | Goal | Changes generated data? | Depends on | Review gate |
 |---|---|---|---|---|
 | 1 | Preserve the investigation | No | — | Done |
-| 2 | Analytical semantics corrections | No (docs, model descriptions) | 1 | Doc review |
+| 2 | Analytical semantics corrections | No (docs, model descriptions) | 1 | Done |
 | 5a | Test framework foundation: tier labels, legacy inventory/promotion fingerprints, matrix bands | No | 1 | Before 3b and 4b |
 | 3a | Inventory design document | No | 1, 2 | Design review |
 | 3b | Opt-in demand-driven inventory model | Only when enabled | 3a, 5a | Acceptance criteria below |
@@ -78,9 +78,40 @@ partition-dependent randomness item in Phase 3.
 
 ---
 
-## Phase 2 — Analytical semantics corrections
+## Phase 2 — Analytical semantics corrections (complete)
 
 Documentation and model-description changes only. No generated data changes.
+
+**Outcome.** The eight corrections below are in `docs/ANALYTICAL_SEMANTICS.md`
+(currency totals and ratios, return cohort maturity, and new Inventory
+subsections on grain and additivity, flags, turnover and coverage; product
+populations, clearance states and calibration in the taxonomy section) and
+`docs/PRODUCT_TAXONOMY_DAX_EXAMPLES.md` (currency caveat and converted
+measures, `[On Hand (as of)]`, clearance candidates with stock, unit vs
+financial turnover, coverage metric names). The six `Inventory.tmdl` templates
+and the three parquet `TMDLScripts/Tables.tmdl` copies describe `SnapshotDate`,
+`QuantityOnHand` and `ReorderFlag`. Numbers not already in the Phase 1 results
+are stored in `docs/realism/results/semantics_reference.jsonl`, produced by
+`scripts/realism/semantics_reference.py` (formulas tested in
+`tests/test_realism_tools.py`); every overlapping figure matches the stored
+`T42` matrix row. The two shared review documents were corrected to match.
+
+Findings while checking the numbers:
+
+- **Maturity bound.** 91 days is the longest observed lag at seed 42, not a
+  generator limit. A return lands at most `max_days_after_sale` +
+  (`max_splits` − 1) × `split_max_gap` days after `DeliveryDate` (100 with the
+  checked-in files). The documented rule therefore uses the dataset's longest
+  lag, *L* = max(`ReturnDate` − `OrderDate`), and asks for it to be re-derived
+  when those settings change.
+- **Clearance states.** At seed 42 none of the 509 flagged products has a
+  zero-stock Inventory record: 31% have stock and 69% have no record at all.
+- **Converted measures in Power BI.** The templates relate
+  `ExchangeRateMonthly` to `Currency` on `FromCurrencyKey`, which is always
+  USD, so a `Currency` slicer empties the rate table. The documented DAX looks
+  rates up by `ToCurrency` with the `Currency` and `Dates` filters removed.
+  Whether the relationship should change is a template question outside this
+  roadmap.
 
 ### Corrections
 
@@ -111,8 +142,8 @@ Documentation and model-description changes only. No generated data changes.
 4. **Return cohort maturity.** Returns are generated to completion: 1.5% of
    return events fall after the last sales date (observed lag median 19 days,
    maximum 91, inside the Date dimension's post-sale tail). Define a maturity
-   rule: a sale-month cohort is mature when the as-of date is at least 91 days
-   past its last day. Compare thresholds on mature cohorts; show immature ones
+   rule: a sale-month cohort is mature when the as-of date is at least the
+   longest return lag (91 days at seed 42) past its last day. Compare thresholds on mature cohorts; show immature ones
    separately. At seed 42 the December 2025 cohort shows 3.0% as of 2025-12-31
    against an eventual 7.6%.
 5. **Product populations.** Catalog (distinct `ProductID` in Products, 7,930),

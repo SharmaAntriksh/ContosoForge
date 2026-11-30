@@ -27,9 +27,48 @@ calibration notes live in
   ```
 
 - Monetary measures are in each store's local currency and are not converted.
-  Ratios (margin %, shares) are currency-neutral per currency but mix
-  currencies when several are in context; filter or group by currency for
-  monetary comparisons.
+  A ratio (margin %, discount rate, shares) is correct within one currency.
+  With several currencies in context it becomes an average of the
+  per-currency ratios weighted by **nominal** amounts, which differs from the
+  same ratio on converted amounts unless every currency has the same ratio.
+  Filter or group by `Currency`, or use the converted measures below, before
+  comparing ratios with targets. See
+  [Totals and ratios across currencies](ANALYTICAL_SEMANTICS.md#totals-and-ratios-across-currencies).
+
+  ```DAX
+  -- ExchangeRateMonthly holds USD -> X rates and relates to Currency on
+  -- FromCurrencyKey (always USD), so the rate is looked up by ToCurrency with
+  -- the Currency and Dates filters removed.
+  Sales Amount (USD) =
+  SUMX (
+      SUMMARIZE ( Sales, Currency[CurrencyCode], Dates[MonthStartDate] ),
+      VAR Code = Currency[CurrencyCode]
+      VAR MonthStart = Dates[MonthStartDate]
+      VAR Rate =
+          IF (
+              Code = "USD",
+              1,
+              CALCULATE (
+                  MAX ( ExchangeRateMonthly[AvgRate] ),
+                  REMOVEFILTERS ( ExchangeRateMonthly ),
+                  REMOVEFILTERS ( Currency ),
+                  REMOVEFILTERS ( Dates ),
+                  ExchangeRateMonthly[FromCurrency] = "USD",
+                  ExchangeRateMonthly[ToCurrency] = Code,
+                  ExchangeRateMonthly[Date] = MonthStart
+              )
+          )
+      RETURN DIVIDE ( [Sales Amount], Rate )
+  )
+
+  -- Cost Amount (USD): the same expression with [Cost Amount].
+  Gross Margin % (USD) =
+  DIVIDE ( [Sales Amount (USD)] - [Cost Amount (USD)], [Sales Amount (USD)] )
+  ```
+
+  The rate policy is the order month's average rate. State the policy
+  wherever a converted figure is shown; another policy (month-end rate, a
+  fixed budget rate) gives different totals.
 - Relationships filter one way: a filter on `ProductSubcategory` reaches
   `Products` and the facts, but **not** `ProductCategory`. Several examples
   below exist precisely because of this.
@@ -63,6 +102,14 @@ category's target is weighted by its own sales. Under a subcategory filter the
 iterator still visits all 16 categories (the filter does not reach
 `ProductCategory`), but only the parent category has sales, so the result is
 correct. Summing the column directly would show 4.16 (416%) on a total row.
+
+**Currency caveat.** `[Gross Margin %]` and `[Target GM %]` both mix currencies
+at nominal weights when several currencies are in context (see Conventions).
+Compare a category with its target within one currency, or swap in
+`[Sales Amount (USD)]` and `[Gross Margin % (USD)]` for a converted view. At
+seed 42 the overall margin is 25.24% nominal and 25.23% converted, because the
+per-currency margins happen to be close (25.1%–25.9%); do not rely on that for
+other seeds or filters.
 
 ## 2. Discount policy — naive and optimized versions
 
@@ -310,6 +357,10 @@ Keep these populations distinct:
 
 `TargetAssortmentSize` is defined against the third population over a trailing
 12 months; it is derived from the catalog count (see the semantics document).
+At seed 42 with the full catalog: 7,930 catalog products, 7,612 that ever sold
+(96.0%, close to `active_ratio` 0.96 but not the same set), and the same 7,612
+in the last 12 months. No product stops selling during the horizon, so the
+trailing window does not yet show any product lifecycle.
 
 ```DAX
 -- IsCurrent is boolean in the Parquet templates and 0/1 in the CSV templates;
@@ -403,6 +454,48 @@ RETURN
 - Store and channel filters still apply, so "last sale" means last sale in the
   selected stores.
 
+**Is there anything to clear?** A product past its threshold has three
+possible inventory states at the as-of snapshot: stock on hand, an Inventory
+record with zero on hand, or no Inventory record at all (C-class or short
+history, never stocked). At seed 42 on 2025-12-31 only 31% of flagged products
+have stock; the other 69% have no Inventory record. A clearance *candidate*
+needs stock:
+
+```DAX
+Clearance Candidates (with stock) =
+VAR AsOf = MAX ( Dates[Date] )
+RETURN
+    SUMX (
+        VALUES ( Products[ProductID] ),
+        VAR LastSale =
+            CALCULATE (
+                MAX ( Sales[OrderDate] ),
+                ALLEXCEPT ( Products, Products[ProductID] ),
+                REMOVEFILTERS ( Dates ),
+                Dates[Date] <= AsOf
+            )
+        VAR Threshold =
+            MAXX (
+                CALCULATETABLE ( Products, ALLEXCEPT ( Products, Products[ProductID] ) ),
+                RELATED ( ProductSubcategory[NoSaleClearanceDays] )
+            )
+        VAR OnHand =
+            CALCULATE ( [On Hand (as of)], ALLEXCEPT ( Products, Products[ProductID] ) )
+        RETURN
+            IF (
+                NOT ISBLANK ( LastSale )
+                    && DATEDIFF ( LastSale, AsOf, DAY ) > Threshold
+                    && OnHand > 0,
+                1
+            )
+    )
+```
+
+`[On Hand (as of)]` is defined in the next section. Subtracting this measure
+from `[Products Past Clearance]` gives the flagged products with nothing to
+clear. Stock never limits sales in this dataset, so a missing sale always means
+missing demand, never an out-of-stock product.
+
 ## 8. Stock coverage — compatible populations
 
 Coverage compares stock on hand with the rate it sells. Both sides must describe
@@ -413,11 +506,50 @@ the **same products, locations and period**:
   never-stocked products.
 - **Locations:** Inventory is at warehouse grain; Sales is at store grain
   (including online stores).
-- **Period:** `QuantityOnHand` is end-of-month stock at each monthly snapshot
-  (`SnapshotDate` is the first day of that month); `QuantitySold` is that
-  month's demand for the same product and warehouse.
+- **Period:** `SnapshotDate` is the first day of the period and labels it; it
+  is not an as-of date. `QuantityOnHand` is the balance at the **end** of that
+  month, and `QuantitySold` is that month's demand for the same product and
+  warehouse.
 
-So take the demand from `Inventory[QuantitySold]`, not from `Sales`:
+**Semi-additivity.** Flows (`QuantitySold`, `QuantityReceived`,
+`ShrinkageQuantity`) sum over time; balances (`QuantityOnHand`, and
+`QuantityOnOrder` at monthly grain) take the last period in the filter. For an
+arbitrary as-of date, use the last snapshot whose period has **ended** by then:
+
+```DAX
+On Hand (as of) =
+VAR AsOf = MAX ( Dates[Date] )
+-- A monthly snapshot's balance is at its month end, so it is known on AsOf
+-- only if that month ended on or before AsOf.
+VAR Snapshot =
+    CALCULATE (
+        MAX ( Inventory[SnapshotDate] ),
+        REMOVEFILTERS ( Dates ),
+        Inventory[SnapshotDate] <= EOMONTH ( AsOf + 1, -1 )
+    )
+RETURN
+    CALCULATE (
+        SUM ( Inventory[QuantityOnHand] ),
+        REMOVEFILTERS ( Dates ),
+        Inventory[SnapshotDate] = Snapshot
+    )
+```
+
+On 2025-12-31 this reads the December snapshot (dated 2025-12-01); on
+2025-12-15 it reads November's. Reading `SnapshotDate` as the as-of date would
+shift every balance one month early. At quarterly grain the period is the
+quarter, and `QuantityOnOrder` is summed over the quarter's months by the
+legacy model, so do not use it there.
+
+So take the demand from `Inventory[QuantitySold]`, not from `Sales`. The
+measure below is the **subcategory coverage** of the three coverage metrics
+defined in [Analytical semantics](ANALYTICAL_SEMANTICS.md#coverage):
+
+| Metric | Use | Seed 42, full catalog |
+|---|---|---|
+| Aggregate coverage | Run-level realism | 198 days |
+| Subcategory coverage (below) | Compare with `TargetStockCoverageDays` | median 156 days at the last snapshot |
+| Product-warehouse coverage | Diagnose slow movers | median 167 days |
 
 ```DAX
 Stock Coverage Days =
@@ -450,7 +582,8 @@ COUNTROWS (
 
 - `Dates[Date] = LastSnapshot` replaces the date filter with the last snapshot
   in context (point-in-time, semi-additive); the demand window uses the three
-  snapshot months ending there.
+  snapshot months ending there. This is right for month, quarter and year
+  rows; for a mid-month as-of date use the logic of `[On Hand (as of)]`.
 - With the default configuration, five subcategories have no inventory rows
   (Speakers, Televisions, Download Games, Washers & Dryers, Water Heaters): all
   of their products end up in ABC class C and `inventory.abc_filter` stocks A
@@ -458,10 +591,28 @@ COUNTROWS (
 - Product, warehouse and date filters apply to both sides of the ratio because
   both come from `Inventory`.
 
-### Coverage is not the reciprocal of turns
+### Coverage is not the reciprocal of turnover
 
-Inventory turns divide **cost of goods sold over a period** by **average
-inventory value at cost over that period**:
+Two turnover measures answer different questions:
+
+- **Unit turnover** = units sold over a period ÷ average units on hand.
+  `Warehouse[TargetInventoryTurnover]` is a unit target: the generator sizes
+  stock at 12 ÷ turnover months of unit demand (7.4 turns ≈ 49 days).
+- **Financial turnover** = cost of goods sold over a period ÷ average inventory
+  value at cost. Inventory carries no cost, so join the product's unit cost.
+
+```DAX
+Average Units On Hand =
+AVERAGEX ( VALUES ( Inventory[SnapshotDate] ), CALCULATE ( SUM ( Inventory[QuantityOnHand] ) ) )
+
+Unit Turnover (annualised) =
+VAR Months = DISTINCTCOUNT ( Inventory[SnapshotDate] )
+RETURN DIVIDE ( SUM ( Inventory[QuantitySold] ), [Average Units On Hand] ) * DIVIDE ( 12, Months )
+```
+
+Compare `[Unit Turnover (annualised)]` with `Warehouse[TargetInventoryTurnover]`
+per warehouse; at seed 42 the median warehouse turns 1.2 times a year against a
+target of 7.4. Financial turnover at cost:
 
 ```DAX
 Inventory Value = SUMX ( Inventory, Inventory[QuantityOnHand] * RELATED ( Products[UnitCost] ) )
@@ -476,12 +627,19 @@ VAR Months = DISTINCTCOUNT ( Inventory[SnapshotDate] )
 RETURN DIVIDE ( [Inventory COGS], [Average Inventory Value] ) * DIVIDE ( 12, Months )
 ```
 
+At seed 42 the median warehouse's financial turnover is 1.0 against a unit
+turnover of 1.2: the stock on hand costs more per unit, on average, than the
+units sold.
+`Products[UnitCost]` is the dimension's cost; use the month's posted
+`Sales[UnitCost]` if cost history matters.
+
 Coverage days is a **point-in-time, unit-based** ratio (one snapshot's stock
-over a trailing demand rate). Turns is a **period-average, cost-based** ratio.
-`365 / coverage` only approximates turns when stock and demand are stable over
-the period and the unit mix has the same cost profile as the stock; in this
+over a trailing demand rate). Financial turnover is a **period-average,
+cost-based** ratio. `365 / coverage` only approximates unit turnover when stock
+and demand are stable over the period, and financial turnover only when, in
+addition, the units sold have the same cost profile as the stock. In this
 dataset, coverage targets were calibrated directly and should not be converted
-into turns targets.
+into turnover targets.
 
 ## 9. Return rate against threshold — date roles
 

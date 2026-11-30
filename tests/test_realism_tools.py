@@ -30,6 +30,13 @@ from scripts.realism.metrics import (
     sales_metrics,
 )
 from scripts.realism.promotion_counterfactuals import apply_variant, holiday_midpoints
+from scripts.realism.semantics_reference import (
+    clearance_inventory_states,
+    currency_conversion_metrics,
+    inventory_policy_metrics,
+    return_maturity_metrics,
+    subcategory_coverage,
+)
 from scripts.realism.sensitivity_matrix import matrix_specs
 
 
@@ -215,3 +222,84 @@ def test_clearance_stock_share_separates_missing_records_from_stock():
     flagged = pd.Series([True, True, True], index=[1, 2, 3])
     # ID 1 has stock, ID 2 has a zero-stock record, ID 3 has no inventory record.
     assert clearance_stock_share(flagged, inv, products) == pytest.approx(1 / 3)
+
+
+# ── analytical semantics (Phase 2) ──────────────────────────────────
+
+
+def _currency_frames():
+    currency = pd.DataFrame({"CurrencyKey": [1, 8], "CurrencyCode": ["USD", "JPY"]})
+    fx = pd.DataFrame({"Date": ["2025-01-01"], "FromCurrency": ["USD"], "ToCurrencyKey": [8], "AvgRate": [100.0]})
+    # Same nominal line in both currencies; USD margin 50%, JPY margin 0%.
+    s = pd.DataFrame({
+        "OrderDate": ["2025-01-15", "2025-01-20"], "CurrencyKey": [1, 8], "Quantity": [1, 1],
+        "UnitPrice": [100.0, 100.0], "NetPrice": [100.0, 100.0], "UnitCost": [50.0, 100.0],
+        "DiscountAmount": [0.0, 0.0],
+    })
+    return s, fx, currency
+
+
+def test_currency_conversion_divides_by_usd_rate_and_reweights_ratios():
+    s, fx, currency = _currency_frames()
+    m = currency_conversion_metrics(s, fx, currency)
+    assert m["net_sales_nominal"] == pytest.approx(200.0)
+    assert m["net_sales_usd"] == pytest.approx(101.0)
+    # Nominal margin weights both currencies equally; converted weights USD 100:1.
+    assert m["gm_nominal"] == pytest.approx(0.25)
+    assert m["gm_usd"] == pytest.approx(1 - 51 / 101)
+    assert m["net_share_nominal_JPY"] == pytest.approx(0.5)
+    assert m["net_share_usd_JPY"] == pytest.approx(1 / 101)
+
+
+def test_currency_conversion_refuses_missing_rate():
+    s, fx, currency = _currency_frames()
+    with pytest.raises(ValueError, match="AvgRate"):
+        currency_conversion_metrics(s.assign(OrderDate=["2025-01-15", "2025-02-20"]), fx, currency)
+
+
+def test_return_maturity_separates_observed_and_eventual():
+    s = pd.DataFrame({"OrderNumber": [1, 2, 3], "OrderLineNumber": 1,
+                      "OrderDate": ["2025-11-10", "2025-12-20", "2025-12-28"], "Quantity": [10, 10, 10]})
+    r = pd.DataFrame({"OrderNumber": [1, 2, 3], "OrderLineNumber": 1,
+                      "ReturnDate": ["2025-11-30", "2025-12-30", "2026-02-10"], "ReturnQuantity": [1, 1, 2]})
+    m = return_maturity_metrics(s, r, pd.Timestamp("2025-12-31"), cohorts=2)
+    assert m["return_lag_days_median"] == 20 and m["return_lag_days_max"] == 44
+    assert m["return_events_after_end_share"] == pytest.approx(1 / 3)
+    assert m["cohort_2025_12_rate_as_of_end"] == pytest.approx(1 / 20)
+    assert m["cohort_2025_12_rate_eventual"] == pytest.approx(3 / 20)
+    assert m["cohort_2025_11_rate_as_of_end"] == m["cohort_2025_11_rate_eventual"] == pytest.approx(0.1)
+
+
+def test_subcategory_coverage_uses_last_balance_and_three_month_flow():
+    dates = pd.to_datetime(["2025-10-01", "2025-11-01", "2025-12-01"])
+    inv = pd.DataFrame({"ProductKey": 1, "SnapshotDate": dates,
+                        "QuantityOnHand": [999, 999, 46], "QuantitySold": [31, 30, 31]})
+    cov = subcategory_coverage(inv, pd.Series({1: 7}), pd.Timestamp("2025-12-01"))
+    # 92 units over 92 days -> 1 unit/day; end-of-December balance 46 -> 46 days.
+    assert cov[7] == pytest.approx(46.0)
+
+
+def test_clearance_states_partition_flagged_products():
+    products = pd.DataFrame({"ProductKey": [10, 20, 30], "ProductID": [1, 2, 3]})
+    inv = pd.DataFrame({"ProductKey": [10, 20], "SnapshotDate": ["2025-12-01"] * 2, "QuantityOnHand": [5, 0]})
+    m = clearance_inventory_states(pd.Series([True, True, True], index=[1, 2, 3]), inv, products)
+    shares = [m[f"clearance_flagged_{k}_share"] for k in ("with_stock", "zero_on_hand", "no_record")]
+    assert shares == pytest.approx([1 / 3, 1 / 3, 1 / 3])
+
+
+def test_inventory_policy_unit_and_cost_turnover_differ_by_mix():
+    dates = pd.date_range("2025-01-01", periods=12, freq="MS")
+    inv = pd.DataFrame({
+        "ProductKey": np.repeat([1, 2], 12), "WarehouseKey": 5, "SnapshotDate": np.tile(dates, 2),
+        "QuantityOnHand": np.r_[np.full(12, 10), np.full(12, 10)],
+        "QuantityOnOrder": np.r_[np.full(12, 0), np.full(12, 5)],
+        "QuantitySold": np.r_[np.full(12, 10), np.full(12, 0)], "ReorderFlag": [True, False] * 12,
+    })
+    profile = pd.DataFrame({"ProductKey": [1, 2], "ReorderPointUnits": [10, 10]})
+    products = pd.DataFrame({"ProductKey": [1, 2], "UnitCost": [1.0, 9.0]})
+    warehouses = pd.DataFrame({"WarehouseKey": [5], "TargetInventoryTurnover": [6.0]})
+    m = inventory_policy_metrics(inv, profile, products, warehouses)
+    assert m["unit_turnover_median_warehouse"] == pytest.approx(10 * 12 / 20)
+    assert m["cost_turnover_median_warehouse"] == pytest.approx(10 * 12 / 100)
+    assert m["position_at_or_below_profile_rp_share"] == pytest.approx(0.5)
+    assert m["reorder_flag_rate"] == pytest.approx(0.5)
