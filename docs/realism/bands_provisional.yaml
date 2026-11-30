@@ -1,0 +1,70 @@
+# Provisional tier-3 realism bands (generator realism roadmap, Phase 5a).
+#
+# Status: provisional. A band becomes binding only after it is confirmed across
+# the supported configurations. Until then an "outside" verdict is a realism
+# defect to triage, not a build failure. The legacy models are expected to fail
+# some bands; that is the reason for the opt-in modern models.
+#
+# Evaluate stored or new matrix results with:
+#   .venv/Scripts/python.exe scripts/realism/evaluate_bands.py docs/realism/results/sensitivity_matrix.jsonl
+#
+# Each band reads one metric from a results row (names as in
+# scripts/realism/metrics.py) or one derived metric defined by the evaluator:
+#   discount_rate_year_range  = discount_rate_max_year - discount_rate_min_year
+#   coverage_target_ratio     = inv_agg_cov_days / (365.25 / warehouse unit target turnover)
+#   return_rate_deviation     = |return_unit_rate - configured returns.return_rate|
+# Bounds are inclusive. A band with "grain" applies only to rows at that
+# inventory grain; other rows get "n/a".
+
+version: 1
+status: provisional
+
+# Used when a results row does not carry the value itself (row overrides win).
+defaults:
+  # Median Warehouses.TargetInventoryTurnover with the checked-in config: a
+  # unit target, 365.25 / 7.4 = 49.4 days. Rows may carry
+  # target_turnover_median_warehouse (see semantics_reference.py).
+  target_turnover_median_warehouse: 7.4
+  returns.return_rate: 0.08
+  inventory.grain: monthly
+
+bands:
+  - id: discount_rate
+    metric: discount_rate
+    unit: share of gross sales
+    min: 0.03
+    max: 0.12
+    rationale: Annual discount given away as a share of gross sales for a general retailer.
+
+  - id: discount_rate_year_range
+    metric: discount_rate_year_range
+    unit: share of gross sales (points)
+    max: 0.05
+    rationale: Years within one run should differ visibly, but no single draw should decide a year.
+
+  - id: coverage_target_ratio
+    metric: coverage_target_ratio
+    unit: ratio of aggregate coverage days to the warehouse unit target in days
+    min: 0.5
+    max: 3.0
+    rationale: Aggregate stock coverage within half to three times the turnover target.
+
+  - id: stockout_rate_monthly
+    metric: inv_stockout_rate
+    unit: share of snapshot rows
+    min: 0.03
+    max: 0.15
+    grain: monthly
+    rationale: Some stockouts, not chronic ones. Quarterly rows flag a quarter if any month stocked out, so the band is monthly only.
+
+  - id: reorder_flag_rate
+    metric: inv_reorder_flag_rate
+    unit: share of snapshot rows
+    max: 0.60
+    rationale: A replenishment requirement that holds in most rows carries no signal.
+
+  - id: return_rate_deviation
+    metric: return_rate_deviation
+    unit: share of units sold (points)
+    max: 0.01
+    rationale: Realized unit return rate within one point of the configured returns.return_rate.

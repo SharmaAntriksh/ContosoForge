@@ -47,6 +47,8 @@ pytest.importorskip("pyarrow.parquet")
 
 from tests import sales_gen
 
+pytestmark = pytest.mark.tier2_determinism
+
 TOTAL_ROWS = sales_gen.DEFAULT_TOTAL_ROWS   # 12_000
 CUSTOMERS = sales_gen.DEFAULT_CUSTOMERS     # 4_000
 MULTI_CHUNK_SIZE = 1_000        # -> 12 chunks (reliably exposes the cross-worker bug)

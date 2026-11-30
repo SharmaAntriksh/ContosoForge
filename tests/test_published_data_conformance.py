@@ -19,6 +19,8 @@ from src.exceptions import PackagingError, SalesError
 from src.facts.inventory.engine import InventoryConfig, compute_inventory_snapshots
 from src.facts.sales.prep.dimension_loaders import _load_stores
 
+pytestmark = pytest.mark.tier1_integrity
+
 
 LOCAL_CURRENCIES = {
     "Norway": "NOK",

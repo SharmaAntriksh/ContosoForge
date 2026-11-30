@@ -55,6 +55,8 @@ import pyarrow.parquet as pq  # noqa: E402
 from tests import sales_gen  # noqa: E402
 from src.defaults import RETURN_REASON_LATE_DELIVERY_KEY  # noqa: E402
 
+pytestmark = pytest.mark.tier2_determinism
+
 _SNAPSHOT_FILE = Path(__file__).parent / "_snapshots" / "sales_fact_fingerprints.json"
 
 # Marker columns that uniquely identify the line-grain sales fact among the

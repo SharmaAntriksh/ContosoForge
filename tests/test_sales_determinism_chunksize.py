@@ -39,6 +39,8 @@ pytest.importorskip("pyarrow.parquet")
 
 from tests import sales_gen
 
+pytestmark = pytest.mark.tier2_determinism
+
 TOTAL_ROWS = sales_gen.DEFAULT_TOTAL_ROWS   # 12_000
 SINGLE_CHUNK_SIZE = TOTAL_ROWS              # -> 1 chunk (the reference partition)
 MANY_CHUNK_SIZE = 1_000                     # -> 12 chunks

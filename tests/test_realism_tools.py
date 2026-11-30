@@ -22,6 +22,7 @@ from scripts.realism.common import (
     parse_sets,
     reset_run_dir,
 )
+from scripts.realism.evaluate_bands import evaluate, load_bands, summarize, verdict
 from scripts.realism.inventory_ablation import demand_from_snapshot, replay_config
 from scripts.realism.metrics import (
     clearance_stock_share,
@@ -303,3 +304,62 @@ def test_inventory_policy_unit_and_cost_turnover_differ_by_mix():
     assert m["cost_turnover_median_warehouse"] == pytest.approx(10 * 12 / 100)
     assert m["position_at_or_below_profile_rp_share"] == pytest.approx(0.5)
     assert m["reorder_flag_rate"] == pytest.approx(0.5)
+
+
+# ── provisional realism bands (Phase 5a) ────────────────────────────
+
+
+def _stored_verdicts():
+    from scripts.realism.common import read_jsonl
+    spec = load_bands()
+    rows = read_jsonl(REPO_ROOT / "docs/realism/results/sensitivity_matrix.jsonl")
+    return evaluate(rows, spec), spec
+
+
+def _names(v, band, kind):
+    return set(v.loc[(v.band == band) & (v.verdict == kind), "name"])
+
+
+def test_bands_reproduce_legacy_verdicts_from_stored_matrix():
+    """The roadmap's 'Legacy status' column, recomputed from the stored results."""
+    v, spec = _stored_verdicts()
+    assert {b["id"] for b in spec["bands"]} == set(v.band)
+    # Discount rate: outside only at 2-year horizons.
+    assert _names(v, "discount_rate", "outside") == {"D2 2024-2025 rows 400K", "D3 2024-2025 rows 1M"}
+    # Year range: outside for the reference run among others; worst 9.6 points.
+    assert "T42 seed 42" in _names(v, "discount_rate_year_range", "outside")
+    worst = v[v.band == "discount_rate_year_range"].value.max()
+    assert worst == pytest.approx(0.0957, abs=5e-4)
+    # Coverage: outside at the reference (4.0x); inside at 4M rows, 2-year
+    # horizons and catalogs of about 2,500 products.
+    assert _names(v, "coverage_target_ratio", "inside") == {
+        "V2 rows 4M", "D2 2024-2025 rows 400K", "D3 2024-2025 rows 1M",
+        "C1 contoso catalog", "C2 all catalog 2,500 products"}
+    ref = v[(v.band == "coverage_target_ratio") & (v.name == "T42 seed 42")].value.item()
+    assert ref == pytest.approx(4.0, abs=0.05)
+    # Stockouts: every monthly run inside; the quarterly run is out of scope.
+    assert _names(v, "stockout_rate_monthly", "outside") == set()
+    assert _names(v, "stockout_rate_monthly", "n/a") == {"I1 quarterly inventory grain"}
+    # ReorderFlag: every run outside. Returns: every run inside.
+    assert _names(v, "reorder_flag_rate", "inside") == set()
+    assert _names(v, "return_rate_deviation", "outside") == set()
+
+
+def test_band_verdict_bounds_are_inclusive_and_blank_is_na():
+    band = {"min": 0.03, "max": 0.12}
+    assert verdict(0.03, band) == verdict(0.12, band) == "inside"
+    assert verdict(0.0299, band) == verdict(0.1201, band) == "outside"
+    assert verdict(float("nan"), band) == verdict(None, band) == "n/a"
+
+
+def test_band_settings_prefer_row_overrides_and_values():
+    spec = load_bands()
+    row = {"name": "x", "overrides": {"returns.return_rate": 0.10, "inventory.grain": "quarterly"},
+           "return_unit_rate": 0.095, "inv_agg_cov_days": 100.0, "target_turnover_median_warehouse": 3.6525,
+           "inv_stockout_rate": 0.5}
+    v = evaluate([row], spec).set_index("band")
+    assert v.loc["return_rate_deviation", "value"] == pytest.approx(0.005)
+    assert v.loc["coverage_target_ratio", "value"] == pytest.approx(1.0)
+    assert v.loc["stockout_rate_monthly", "verdict"] == "n/a"
+    s = summarize(evaluate([row], spec), spec).set_index("band")
+    assert s.loc["discount_rate", "n/a"] == 1  # metric absent from the row

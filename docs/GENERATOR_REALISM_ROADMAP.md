@@ -5,7 +5,7 @@ and the generator realism assessment. Evidence for every number here is in
 [realism results](realism/README.md); the experiments are reproducible with
 `scripts/realism/`.
 
-Status: Phases 1 and 2 are complete. Phases 3–6 are proposals for review. No inventory or
+Status: Phases 1, 2 and 5a are complete. Phases 3, 4, 5b and 6 are proposals for review. No inventory or
 promotion generation algorithm changes until its own design (Phase 3a, 4a) is
 reviewed.
 
@@ -32,7 +32,7 @@ reviewed.
 |---|---|---|---|---|
 | 1 | Preserve the investigation | No | — | Done |
 | 2 | Analytical semantics corrections | No (docs, model descriptions) | 1 | Done |
-| 5a | Test framework foundation: tier labels, legacy inventory/promotion fingerprints, matrix bands | No | 1 | Before 3b and 4b |
+| 5a | Test framework foundation: tier labels, legacy inventory/promotion fingerprints, matrix bands | No | 1 | Done |
 | 3a | Inventory design document | No | 1, 2 | Design review |
 | 3b | Opt-in demand-driven inventory model | Only when enabled | 3a, 5a | Acceptance criteria below |
 | 4a | Promotion design document | No | 1, 2 | Design review |
@@ -288,7 +288,33 @@ confirms this with a run.
 
 ## Phase 5 — Testing and validation
 
-### 5a. Foundation (before 3b and 4b)
+### 5a. Foundation (complete)
+
+**Outcome.**
+
+- **Markers.** Five tier markers are registered in `pyproject.toml`. Modules
+  whose tier is clear are tagged: `tier2_determinism` on the CPU, worker,
+  chunk-size, sales, dates and store-cluster snapshot guardrails; `tier1_integrity`
+  on the temporal, workforce, conformance and order-number integrity checks. The
+  statistical-fidelity tests stay untagged: they block today, and tier 3 does
+  not.
+- **Inventory fingerprints.** `tests/test_inventory_snapshot.py` pins the
+  legacy snapshot and the ABC write-back in five cells: single-process and
+  forced-parallel paths at 1 and 4 workers, plus quarterly grain. Both paths are
+  worker-invariant. A strict xfail records that the parallel path differs from
+  the single-process one (per-chunk seeds, Phase 3). The test also checks tier-1
+  identities (grain, period-start dates, non-negative quantities,
+  `StockoutFlag` iff `DaysOutOfStock > 0`).
+- **Promotions fingerprints.** `tests/test_promotions_snapshot.py` pins four
+  cells (fixture at 1 and 4 workers, five-year horizon, another
+  `promotions.seed`). It also pins the legacy behavior Phase 4 must not
+  reinterpret: a five-year run has the same non-holiday count as a two-year run.
+- **Bands.** `docs/realism/bands_provisional.yaml` and
+  `scripts/realism/evaluate_bands.py`. `tests/test_realism_tools.py` checks that
+  the evaluator reproduces the "Legacy status" column below from the stored
+  matrix.
+- Both fingerprint modules run in about 20 seconds together on the small
+  fixture.
 
 | Item | Detail |
 |---|---|
@@ -318,9 +344,9 @@ across the supported configurations before any band becomes binding):
 | Metric | Legacy observed (45 runs) | Provisional band | Legacy status |
 |---|---|---|---|
 | Discount rate, run | 6.5–12.4% | 3–12% | Outside at 2-year horizons |
-| Discount rate, year-to-year change within a run | up to 9.5 points | under 5 points | Outside |
+| Discount rate, year range within a run (highest year − lowest year) | up to 9.6 points | under 5 points | Outside in 27 of 45 runs |
 | Aggregate coverage ÷ warehouse unit target | 1.9–6.2× (49-day median target) | 0.5–3× | Outside at the reference scale (4.0×); inside at 4M rows, 2-year horizons and catalogs of about 2,500 products |
-| Stockout rate, monthly | 7–12% | 3–15% | Inside |
+| Stockout rate, monthly | 6.7–12.1% | 3–15% | Inside (the quarterly run is out of scope) |
 | `ReorderFlag` rate | 100% | under 60% | Outside |
 | Return unit rate | 7.4–7.7% | within ±1 point of `returns.return_rate` | Inside |
 

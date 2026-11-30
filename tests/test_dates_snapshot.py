@@ -56,6 +56,8 @@ from src.utils.static_schemas import (
     get_dates_schema,
 )
 
+pytestmark = pytest.mark.tier2_determinism
+
 
 GOLDEN_PATH = Path(__file__).parent / "golden" / "dates_snapshots.json"
 

@@ -11,6 +11,9 @@ from src.dimensions.employees.hr import _enrich_employee_hr_columns
 from src.tools.sql.dialect import REGISTRY
 from src.tools.sql.view_sql import render_views_sql
 from src.utils.static_schemas import STATIC_SCHEMAS
+import pytest
+
+pytestmark = pytest.mark.tier1_integrity
 
 
 _EMPLOYEE_HIDDEN = {

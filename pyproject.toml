@@ -52,6 +52,16 @@ packages = ["src"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-v --tb=short"
+# Requirement tiers (docs/GENERATOR_REALISM_ROADMAP.md, Phase 5). Tiers 1, 2
+# and 4 block the build; tier 3 bands are triaged until confirmed across the
+# supported matrix; tier 5 runs over seed sweeps, outside the unit suite.
+markers = [
+    "tier1_integrity: keys, grains, domains and identities; every configuration",
+    "tier2_determinism: identical output for the same seed and config across workers, chunk sizes, CPU dispatch and partitioning",
+    "tier3_realism: provisional business-realism bands over the supported matrix",
+    "tier4_reference: approved properties of a named reference dataset",
+    "tier5_variation: distributions across seed sweeps",
+]
 
 [tool.coverage.run]
 source = ["src"]

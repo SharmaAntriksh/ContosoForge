@@ -15,6 +15,8 @@ import pyarrow.parquet as pq
 
 from tests import sales_gen
 
+pytestmark = pytest.mark.tier1_integrity
+
 
 @pytest.fixture(scope="module")
 def workforce_run(tmp_path_factory):

@@ -57,6 +57,25 @@ coverage* of [Analytical semantics](../ANALYTICAL_SEMANTICS.md#coverage);
 ÷ average units on hand, compared with the unit target
 `Warehouses.TargetInventoryTurnover`.
 
+## Provisional realism bands
+
+`bands_provisional.yaml` holds the tier-3 bands from the roadmap (Phase 5a):
+discount rate, its within-run year range, aggregate coverage against the
+warehouse unit target, monthly stockout rate, `ReorderFlag` rate and return-rate
+deviation. They are provisional: an "outside" verdict is a defect to triage,
+not a build failure, until a band is confirmed across the supported
+configurations. Evaluate any results file:
+
+```powershell
+.venv/Scripts/python.exe scripts/realism/evaluate_bands.py docs/realism/results/sensitivity_matrix.jsonl
+```
+
+On the stored legacy matrix: the discount rate is outside only at 2-year
+horizons; the year range is outside in 27 of 45 runs (worst 9.6 points);
+coverage is 1.9–6.2× the target and inside only at 4M rows, 2-year horizons
+and catalogs of about 2,500 products; every monthly stockout rate and every
+return rate is inside; `ReorderFlag` is outside in every run.
+
 ## Headline results
 
 | Finding | Evidence |

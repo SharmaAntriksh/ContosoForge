@@ -11,6 +11,8 @@ import textwrap
 import numpy as np
 import pytest
 
+pytestmark = pytest.mark.tier2_determinism
+
 
 def test_generation_identical_with_and_without_optional_cpu_features(tmp_path):
     # NumPy exposes its compiled dispatch targets here. Query rather than hard
