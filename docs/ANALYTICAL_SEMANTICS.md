@@ -125,6 +125,85 @@ Joining raw events repeats sold revenue and quantity on multi-event lines.
   and capped at 30 for monthly grain (90 after quarterly aggregation).
 - A stockout always has at least one out-of-stock day; a non-stockout has zero.
 
+## Product taxonomy policy attributes
+
+`ProductCategory` and `ProductSubcategory` carry planning attributes appended
+after their original columns. They describe business intent (targets,
+thresholds, weights). **No generator reads them**: sales, returns, budget and
+inventory are produced exactly as without them, so actual results meet some
+targets and miss others. Curated values live in `src/defaults.py`; the build is
+`src/dimensions/products/taxonomy_policy.py`. Teaching measures are in
+[Product taxonomy DAX examples](PRODUCT_TAXONOMY_DAX_EXAMPLES.md).
+
+| Table | Column | Definition | Aggregation |
+|---|---|---|---|
+| ProductCategory | `CategoryRole` | Category-management role: Destination, Routine, Occasional, Convenience | group by |
+| ProductCategory | `TargetGrossMarginPct` | Planned (net sales − cost) ÷ net sales | sales-weighted, never summed |
+| ProductCategory | `MaxDiscountPct` | Deepest allowed DiscountAmount ÷ UnitPrice; not enforced, so lines above it are policy exceptions | per line |
+| ProductCategory | `InvestmentPoints` | Share of the merchandising investment budget; categories sum to exactly 1,000 | additive across categories |
+| ProductCategory | `ReviewCycleDays` | Days between range reviews (91, 182, 364) | per category |
+| ProductSubcategory | `MerchandiseClass` | Cross-category grouping by product nature | group by |
+| ProductSubcategory | `StrategicPriorityScore` | Leadership priority, 1.0–10.0, ties intentional | rank or band |
+| ProductSubcategory | `TargetAssortmentSize` | Planned distinct products (`ProductID`) with recorded sales in a trailing 12 months, chain-wide | additive across subcategories |
+| ProductSubcategory | `ReturnRateThresholdPct` | Highest acceptable returned units ÷ sold units, by sale-date cohort | per subcategory |
+| ProductSubcategory | `TargetStockCoverageDays` | Planned Inventory units on hand ÷ average daily Inventory units sold | per subcategory |
+| ProductSubcategory | `NoSaleClearanceDays` | Days without a sale, across all versions of a product, before clearance review | per product |
+
+Derived columns:
+
+- `TargetAssortmentSize = round(catalog products × (0.75 + 0.04 × StrategicPriorityScore))`,
+  where catalog products is the distinct `ProductID` count of current product
+  rows. It is 0 when the selected catalog has no products in the subcategory.
+- `TargetStockCoverageDays` rounds to 5 days the merchandise-class base
+  (Consumables 100; Softlines, Accessories, Media & Games 130; Electronics,
+  Leisure & Hardlines 140; Home Durables 200) plus 4 × the median
+  `LeadTimeDays` of the subcategory's catalog products.
+- Both follow the generated product catalog, so the subcategory file is rebuilt
+  whenever `scale.products` or the catalog changes. The category file depends
+  only on its source and the curated values.
+
+Measurement rules:
+
+- **Product populations.** Catalog products (distinct `ProductID` in the
+  dimension), active products (the sales-eligible subset chosen at sales time by
+  `products.active_ratio`; not published), and products with recorded sales in a
+  window are different populations. `TargetAssortmentSize` is compared with the
+  third, and never with the catalog or with SCD2 versions.
+- **Stock coverage** uses Inventory for both stock and demand, so products
+  (stocked A/B classes), locations (warehouses) and periods (monthly snapshots;
+  `QuantityOnHand` is end-of-month stock, `QuantitySold` the month's demand)
+  match. Coverage at a snapshot is on-hand ÷ (units sold over the three snapshot
+  months ending there ÷ days in those months). Sales contains other products and
+  store-level locations and must not be mixed into the ratio.
+- **Coverage is not the reciprocal of turns.** Coverage is a point-in-time,
+  unit-based ratio; turns are period COGS over average inventory value at cost.
+  `365 ÷ coverage` only approximates turns in a steady state.
+- **Clearance** is evaluated per `ProductID` across all SCD2 versions; products
+  with no sale by the as-of date are reported separately.
+- **Returns** are compared with the threshold by sale-date cohort: returns are
+  attached to their sold line through `OrderNumber` and `OrderLineNumber`.
+- `MaxDiscountPct` and the return threshold apply to lines and subcategories;
+  `TargetGrossMarginPct` must be weighted by sales when categories are combined.
+
+Calibration (checked-in `config.yaml`, seed 42, 1,003,295 sales rows,
+2021–2025, catalog `all`): 7 of 16 categories meet the margin target; lines over
+the discount cap range from 0% (Clothing & Apparel, cap 0.40) to 11.7% (Food &
+Beverage, cap 0.20); 11 of 85 subcategories exceed the return threshold over the
+full period (10–17 per sale year); 41 of 85 meet the assortment target; at the
+December snapshots the share of stocked subcategories over the coverage target
+falls from 78/80 (2021) to 36/80 (2025); 6.7% of sold products are past their
+clearance threshold at 2025-12-31 (11.5% at 2023-03-31). Targets are calibrated
+to the generator, which holds about five to seven months of stock and sells most
+products every week, so coverage targets are long and clearance thresholds short
+by retail standards.
+
+Attainment depends on the run. Overall margin shifts with the seed (seed 7 sits
+about 2 points lower in every category, so only 1 of 16 categories meets its
+margin target), and `catalog: contoso` sells fewer products more often, so no
+stocked subcategory exceeds its coverage target after 2022 and only 0.4% of
+products reach the clearance threshold. The curated values are intentionally
+fixed; treat them as policy, not as a forecast of any particular run.
+
 ## Stores and workforce
 
 ### Grain and analytical roles

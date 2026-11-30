@@ -36,6 +36,8 @@ All filenames in the table are under `tests/`. Pass the relevant files to
 | Web routes / preview / import | `test_web_api.py`, `test_web_routes.py`, `test_web_data_preview.py`, `test_web_import_routes.py` |
 | Frontend build and serving | `test_web_frontend.py`; also `npm run build:check` from `web/frontend/` |
 | Packaging / published output | `test_package_output.py`, `test_packaging.py`, `test_published_data_conformance.py`, `test_analytical_quality.py` |
+| Product taxonomy policy columns | `test_product_taxonomy_policy.py` (policy tables, derivations, cache invalidation, SQL roster, all six PBIP templates) |
+| Realism experiment tooling (`scripts/realism/`) | `test_realism_tools.py` (work-directory isolation, experiment definitions, metric formulas; runs no pipeline) |
 | Benchmark / release tooling | `test_benchmark_release.py`, `test_release_manifest.py`, `test_release_validator.py` |
 
 Use the relevant area skill for additional focused tests; this table is not the

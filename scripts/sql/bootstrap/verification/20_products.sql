@@ -76,6 +76,35 @@ BEGIN
         CASE WHEN @bad_cat = 0 THEN 'PASS' ELSE 'FAIL' END,
         CAST(@bad_cat AS VARCHAR) + ' broken links');
 
+    -- Taxonomy policy attributes (domain ranges are enforced by CHECK constraints)
+    IF COL_LENGTH('dbo.ProductCategory', 'InvestmentPoints') IS NOT NULL
+    BEGIN
+        DECLARE @points INT;
+        SELECT @points = SUM(InvestmentPoints) FROM dbo.ProductCategory;
+        INSERT INTO #R VALUES ('Domain', 'InvestmentPoints total',
+            'Category InvestmentPoints must sum to exactly 1000',
+            CASE WHEN @points = 1000 THEN 'PASS' ELSE 'FAIL' END,
+            CAST(@points AS VARCHAR) + ' points');
+    END
+
+    IF COL_LENGTH('dbo.ProductSubcategory', 'TargetAssortmentSize') IS NOT NULL
+    BEGIN
+        -- Target is zero exactly when the subcategory has no catalog products
+        DECLARE @bad_assort INT;
+        SELECT @bad_assort = COUNT(*)
+        FROM dbo.ProductSubcategory ps
+        LEFT JOIN (
+            SELECT SubcategoryKey, COUNT(DISTINCT ProductID) AS CatalogProducts
+            FROM dbo.Products WHERE IsCurrent = 1 GROUP BY SubcategoryKey
+        ) p ON p.SubcategoryKey = ps.SubcategoryKey
+        WHERE (COALESCE(p.CatalogProducts, 0) = 0 AND ps.TargetAssortmentSize <> 0)
+           OR (COALESCE(p.CatalogProducts, 0) > 0 AND ps.TargetAssortmentSize = 0);
+        INSERT INTO #R VALUES ('Domain', 'TargetAssortmentSize matches catalog',
+            'TargetAssortmentSize is 0 only for subcategories without catalog products',
+            CASE WHEN @bad_assort = 0 THEN 'PASS' ELSE 'FAIL' END,
+            CAST(@bad_assort AS VARCHAR) + ' mismatched');
+    END
+
     -- ProductProfile coverage
     IF OBJECT_ID(N'dbo.ProductProfile', N'U') IS NOT NULL
     BEGIN

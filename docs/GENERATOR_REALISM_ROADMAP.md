@@ -1,0 +1,359 @@
+# Generator realism roadmap
+
+Implementation plan for the follow-up to the product-taxonomy calibration review
+and the generator realism assessment. Evidence for every number here is in
+[realism results](realism/README.md); the experiments are reproducible with
+`scripts/realism/`.
+
+Status: Phase 1 is complete. Phases 2–6 are proposals for review. No inventory or
+promotion generation algorithm changes until its own design (Phase 3a, 4a) is
+reviewed.
+
+## Approved decisions
+
+- Keep all 11 taxonomy attributes, their fixed business policies and the
+  product-dependent target definitions. No per-seed recalibration.
+- Legacy generator behavior and existing reference fingerprints are preserved.
+- Inventory and promotion modernization are **independent, opt-in models**.
+  Each defaults to `legacy`.
+- Taxonomy target values are reassessed only after the modern models are
+  implemented and validated (Phase 6).
+- Testing uses five tiers: structural integrity, determinism, business realism,
+  reference teaching dataset, expected statistical variation.
+- Inventory stays downstream of Sales. No lost-sales coupling.
+- `ReorderFlag` keeps its meaning (a replenishment requirement). It is not
+  redefined as "order placed".
+- Legacy promotion count parameters are never silently reinterpreted as annual
+  frequencies.
+
+## Phase overview
+
+| Phase | Goal | Changes generated data? | Depends on | Review gate |
+|---|---|---|---|---|
+| 1 | Preserve the investigation | No | — | Done |
+| 2 | Analytical semantics corrections | No (docs, model descriptions) | 1 | Doc review |
+| 5a | Test framework foundation: tier labels, legacy inventory/promotion fingerprints, matrix bands | No | 1 | Before 3b and 4b |
+| 3a | Inventory design document | No | 1, 2 | Design review |
+| 3b | Opt-in demand-driven inventory model | Only when enabled | 3a, 5a | Acceptance criteria below |
+| 4a | Promotion design document | No | 1, 2 | Design review |
+| 4b | Opt-in planned-calendar promotion model | Only when enabled | 4a, 5a | Acceptance criteria below |
+| 5b | Modern reference datasets and tier-4/5 expectations | No legacy change | 3b and/or 4b | Review of new baselines |
+| 6 | Taxonomy target reassessment | Possibly targets | 5b | Policy review |
+
+3 and 4 are independent and can proceed in parallel once 5a is in place. The
+design phases (3a, 4a) add only a design document under `docs/` and change no
+code, configuration or output; their review approves or amends the 3b/4b
+tables below.
+
+---
+
+## Phase 1 — Preserve the investigation (complete)
+
+| Item | Detail |
+|---|---|
+| Affected files | `scripts/realism/{common,isolated_run,metrics,sensitivity_matrix,promotion_counterfactuals,inventory_ablation,export_results}.py`, `tests/test_realism_tools.py`, `docs/realism/README.md`, `docs/realism/results/*`, this roadmap |
+| Architectural changes | None to the generator. The tools drive the existing pipeline through `run_pipeline` in a fresh interpreter per run |
+| Configuration changes | None. Runs use the checked-in `config.yaml` and `models.yaml` with dotted-path overrides |
+| Dependencies | None beyond the dev environment |
+| Expected output changes | None. Results are stored as JSONL and CSV under `docs/realism/results/` |
+| Backward compatibility | Not applicable |
+| Tests | `tests/test_realism_tools.py` (20 tests): work directories inside the repository are refused, unmarked folders are never deleted, every output path is redirected, the matrix defines the stored 45 specs, metric formulas on hand-built frames |
+| Performance | Full matrix about 20 minutes; counterfactuals about 8 minutes; each inventory replay about 2 minutes |
+| Rollback | Delete `scripts/realism/`, `docs/realism/` and the test file |
+
+Isolation: every run uses its own config copy, dimension cache, scratch and
+packaged output, version store and FX master copy, under
+`<system temp>/contosoforge-realism` by default. A run folder is deleted only if
+it carries the tool's marker file. Across the full regeneration (45 matrix runs,
+8 counterfactual base runs with 32 sales reruns, 2 inventory replays) no file
+under `data/` or `generated_datasets/` changed. The regenerated results matched
+the original investigation exactly.
+
+One correction surfaced while preserving the work: the inventory replay matches a
+published snapshot exactly only when that run used the single-process inventory
+path. The seed-42 full-catalog run used the parallel path (`seed + chunk index`
+per warehouse chunk), so its replay matches to within 0.03 days, not bit for bit.
+The assessment document has been corrected. This is itself evidence for the
+partition-dependent randomness item in Phase 3.
+
+---
+
+## Phase 2 — Analytical semantics corrections
+
+Documentation and model-description changes only. No generated data changes.
+
+### Corrections
+
+1. **Cross-currency totals and ratios.** Sales amounts are nominal in each
+   store's currency with one shared price schedule. A ratio summed across
+   currencies is a nominal-weighted average of the per-currency ratios; a
+   converted ratio uses converted weights. They coincide only if every currency
+   has the same ratio. The 25.24% nominal vs 25.23% converted margin at seed 42
+   is an observation about that dataset, not an equivalence. Recommended
+   definitions: totals per currency, or converted at a stated rate and date
+   policy (for example the order month's `AvgRate`); ratios per currency, or
+   from converted amounts. The realism metric set keeps nominal ratios as a
+   labelled convention for comparing runs of one configuration.
+2. **Unit vs financial inventory turnover.** `Warehouses.TargetInventoryTurnover`
+   is consumed by the engine as a unit-based target (12 ÷ turnover months of
+   unit demand). Define both measures: unit turnover = units sold ÷ average units
+   on hand; financial turnover = cost of goods sold ÷ average inventory at cost,
+   which needs a cost per unit (Inventory has none; join the product's unit cost
+   for the snapshot month). Label the assessment's "realized turnover" as unit
+   turnover.
+3. **Period-start labels vs period-end balances.** `SnapshotDate` is the first
+   day of the month (quarter, at quarterly grain); `QuantityOnHand` is the
+   balance at the period end; `QuantitySold`, `QuantityReceived` and
+   `ShrinkageQuantity` are period totals. State the semi-additive rule (last
+   period in the filter for balances, sum for flows). Record a legacy defect for
+   Phase 3: quarterly aggregation **sums** `QuantityOnOrder`, a balance, across
+   the quarter's months.
+4. **Return cohort maturity.** Returns are generated to completion: 1.5% of
+   return events fall after the last sales date (observed lag median 19 days,
+   maximum 91, inside the Date dimension's post-sale tail). Define a maturity
+   rule: a sale-month cohort is mature when the as-of date is at least 91 days
+   past its last day. Compare thresholds on mature cohorts; show immature ones
+   separately. At seed 42 the December 2025 cohort shows 3.0% as of 2025-12-31
+   against an eventual 7.6%.
+5. **Product populations.** Catalog (distinct `ProductID` in Products, 7,930),
+   sales-eligible (the `products.active_ratio` subset chosen at sales time; not
+   published), selling (with a sale in a stated window; 7,612 ever and in the
+   last 12 months). Note that no product stops selling during the horizon.
+   Publishing the eligibility flag is a separate decision (see Open decisions).
+6. **Clearance eligibility.** Three inventory states per product at an as-of
+   snapshot: stock on hand > 0; an Inventory record with zero on hand; no
+   Inventory record (C-class or fewer than `min_demand_months` demand months,
+   never stocked). Only 31% of products flagged at 2025-12-31 have stock on
+   hand. Never-sold products are reported separately. "No sale" always means no
+   demand here, because stock never limits sales.
+7. **Replenishment requirement vs order placement.** `ReorderFlag` means the
+   inventory position (on hand + on order) was at or below the reorder threshold.
+   It does not mean an order was placed: 35% of triggered orders are skipped by
+   `reorder_compliance`, and a triggered order can round to zero. Today the
+   threshold includes the profile `ReorderPointUnits`, which exceeds the position
+   in every row, so the flag is true in 100% of rows.
+8. **Coverage target range and coverage metrics.** The generated
+   `TargetStockCoverageDays` span **120–320 days** (20 distinct values, median 165)
+   at seed 42 with the full catalog. The merchandise-class bases are 100–200 days
+   before the lead-time term; the assessment's "100–290 days" was wrong and is
+   corrected there. Name three coverage metrics and their uses:
+
+   | Metric | Definition | Seed 42, full catalog | Use |
+   |---|---|---|---|
+   | Aggregate coverage | Σ on hand ÷ (Σ units sold ÷ days per period), all rows | 198 days | Run-level realism |
+   | Subcategory coverage | Subcategory on hand at a snapshot ÷ average daily units over the 3 snapshot months ending there | median 156 days (last snapshot) | Compare with `TargetStockCoverageDays` |
+   | Product-warehouse coverage | Per pair, mean on hand ÷ mean daily units | median 167 days | Diagnose slow movers |
+
+| Item | Detail |
+|---|---|
+| Affected files | `docs/ANALYTICAL_SEMANTICS.md` (monetary fields, inventory, taxonomy calibration paragraph), `docs/PRODUCT_TAXONOMY_DAX_EXAMPLES.md` (currency caveat on margin measures, snapshot semi-additivity, clearance states, coverage metric names), `docs/realism/README.md`; optionally the `///` descriptions of `SnapshotDate` and `ReorderFlag` in the six `Inventory.tmdl` templates; the two shared review documents |
+| Architectural changes | None |
+| Configuration changes | None |
+| Dependencies | Phase 1 results |
+| Expected output changes | None to data. TMDL description edits change packaged PBIP text only |
+| Backward compatibility | Full |
+| Tests and acceptance | Every number quoted in the docs matches `docs/realism/results/`; if TMDL descriptions change, the template tests still pass |
+| Performance | None |
+| Rollback | Revert the doc commit |
+
+---
+
+## Phase 3 — Inventory modernization
+
+### 3a. Design document (to review before any code)
+
+Each investigation item, the options to evaluate, and how to decide:
+
+| Item | Options to evaluate | Evidence to produce |
+|---|---|---|
+| Demand-aware case-pack ordering | (a) round to whole cases only when a case is at most *k* weeks of forecast demand, else order in eaches; (b) minimum order quantity = min(case, *k* weeks); (c) do not stock a pair whose annual forecast is below one case | Coverage, stockout rate, receipts per pair-year at 250K / 1M / 4M rows. Ablation bound: case pack 1 gives 57 days (full) and 49 days (Contoso) against a 49-day target |
+| Intermittent-demand forecasting and safety stock | Classify pairs by average demand interval and CV² (smooth, erratic, intermittent, lumpy). Simple exponential smoothing for smooth; Croston/SBA or TSB for intermittent. Safety stock from a Poisson or negative-binomial quantile of lead-time + review demand for slow movers; normal approximation for fast movers; service level by ABC class | 74% of full-catalog pairs sell under 1 unit a month, so the slow-mover method dominates the result. Removing case packs without safety stock raises stockouts from 8% to 14% |
+| Causal forecasts | Only periods before *t* inform the decision at *t*. Cold start: prior = popularity share × expected chain units (from `scale.sales_rows`), blended with observations by a credibility weight *n* ÷ (*n* + *k*) | A no-look-ahead test (below). Today's five-year average gives 272 days of coverage in 2022 and 160 in 2025 |
+| Warehouse-level demand allocation | Keep store → warehouse mapping; decide whether slow pairs are stocked locally, consolidated, or ordered in eaches. Consolidation changes which pairs appear | Row counts and pair counts by option; teaching impact of fewer pairs |
+| Effective lead times | Fractional lead time (days ÷ 30.44) for lead-time demand; probabilistic arrival month; or an internal weekly loop with monthly output | 99.6% of products round to a 1-month lead today and the ±40% jitter has no effect. Measure runtime of a weekly loop |
+| Order delays and compliance | Replace "skipped" with explicit outcomes: on time, late by one period, missed; new parameters, legacy `reorder_compliance` untouched | On-order and received columns reconcile with the outcome counts |
+| Shared seasonality | One seasonality table in `src/defaults.py` used by Sales and the modern inventory model; legacy keeps its own table | December build-up matches the sales peak (+1.0 vs +0.6 today) |
+| Partition-independent randomness | Counter-based draws `hash_u01(salt, ProductKey·WarehouseKey, period)` per decision stream, as Sales does | Single-process and parallel runs produce identical snapshots |
+
+**Columns.** `ReorderFlag` stays a requirement flag. Candidates, judged on
+reconciliation and teaching value, avoiding anything derivable:
+
+| Candidate | Purpose | Recommendation |
+|---|---|---|
+| `QuantityOrdered` | Units ordered in the period | Add. Separates requirement (`ReorderFlag`) from action; an order-placed flag is `QuantityOrdered > 0`, so no separate flag |
+| `ShortageQuantity` | Demand not covered by available stock | Add. Closes the balance: previous on hand + received − shrinkage − sold + shortage = on hand. Without it the identity fails in every stockout period |
+| `ReorderPointQuantity`, `OrderUpToQuantity` | The policy in force for the period | Evaluate. Lets students compare actual stock with policy; safety stock is derivable from these and the forecast, so not published separately |
+| Opening on hand | Balance at period start | Do not add: equals the previous row's on hand. Initial stock needs one explicit treatment (first-period receipt or a documented opening balance) |
+| Order-placed flag | Action indicator | Do not add: derivable from `QuantityOrdered` |
+
+New columns appear only when the modern model is enabled, so the legacy schema
+and files stay identical. This needs conditional schemas in
+`src/utils/static_schemas.py`, the SQL roster and the PBIP templates. Sales
+already varies its schema with `skip_order_cols`; the design must confirm that
+pattern extends to InventorySnapshot.
+
+### 3b. Implementation (after 3a review)
+
+| Item | Detail |
+|---|---|
+| Affected files | New `src/facts/inventory/demand_driven.py` (the model); `engine.py` only to dispatch by model; `runner.py`, `worker.py` (dispatch, partition-independent draws for the new model); `src/engine/config/config_schema.py` (`InventoryConfig.model`, nested settings); `config.yaml` comments; `src/defaults.py` (shared seasonality, service levels); conditionally `src/utils/static_schemas.py`, `src/tools/sql/schema_model.py`, the six `Inventory.tmdl` templates and `scripts/sql/bootstrap/verification`; `docs/CONFIG_GUIDE.md`, `docs/ANALYTICAL_SEMANTICS.md`; web config editor schema if it lists inventory fields |
+| Architectural changes | Model dispatch inside the inventory stage. Inventory stays downstream of Sales. No new fact-to-dimension writes: the popularity prior uses config known at dimension time |
+| Configuration changes | `inventory.model: legacy \| demand_driven` (default `legacy`) plus a `demand_driven` block (service levels by ABC, forecast method and smoothing, case-pack rule, lead-time resolution, delay rates, policy-column switch). Legacy keys keep their meaning |
+| Dependencies | 3a approved; 5a legacy inventory fingerprint in place |
+| Expected output changes | None with `legacy`. With `demand_driven`: InventorySnapshot values (and possibly pair counts, depending on the allocation decision), the ABC write-back unchanged (it uses sales volume). From the ablations: aggregate coverage about 50–70 days, stockout rate targeted at 5–8%, `ReorderFlag` rate well below 100% because the threshold becomes demand-based |
+| Backward compatibility | Legacy output byte-identical; enforced by the 5a fingerprint |
+| Tests and acceptance | Tier 1: balance identity with `ShortageQuantity`; non-negative balances; `StockoutFlag` iff `DaysOutOfStock > 0`; `QuantityOrdered > 0` implies `ReorderFlag`. Tier 2: identical output for single-process vs parallel and any worker count; no look-ahead (changing demand after period *t* leaves rows up to *t* unchanged); legacy fingerprint unchanged. Tier 3 (provisional): aggregate coverage within 0.5–3× the warehouse target at 250K–4M rows; stockout rate 3–15%; `ReorderFlag` rate below 60%. Tier 5: coverage spread across 12 seeds no wider than legacy |
+| Performance | Legacy runs about 2 s at 1M rows. Target: modern model within 2× of legacy at monthly resolution; a weekly internal loop needs a measured budget before adoption |
+| Rollback | Leave `inventory.model: legacy`; the new module is isolated and can be removed without touching the legacy engine |
+
+---
+
+## Phase 4 — Promotion modernization
+
+### 4a. Design document (to review before any code)
+
+| Item | Options to evaluate | Evidence to produce |
+|---|---|---|
+| Persistent holiday strategies | Each holiday draws a base channel scope and depth once per run (or takes them from config) | Within-run year range of discount rate. Holding channel and depth from the first year cut the worst range from 9.5 to 5.6 points while the spread across schedules stayed 6.2–10.6% |
+| Moderate annual variation | Yearly depth jitter (for example ±2–3 points, clipped to the range), a small probability of a channel change, duration ± a few days | The same metric, tuned so years differ visibly but no single draw decides a year |
+| Stratified non-holiday promotions | Allocate each type's count across years evenly (largest-remainder), then place within the year | Remaining within-run variation (median 3.6 points with persistent holidays) |
+| Explicit annual frequencies | New per-year rate parameters used only by the planned model. If only legacy totals are given, the planned model refuses to start unless `count_basis: total` or `annual` is stated | A 2-year run is no longer twice as promotional as a 5-year run (12.4% vs 6.6% today) |
+| Overlap and precedence | Today the pick among active eligible promotions is weighted by salience. Evaluate precedence tiers (storewide holiday over targeted offers), a cap on concurrent promotions, no stacking | Share of lines with more than one eligible promotion; depth distribution |
+| Product, customer and channel eligibility | Keep the loyalty and new-customer rules. Consider category scope for seasonal and clearance promotions (clearance aimed at aged stock links to the clearance concept). Rename or document `PromotionCategory = Region` as "all channels" | Eligible-line shares by type |
+| Participation and redemption | Storewide campaigns keep full participation of eligible lines. Coupon-like types (loyalty, new customer, volume, bundle) get a redemption probability below 1, drawn per line with `hash_u01` | Promoted-line share and discount rate by type |
+| Variability between seeds | Keep wide depth ranges and per-run draws; do not centre everything (fixing midpoints and opening every channel pushed every run to 11–12% and no category met its margin) | Tier 5: across-seed spread of the discount rate stays at least half of legacy while the within-run year range falls |
+
+**Downstream effects (measured).** Promotions do not change quantities (no
+promotional lift), row counts or return selection logic; Returns use the sold
+`NetPrice` for amounts; Budget is built from sales actuals (quantity × net
+price). In the counterfactual runs, changing only holiday depths left
+Inventory, Returns and clearance metrics identical. Changing holiday channel
+scope changed them (for example Inventory pairs 36,188 → 36,259, return rate
+7.52% → 7.53%, list margin 30.15% → 30.16%). The likely cause: promotion
+selection draws from the shared chunk random stream, and the number of draws
+depends on how many lines have an eligible promotion, which shifts later
+consumers of that stream. The design must identify those consumers and move
+promotion selection to its own counter-based stream, so a promotion change
+moves only `PromotionKey`, `DiscountAmount`, `NetPrice` and the amounts derived
+from them (`ReturnNetPrice`, Budget amounts, customer value aggregates).
+Complaints reference order lines and are expected to be unaffected; the design
+confirms this with a run.
+
+### 4b. Implementation (after 4a review)
+
+| Item | Detail |
+|---|---|
+| Affected files | `src/dimensions/promotions.py` (planned-calendar generator beside the legacy one); `src/defaults.py` (holiday strategy defaults); `src/engine/config/config_schema.py` and `config.py` (`promotions.model`, annual rates, `count_basis`); `src/facts/sales/sales_logic/core/promotions.py`, `src/facts/sales/prep/correlation_lookups.py`, worker config schema and builder (participation probabilities, separate random stream for the new model); `models.yaml` and the models schema if participation lives there; `docs/CONFIG_GUIDE.md`, `docs/MODELS_GUIDE.md`, `docs/ANALYTICAL_SEMANTICS.md` |
+| Architectural changes | Model dispatch in the promotions dimension and in sales-time assignment. The promotions version key includes the model and its settings, so cached promotions rebuild when they change |
+| Configuration changes | `promotions.model: legacy \| planned_calendar` (default `legacy`); annual frequencies and `count_basis` for the planned model only; participation settings. `scale.promotions` keeps its legacy meaning |
+| Dependencies | 4a approved; 5a promotions and sales fingerprints for the legacy model |
+| Expected output changes | None with `legacy`. With `planned_calendar`: Promotions rows; Sales `PromotionKey`, `DiscountAmount`, `NetPrice`; `ReturnNetPrice`; Budget amounts. Counterfactual evidence: within-run year range of the discount rate falls (worst 9.5 → 5.6 points); seed 42's rate rises from 6.6% to about 8.2% and its margin attainment falls from 7 to 2 of 16 |
+| Backward compatibility | Legacy promotions and sales fingerprints unchanged; the new model gets its own fingerprint cells |
+| Tests and acceptance | Tier 1: every promoted line has an active, eligible promotion on its order date; no discount without a promotion; no stacking. Tier 2: worker and chunk invariance; Inventory, Returns selection and Complaints unchanged by a promotion-only change. Tier 3 (provisional): annual discount rate 3–12%; year-to-year promoted-share change under 15 points. Tier 5: across-seed spread at least half of legacy |
+| Performance | Calendar generation is negligible; participation adds one hashed draw per promoted line |
+| Rollback | Leave `promotions.model: legacy` |
+
+---
+
+## Phase 5 — Testing and validation
+
+### 5a. Foundation (before 3b and 4b)
+
+| Item | Detail |
+|---|---|
+| Affected files | `pyproject.toml` (register markers `tier1_integrity`, `tier2_determinism`, `tier3_realism`, `tier4_reference`, `tier5_variation`); existing tests tagged where the tier is clear; new `tests/test_inventory_snapshot.py` and `tests/test_promotions_snapshot.py` with fingerprints under `tests/_snapshots/`; `scripts/realism/evaluate_bands.py` and a provisional bands file under `docs/realism/`; `tests/README.md` |
+| Architectural changes | None |
+| Configuration changes | None |
+| Dependencies | Phase 1 |
+| Expected output changes | None. The new fingerprints pin current legacy output for Inventory and Promotions, which today have no stored fingerprint |
+| Backward compatibility | Full |
+| Tests and acceptance | Legacy Inventory and Promotions fingerprints recorded from the current code and stable across worker counts; the bands evaluator reproduces the realism verdicts from the stored matrix results |
+| Performance | Fingerprint tests use the small fixtures in `tests/sales_gen.py`; the matrix stays a scheduled or manual job (about 20 minutes), not part of the unit suite |
+| Rollback | Remove markers and new tests |
+
+### Tier definitions and acceptance
+
+| Tier | Asserts | Scope | Failure means |
+|---|---|---|---|
+| 1 Structural integrity | Keys, grains, domains, identities | Every configuration | Bug; blocks the build |
+| 2 Determinism | Same seed and config give identical output across workers, chunk sizes, CPU dispatch and partitioning | Every configuration | Bug; blocks the build |
+| 3 Business realism | Provisional bands with units | The supported matrix | Triage; does not block until a band is confirmed across the matrix |
+| 4 Reference teaching dataset | Approved properties of a named reference | That reference only | Intentional change needs review and a documented re-baseline |
+| 5 Expected statistical variation | Distributions across seeds | Seed sweeps | A distribution shift signals a behavior change |
+
+**Provisional realism bands** (from the stored legacy matrix; to be confirmed
+across the supported configurations before any band becomes binding):
+
+| Metric | Legacy observed (45 runs) | Provisional band | Legacy status |
+|---|---|---|---|
+| Discount rate, run | 6.5–12.4% | 3–12% | Outside at 2-year horizons |
+| Discount rate, year-to-year change within a run | up to 9.5 points | under 5 points | Outside |
+| Aggregate coverage ÷ warehouse unit target | 1.9–6.2× (49-day median target) | 0.5–3× | Outside at the reference scale (4.0×); inside at 4M rows, 2-year horizons and catalogs of about 2,500 products |
+| Stockout rate, monthly | 7–12% | 3–15% | Inside |
+| `ReorderFlag` rate | 100% | under 60% | Outside |
+| Return unit rate | 7.4–7.7% | within ±1 point of `returns.return_rate` | Inside |
+
+Legacy is expected to fail some tier-3 bands; that is the reason for the modern
+models, not a regression.
+
+### 5b. Reference datasets
+
+- **Legacy reference:** seed 42, full catalog, checked-in config, both models
+  `legacy`. Its tier-4 expectations are the current calibration (for example 7 of
+  16 categories meet margin). Fingerprints never change.
+- **Modern reference:** the same seed and config with the modern models enabled.
+  Separate tier-4 expectations and fingerprints, created only once 3b/4b pass
+  their acceptance criteria.
+- The two are documented side by side; neither replaces the other.
+
+| Item | Detail |
+|---|---|
+| Affected files | New expectation files under `tests/golden/` (one per reference), modern-model fingerprint cells under `tests/_snapshots/`, `docs/ANALYTICAL_SEMANTICS.md` calibration section (legacy and modern columns), `tests/README.md` |
+| Architectural changes | None |
+| Configuration changes | None; the modern reference is the checked-in config plus the two model switches |
+| Dependencies | 3b and/or 4b accepted |
+| Expected output changes | None to legacy; new baselines for the modern configuration only |
+| Backward compatibility | Legacy fingerprints and tier-4 expectations untouched |
+| Tests and acceptance | Tier-4 tests run against both references; tier-5 distributions recorded for both over at least 12 seeds |
+| Performance | Reference tests reuse small fixtures; the seed sweep stays in the scheduled matrix |
+| Rollback | Remove the modern expectation files; legacy tests are unaffected |
+
+---
+
+## Phase 6 — Taxonomy target reassessment
+
+After the modern reference exists: measure attainment of every taxonomy target
+under both references and the matrix. Targets stay fixed business policies; the
+question is which reference they are calibrated to. Expected pressure points:
+`TargetStockCoverageDays` (120–320 days) against modern coverage of about
+50–70 days, and margin attainment if the planned promotion calendar raises the
+reference discount rate. Any change follows the same review as the original
+enrichment, with legacy attainment documented rather than recalibrated.
+
+| Item | Detail |
+|---|---|
+| Affected files | If values change: `src/defaults.py` policy tables, the taxonomy calibration section of `docs/ANALYTICAL_SEMANTICS.md`, `tests/test_product_taxonomy_policy.py` expectations |
+| Architectural changes | None; the taxonomy stays descriptive and is read by no generator |
+| Configuration changes | None |
+| Dependencies | 5b |
+| Expected output changes | Only `ProductCategory` / `ProductSubcategory` policy values, and only if the review changes them; facts unaffected |
+| Backward compatibility | Changed targets alter the two taxonomy dimension files for every model; this needs the same explicit approval as the original enrichment |
+| Tests and acceptance | Policy-table and derivation tests; attainment under each reference recorded, with mixed attainment as a tier-4 property of the reference only |
+| Performance | None |
+| Rollback | Revert the policy-table commit |
+
+---
+
+## Open decisions
+
+1. **Conditional inventory columns.** Confirm conditional schemas for the new
+   InventorySnapshot columns, or accept publishing them for both models (which
+   changes legacy files and fingerprints).
+2. **Sales-eligibility flag.** Publishing it on `ProductProfile` adds a column to
+   a legacy dimension file. Make it opt-in, or defer.
+3. **Stocking scope for slow pairs** (Phase 3 allocation): stock everywhere in
+   eaches, consolidate, or skip. This changes pair counts in the modern model.
+4. **Promotion random stream.** Accept that the planned model changes downstream
+   random draws relative to legacy (unavoidable across models), but require that
+   within the planned model a promotion-only change leaves non-monetary facts
+   unchanged.

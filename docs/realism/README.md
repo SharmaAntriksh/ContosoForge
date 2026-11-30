@@ -1,0 +1,95 @@
+# Generator realism experiments
+
+Stored results and reproduction steps for the generator realism assessment.
+The implementation plan that follows from them is the
+[generator realism roadmap](../GENERATOR_REALISM_ROADMAP.md).
+
+All results were produced with the **legacy** generator: the checked-in
+`config.yaml` and `models.yaml`, end date 2025-12-31, Parquet output, plus the
+overrides recorded on each row. `results/MANIFEST.json` records the commit,
+whether the working tree had uncommitted changes, and package versions.
+
+## Result files
+
+| File | Rows | Content |
+|---|---|---|
+| `results/sensitivity_matrix.jsonl` / `.csv` | 45 | One-axis-at-a-time pipeline runs and their metrics |
+| `results/promotion_counterfactuals.jsonl` / `.csv` | 40 | 8 promotion seeds × (base run + control + 3 rewritten schedules) |
+| `results/inventory_ablation_<catalog>_variants.csv` | 10 per catalog | Published snapshot, unmodified replay and 8 single-input variants |
+| `results/inventory_ablation_<catalog>_bands.csv` | | Coverage by product-warehouse demand band, per variant |
+| `results/inventory_ablation_<catalog>_years.csv` | | Published coverage by year |
+| `results/inventory_ablation_<catalog>_profile.csv` | | Profile reorder points and case packs against actual demand |
+
+`<catalog>` is `full_catalog` (7,930 products) or `contoso_catalog` (2,517).
+
+### Sensitivity matrix groups
+
+| Group | Runs | Varies | Fixed |
+|---|---|---|---|
+| P | 12 | `promotions.seed` 1–12 | `defaults.seed` 42 |
+| S | 12 | `defaults.seed` 1–12 | `promotions.seed` 42 |
+| T | 13 | `defaults.seed` 1–12 and 42 (promotions inherit) | — |
+| V | 2 | `scale.sales_rows` 250K, 4M | seed 42 |
+| D | 3 | start 2023 at 600K rows; start 2024 at 400K and 1M rows | seed 42 |
+| C | 2 | Contoso catalog; full catalog at 2,500 products | seed 42 |
+| I | 1 | `inventory.grain: quarterly` | seed 42 |
+
+The reference run (seed 42, 1M rows, full catalog, 2021–2025) is `T42`.
+
+### Metric definitions
+
+Defined in `scripts/realism/metrics.py`. Monetary ratios (discount rate, gross
+margin, list margin) are computed on **nominal amounts summed across
+currencies**. That is a labelled convention for comparing runs of the same
+configuration; it is not a currency-correct financial measure (see the
+roadmap, Phase 2). Coverage metrics are unit-based and use Inventory only.
+
+## Headline results
+
+| Finding | Evidence |
+|---|---|
+| The promotions seed sets the discount rate | Across 12 base seeds (promotions fixed) the rate moves 6.52–6.61%; across 12 promotion schedules it spans 8.4–10.2%; the reference schedule is the lowest of 13 at 6.6% |
+| Years within one run swing sharply | Up to 9.5 points between a run's lowest and highest year (seed 42: 3.6% in 2024, 9.5% in 2022) |
+| Promotion counts do not scale with the horizon | 12.4% discount rate over 2 years vs 6.6% over 5 years with the same counts |
+| Case-pack rounding drives excess stock coverage | Replay with case packs of 1: 197.7 → 56.9 days (full), 105.5 → 48.9 days (Contoso); reorder points ×10 change nothing |
+| Coverage falls with per-pair volume | 306 / 198 / 96 days at 250K / 1M / 4M sales rows |
+| `ReorderFlag` is always true under legacy | 100% of rows in every run |
+| A promotion channel change moves downstream facts | Holding holiday channel from the first year (variant b) changes Inventory pairs, return rate and list margin; changing depth only (variant a) does not |
+
+## Reproduce
+
+From the repo root, with the dev environment synced. Runs go to
+`<system temp>/contosoforge-realism` and are deleted after scoring; the tools
+refuse a work directory inside the repository.
+
+```powershell
+.venv/Scripts/python.exe scripts/realism/sensitivity_matrix.py --results docs/realism/results/sensitivity_matrix.jsonl
+.venv/Scripts/python.exe scripts/realism/promotion_counterfactuals.py --results docs/realism/results/promotion_counterfactuals.jsonl
+.venv/Scripts/python.exe scripts/realism/inventory_ablation.py --build --set defaults.seed=42 --label full_catalog --out-dir docs/realism/results
+.venv/Scripts/python.exe scripts/realism/inventory_ablation.py --build --set defaults.seed=42 --set scale.products.catalog=contoso --label contoso_catalog --out-dir docs/realism/results
+.venv/Scripts/python.exe scripts/realism/export_results.py docs/realism/results
+```
+
+The matrix appends to its results file and skips specs already present, so an
+interrupted run resumes; delete the file to start over. `--list` prints the
+specs and `--only "<name>"` runs selected ones. A single run takes about 16
+seconds at the checked-in scale; the full matrix about 20 minutes.
+
+### Reproducibility notes
+
+- The stored files were regenerated with these scripts after the original
+  investigation. Every one of the 45 matrix rows, the 24 counterfactual rows
+  the investigation had produced, and both inventory replays matched the
+  original values exactly. `MANIFEST.json` records `working_tree_dirty: true`
+  because the product taxonomy enrichment was uncommitted at the time; no
+  generator reads those columns.
+- Metrics are deterministic for a given commit, configuration and seed;
+  re-running a spec reproduces its stored row exactly.
+- The inventory replay compares variants with the **unmodified replay**, not
+  with the published file. It matches the published snapshot exactly only when
+  the original run used the single-process inventory path (Contoso). Runs with
+  at least `INVENTORY_PARALLEL_THRESHOLD` qualifying pairs are simulated per
+  warehouse chunk with `seed + chunk index`; their replay matches to within
+  0.03 days (full catalog: 197.68 vs 197.70).
+- The promotion `control` variant rewrites the generated promotions file
+  unchanged and reruns sales; it must reproduce the `base` row.

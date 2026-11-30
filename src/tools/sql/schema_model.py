@@ -198,6 +198,37 @@ _DIMENSIONS: tuple[Constraint, ...] = (
     PrimaryKey("PK_ProductProfile", "ProductProfile", ("ProductKey",)),
     PrimaryKey("PK_ProductSubcategory", "ProductSubcategory", ("SubcategoryKey",)),
     PrimaryKey("PK_ProductCategory", "ProductCategory", ("CategoryKey",)),
+    # Taxonomy policy attributes (descriptive targets/thresholds). Each CHECK is
+    # gated on its own column, so databases built from older bundles skip them.
+    Check(
+        "CK_ProductCategory_CategoryRole", "ProductCategory", "CategoryRole",
+        Enum(("Destination", "Routine", "Occasional", "Convenience")),
+    ),
+    Check("CK_ProductCategory_TargetGrossMarginPct", "ProductCategory", "TargetGrossMarginPct", Range(0, 1)),
+    Check("CK_ProductCategory_MaxDiscountPct", "ProductCategory", "MaxDiscountPct", Range(0, 1)),
+    Check("CK_ProductCategory_InvestmentPoints", "ProductCategory", "InvestmentPoints", Min(0)),
+    Check("CK_ProductCategory_ReviewCycleDays", "ProductCategory", "ReviewCycleDays", Min(1)),
+    Check(
+        "CK_ProductSubcategory_MerchandiseClass", "ProductSubcategory", "MerchandiseClass",
+        Enum((
+            "Electronics", "Home Durables", "Consumables", "Leisure & Hardlines",
+            "Accessories", "Softlines", "Media & Games",
+        )),
+    ),
+    Check(
+        "CK_ProductSubcategory_StrategicPriorityScore", "ProductSubcategory",
+        "StrategicPriorityScore", Range(1, 11),
+    ),
+    Check("CK_ProductSubcategory_TargetAssortmentSize", "ProductSubcategory", "TargetAssortmentSize", Min(0)),
+    Check(
+        "CK_ProductSubcategory_ReturnRateThresholdPct", "ProductSubcategory",
+        "ReturnRateThresholdPct", Range(0, 1),
+    ),
+    Check(
+        "CK_ProductSubcategory_TargetStockCoverageDays", "ProductSubcategory",
+        "TargetStockCoverageDays", Min(1),
+    ),
+    Check("CK_ProductSubcategory_NoSaleClearanceDays", "ProductSubcategory", "NoSaleClearanceDays", Min(1)),
     PrimaryKey("PK_Geography", "Geography", ("GeographyKey",)),
     PrimaryKey("PK_Currency", "Currency", ("CurrencyKey",)),
     PrimaryKey("PK_Dates", "Dates", ("Date",)),

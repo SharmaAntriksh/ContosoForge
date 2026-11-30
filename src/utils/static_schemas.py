@@ -589,16 +589,30 @@ DIM_SCHEMAS: Dict[str, Schema] = {
         ("TargetGender", VARCHAR(10, not_null=True)),
         ("SupplierKey", INT_NN),
     ),
+    # Policy columns (CategoryRole onward / MerchandiseClass onward) are
+    # appended after the original source columns; see
+    # src/dimensions/products/taxonomy_policy.py.
     "ProductCategory": (
         ("CategoryKey", INT_NN),
         ("Category", VARCHAR(100, not_null=True)),
         ("CategoryLabel", VARCHAR(10, not_null=True)),
+        ("CategoryRole", VARCHAR(20, not_null=True)),
+        ("TargetGrossMarginPct", DECIMAL(5, 4)),
+        ("MaxDiscountPct", DECIMAL(5, 4)),
+        ("InvestmentPoints", SMALLINT(not_null=True)),
+        ("ReviewCycleDays", SMALLINT(not_null=True)),
     ),
     "ProductSubcategory": (
         ("SubcategoryKey", INT_NN),
         ("SubcategoryLabel", VARCHAR(10, not_null=True)),
         ("Subcategory", VARCHAR(100, not_null=True)),
         ("CategoryKey", INT(not_null=False)),
+        ("MerchandiseClass", VARCHAR(30, not_null=True)),
+        ("StrategicPriorityScore", DECIMAL(3, 1)),
+        ("TargetAssortmentSize", INT_NN),
+        ("ReturnRateThresholdPct", DECIMAL(5, 4)),
+        ("TargetStockCoverageDays", SMALLINT(not_null=True)),
+        ("NoSaleClearanceDays", SMALLINT(not_null=True)),
     ),
     "Promotions": (
         ("PromotionKey", INT_NN),

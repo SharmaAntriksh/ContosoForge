@@ -26,14 +26,72 @@ table ProductCategory
 
 		annotation SummarizationSetBy = Automatic
 
+	/// Category-management role: Destination, Routine, Occasional or Convenience.
+	column CategoryRole
+		dataType: string
+		lineageTag: 0d1d5b4c-0c4f-5f98-885c-6f19fa37fb66
+		summarizeBy: none
+		sourceColumn: CategoryRole
+		displayFolder: Strategy
+
+		annotation SummarizationSetBy = User
+
+	/// Planned gross margin, (net sales - cost) / net sales. A rate: weight by sales; never sum.
+	column TargetGrossMarginPct
+		dataType: decimal
+		formatString: 0.0%
+		lineageTag: 188eb68d-6d20-578a-bff6-f1e201778491
+		summarizeBy: none
+		sourceColumn: TargetGrossMarginPct
+		displayFolder: Pricing & Profitability
+
+		annotation SummarizationSetBy = User
+
+	/// Deepest discount allowed, DiscountAmount / UnitPrice. Not enforced by the generator; lines above it are policy exceptions.
+	column MaxDiscountPct
+		dataType: decimal
+		formatString: 0.0%
+		lineageTag: ebf5e103-c1c5-5e8d-9b4d-e75209126ae3
+		summarizeBy: none
+		sourceColumn: MaxDiscountPct
+		displayFolder: Pricing & Profitability
+
+		annotation SummarizationSetBy = User
+
+	/// Share of the merchandising investment budget in points; all categories sum to 1,000. Additive across categories only.
+	column InvestmentPoints
+		dataType: int64
+		formatString: #,0
+		lineageTag: 46f1c7b8-c007-55a1-897d-66b0746f778f
+		summarizeBy: sum
+		sourceColumn: InvestmentPoints
+		displayFolder: Strategy
+
+		annotation SummarizationSetBy = User
+
+	/// Days between formal range reviews of the category.
+	column ReviewCycleDays
+		dataType: int64
+		formatString: 0
+		lineageTag: 8ac7ce5b-9af2-5bf8-b0bc-e3eb201c6402
+		summarizeBy: none
+		sourceColumn: ReviewCycleDays
+		displayFolder: Strategy
+
+		annotation SummarizationSetBy = User
+
 	partition ProductCategory = m
 		mode: import
 		queryGroup: Dimensions\Products
 		source =
 				let
-				    Source = FxReadParquetFile ( "dimensions\product_category" )
+				    Source = FxReadParquetFile ( "dimensions\product_category" ),
+				    ChangedType = Table.TransformColumnTypes (
+				        Source,
+				        { { "TargetGrossMarginPct", Currency.Type }, { "MaxDiscountPct", Currency.Type } }
+				    )
 				in
-				    Source
+				    ChangedType
 
 	annotation PBI_ResultType = Table
 

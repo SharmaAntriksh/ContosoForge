@@ -243,14 +243,83 @@ createOrReplace
 
 				annotation SummarizationSetBy = Automatic
 
+			/// Cross-category grouping by product nature (Electronics, Home Durables, Consumables, Leisure & Hardlines, Accessories, Softlines, Media & Games).
+			column MerchandiseClass
+				dataType: string
+				lineageTag: abfc748c-fb83-537e-ab4e-bfa39ddf3029
+				summarizeBy: none
+				sourceColumn: MerchandiseClass
+				displayFolder: Strategy
+
+				annotation SummarizationSetBy = User
+
+			/// Leadership priority on a 1.0-10.0 scale (intent, not performance). Ties are intentional.
+			column StrategicPriorityScore
+				dataType: decimal
+				formatString: 0.0
+				lineageTag: 701c0697-d41c-51bc-9739-321bb7f6dd8a
+				summarizeBy: none
+				sourceColumn: StrategicPriorityScore
+				displayFolder: Strategy
+
+				annotation SummarizationSetBy = User
+
+			/// Planned distinct products (ProductID) with recorded sales in a trailing 12 months; derived from the catalog SKU count and priority. Chain-wide; additive across subcategories.
+			column TargetAssortmentSize
+				dataType: int64
+				formatString: #,0
+				lineageTag: cc20ea15-e3d6-5a26-bfb4-fd3e950765f2
+				summarizeBy: sum
+				sourceColumn: TargetAssortmentSize
+				displayFolder: Assortment & Inventory
+
+				annotation SummarizationSetBy = User
+
+			/// Highest acceptable unit return rate (returned units / sold units, by sale-date cohort).
+			column ReturnRateThresholdPct
+				dataType: decimal
+				formatString: 0.0%
+				lineageTag: 32d7a6ef-441b-540d-92de-ba80d8ae0ad4
+				summarizeBy: none
+				sourceColumn: ReturnRateThresholdPct
+				displayFolder: Quality
+
+				annotation SummarizationSetBy = User
+
+			/// Planned days of supply: Inventory units on hand / average daily Inventory units sold (stocked products, warehouse scope).
+			column TargetStockCoverageDays
+				dataType: int64
+				formatString: 0
+				lineageTag: 579a464a-aafe-5e27-8f06-95a55a01a123
+				summarizeBy: none
+				sourceColumn: TargetStockCoverageDays
+				displayFolder: Assortment & Inventory
+
+				annotation SummarizationSetBy = User
+
+			/// Days without a sale (across all SCD2 versions of a product) after which the product is flagged for clearance review.
+			column NoSaleClearanceDays
+				dataType: int64
+				formatString: 0
+				lineageTag: 2dcd1a84-0b85-58d4-bb15-9c4977a904e4
+				summarizeBy: none
+				sourceColumn: NoSaleClearanceDays
+				displayFolder: Assortment & Inventory
+
+				annotation SummarizationSetBy = User
+
 			partition ProductSubcategory = m
 				mode: import
 				queryGroup: Dimensions\Products
 				source =
 						let
-						    Source = FxReadParquetFile ( "dimensions\product_subcategory" )
+						    Source = FxReadParquetFile ( "dimensions\product_subcategory" ),
+						    ChangedType = Table.TransformColumnTypes (
+						        Source,
+						        { { "StrategicPriorityScore", Currency.Type }, { "ReturnRateThresholdPct", Currency.Type } }
+						    )
 						in
-						    Source
+						    ChangedType
 
 			annotation PBI_ResultType = Table
 
@@ -284,14 +353,72 @@ createOrReplace
 
 				annotation SummarizationSetBy = Automatic
 
+			/// Category-management role: Destination, Routine, Occasional or Convenience.
+			column CategoryRole
+				dataType: string
+				lineageTag: 0d1d5b4c-0c4f-5f98-885c-6f19fa37fb66
+				summarizeBy: none
+				sourceColumn: CategoryRole
+				displayFolder: Strategy
+
+				annotation SummarizationSetBy = User
+
+			/// Planned gross margin, (net sales - cost) / net sales. A rate: weight by sales; never sum.
+			column TargetGrossMarginPct
+				dataType: decimal
+				formatString: 0.0%
+				lineageTag: 188eb68d-6d20-578a-bff6-f1e201778491
+				summarizeBy: none
+				sourceColumn: TargetGrossMarginPct
+				displayFolder: Pricing & Profitability
+
+				annotation SummarizationSetBy = User
+
+			/// Deepest discount allowed, DiscountAmount / UnitPrice. Not enforced by the generator; lines above it are policy exceptions.
+			column MaxDiscountPct
+				dataType: decimal
+				formatString: 0.0%
+				lineageTag: ebf5e103-c1c5-5e8d-9b4d-e75209126ae3
+				summarizeBy: none
+				sourceColumn: MaxDiscountPct
+				displayFolder: Pricing & Profitability
+
+				annotation SummarizationSetBy = User
+
+			/// Share of the merchandising investment budget in points; all categories sum to 1,000. Additive across categories only.
+			column InvestmentPoints
+				dataType: int64
+				formatString: #,0
+				lineageTag: 46f1c7b8-c007-55a1-897d-66b0746f778f
+				summarizeBy: sum
+				sourceColumn: InvestmentPoints
+				displayFolder: Strategy
+
+				annotation SummarizationSetBy = User
+
+			/// Days between formal range reviews of the category.
+			column ReviewCycleDays
+				dataType: int64
+				formatString: 0
+				lineageTag: 8ac7ce5b-9af2-5bf8-b0bc-e3eb201c6402
+				summarizeBy: none
+				sourceColumn: ReviewCycleDays
+				displayFolder: Strategy
+
+				annotation SummarizationSetBy = User
+
 			partition ProductCategory = m
 				mode: import
 				queryGroup: Dimensions\Products
 				source =
 						let
-						    Source = FxReadParquetFile ( "dimensions\product_category" )
+						    Source = FxReadParquetFile ( "dimensions\product_category" ),
+						    ChangedType = Table.TransformColumnTypes (
+						        Source,
+						        { { "TargetGrossMarginPct", Currency.Type }, { "MaxDiscountPct", Currency.Type } }
+						    )
 						in
-						    Source
+						    ChangedType
 
 			annotation PBI_ResultType = Table
 

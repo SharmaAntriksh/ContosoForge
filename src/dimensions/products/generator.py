@@ -164,6 +164,14 @@ def _generate_parallel_enrichment(
         shutil.rmtree(scratch_dir, ignore_errors=True)
 
 
+def _subcategory_names_fingerprint(path: Path) -> str:
+    """Content digest of the subcategory key/name pairs used by enrichment."""
+    from src.versioning.version_store import frame_content_hash
+
+    sc = pd.read_parquet(path)
+    return frame_content_hash(sc, ["SubcategoryKey", "Subcategory", "SubcategoryLabel"])
+
+
 # ---------------------------------------------------------------------
 # Public loader
 # ---------------------------------------------------------------------
@@ -222,7 +230,11 @@ def load_product_dimension(config, output_folder: Path, *, log_skip: bool = True
         **_version_key(p, seed),
         "dates": (start_date.date().isoformat(), end_date.date().isoformat()),
         "catalog_source": (catalog_path.name, source_filter, _file_sha256(catalog_path)),
-        "subcategory_sha256": _file_sha256(_subcategory_source(output_folder)),
+        # Enrichment reads only subcategory names, and the packaged
+        # product_subcategory.parquet now carries policy columns derived from
+        # this very product build. Key on the names, not the file bytes, so the
+        # policy columns cannot feed back into the products cache.
+        "subcategory_names": _subcategory_names_fingerprint(_subcategory_source(output_folder)),
         "supplier_assignment": supplier_version,
     }
 
