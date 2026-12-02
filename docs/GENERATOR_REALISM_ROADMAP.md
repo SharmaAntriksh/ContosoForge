@@ -5,8 +5,8 @@ and the generator realism assessment. Evidence for every number here is in
 [realism results](realism/README.md); the experiments are reproducible with
 `scripts/realism/`.
 
-Status: Phases 1, 2 and 5a are complete; the Phase 3a design is ready for review. Phases 3b, 4, 5b and 6
-are proposals. No inventory or
+Status: Phases 1, 2 and 5a are complete; the Phase 3a and 4a designs are ready for review. Phases 3b, 4b,
+5b and 6 are proposals. No inventory or
 promotion generation algorithm changes until its own design (Phase 3a, 4a) is
 reviewed.
 
@@ -36,7 +36,7 @@ reviewed.
 | 5a | Test framework foundation: tier labels, legacy inventory/promotion fingerprints, matrix bands | No | 1 | Done |
 | 3a | Inventory design document ([design](INVENTORY_MODEL_DESIGN.md)) | No | 1, 2 | Ready for review |
 | 3b | Opt-in demand-driven inventory model | Only when enabled | 3a, 5a | Acceptance criteria below |
-| 4a | Promotion design document | No | 1, 2 | Design review |
+| 4a | Promotion design document ([design](PROMOTION_MODEL_DESIGN.md)) | No | 1, 2 | Ready for review |
 | 4b | Opt-in planned-calendar promotion model | Only when enabled | 4a, 5a | Acceptance criteria below |
 | 5b | Modern reference datasets and tier-4/5 expectations | No legacy change | 3b and/or 4b | Review of new baselines |
 | 6 | Taxonomy target reassessment | Possibly targets | 5b | Policy review |
@@ -262,6 +262,32 @@ pattern extends to InventorySnapshot.
 
 ### 4a. Design document (to review before any code)
 
+**Outcome.** [Planned-calendar promotion model: design](PROMOTION_MODEL_DESIGN.md),
+with evidence from `scripts/realism/promotion_calendar_prototype.py` on the
+reference run and a 2-year run, 13 promotion seeds each
+(`docs/realism/results/promotion_calendar_prototype_*`). It recommends an
+option for every item below and amends 4b. Four expectations in this section
+did not hold:
+
+- Persistent holidays are not the main lever. Year-to-year swings come mostly
+  from volume and new-customer offers that exist in some years only and from
+  the two long storewide holidays. The recommended model runs volume and new
+  customer as always-on programmes and scopes Back-to-School, Diwali and
+  seasonal campaigns to 4 categories: worst year range 9.5 → 3.3 points, worst
+  yearly change in discounted share 53.6 → 9.9 points.
+- The discount rate falls instead of rising: median across seeds 9.5% → 6.1%
+  (seed 42: 6.6% → 6.0%), and the median number of categories meeting target
+  margin rises from 0 to 9.
+- `PromotionKey` is an order-header column, so redemption is drawn per order,
+  not per line; category scope decides which lines of a promoted order are
+  discounted.
+- The downstream effect of the shared chunk stream is larger than the
+  counterfactuals showed: a holiday channel change moved every Sales column
+  (order numbers, customers, products, quantities) and the row counts of
+  Returns, Inventory and Budget.
+
+The table below is the original investigation plan, kept for reference.
+
 | Item | Options to evaluate | Evidence to produce |
 |---|---|---|
 | Persistent holiday strategies | Each holiday draws a base channel scope and depth once per run (or takes them from config) | Within-run year range of discount rate. Holding channel and depth from the first year cut the worst range from 9.5 to 5.6 points while the spread across schedules stayed 6.2–10.6% |
@@ -293,14 +319,14 @@ confirms this with a run.
 
 | Item | Detail |
 |---|---|
-| Affected files | `src/dimensions/promotions.py` (planned-calendar generator beside the legacy one); `src/defaults.py` (holiday strategy defaults); `src/engine/config/config_schema.py` and `config.py` (`promotions.model`, annual rates, `count_basis`); `src/facts/sales/sales_logic/core/promotions.py`, `src/facts/sales/prep/correlation_lookups.py`, worker config schema and builder (participation probabilities, separate random stream for the new model); `models.yaml` and the models schema if participation lives there; `docs/CONFIG_GUIDE.md`, `docs/MODELS_GUIDE.md`, `docs/ANALYTICAL_SEMANTICS.md` |
+| Affected files | `src/dimensions/promotions.py` (planned-calendar generator beside the legacy one); `src/defaults.py` (holiday strategy defaults); `src/engine/config/config_schema.py` and `config.py` (`promotions.model`, annual rates, `count_basis`); `src/facts/sales/sales_logic/core/promotions.py` (counter-based order-level assignment), `chunk_builder.py` (dispatch after quantities), `src/facts/sales/prep/correlation_lookups.py`, worker config schema and builder (tiers, redemption, order conditions, scope matrix); `models.yaml` and the models schema (`models.promotions.planned`); `src/utils/static_schemas.py`, `src/tools/sql/schema_model.py` and Power BI packaging for the `PromotionCategoryScope` bridge; `docs/CONFIG_GUIDE.md`, `docs/MODELS_GUIDE.md`, `docs/ANALYTICAL_SEMANTICS.md` |
 | Architectural changes | Model dispatch in the promotions dimension and in sales-time assignment. The promotions version key includes the model and its settings, so cached promotions rebuild when they change |
-| Configuration changes | `promotions.model: legacy \| planned_calendar` (default `legacy`); annual frequencies and `count_basis` for the planned model only; participation settings. `scale.promotions` keeps its legacy meaning |
-| Dependencies | 4a approved; 5a promotions and sales fingerprints for the legacy model |
-| Expected output changes | None with `legacy`. With `planned_calendar`: Promotions rows; Sales `PromotionKey`, `DiscountAmount`, `NetPrice`; `ReturnNetPrice`; Budget amounts. Counterfactual evidence: within-run year range of the discount rate falls (worst 9.5 → 5.6 points); seed 42's rate rises from 6.6% to about 8.2% and its margin attainment falls from 7 to 2 of 16 |
+| Configuration changes | `promotions.model: legacy \| planned_calendar` (default `legacy`) and `promotions.planned_calendar` in `config.yaml` (required `count_basis`, annual rates, programmes, holiday variation, category scope); `models.promotions.planned` in `models.yaml` (precedence, redemption, order conditions). `scale.promotions` keeps its legacy meaning and is read only with `count_basis: total`. See the [design](PROMOTION_MODEL_DESIGN.md#configuration) |
+| Dependencies | 4a approved; 5a promotions and sales fingerprints for the legacy model; the Power BI pruning step from 3b if the scope bridge is conditional |
+| Expected output changes | None with `legacy`. With `planned_calendar`: Promotions rows and a `PromotionCategoryScope` bridge; Sales `PromotionKey`, `DiscountAmount`, `NetPrice`; `ReturnNetPrice`; Budget amounts. Relative to legacy the other Sales columns also change once, because the planned model stops drawing from the chunk stream. Prototype at the reference: worst year range 9.5 → 3.3 points; median rate across seeds 9.5% → 6.1% (seed 42: 6.6% → 6.0%); median categories meeting target margin 0 → 9 |
 | Backward compatibility | Legacy promotions and sales fingerprints unchanged; the new model gets its own fingerprint cells |
-| Tests and acceptance | Tier 1: every promoted line has an active, eligible promotion on its order date; no discount without a promotion; no stacking. Tier 2: worker and chunk invariance; Inventory, Returns selection and Complaints unchanged by a promotion-only change. Tier 3 (provisional): annual discount rate 3–12%; year-to-year promoted-share change under 15 points. Tier 5: across-seed spread at least half of legacy |
-| Performance | Calendar generation is negligible; participation adds one hashed draw per promoted line |
+| Tests and acceptance | As amended in the [design](PROMOTION_MODEL_DESIGN.md#acceptance-criteria-for-4b-amended). Tier 1: every promoted order has an active, eligible promotion on its order date with at least one line in scope; one promotion per order; no discount without a promotion or outside scope. Tier 2: worker and chunk invariance; a year's promotions independent of the horizon (annual basis); a promotion-only change moves only `PromotionKey`, `DiscountAmount`, `NetPrice` and derived amounts. Tier 3 (provisional): every full year's discount rate 3–12%; within-run year range under 5 points; year-to-year change in the discounted share of lines under 15 points. Tier 5: across-seed spread at least half of legacy |
+| Performance | Calendar generation is negligible; the prototype assigns 1M lines in about 1 s, comparable with legacy |
 | Rollback | Leave `promotions.model: legacy` |
 
 ---
@@ -402,8 +428,9 @@ After the modern reference exists: measure attainment of every taxonomy target
 under both references and the matrix. Targets stay fixed business policies; the
 question is which reference they are calibrated to. Expected pressure points:
 `TargetStockCoverageDays` (120–320 days, median 165) against modern coverage of
-about 122 days in the 3a design, and margin attainment if the planned promotion calendar raises the
-reference discount rate. Any change follows the same review as the original
+about 122 days in the 3a design, and margin attainment under the planned promotion calendar, which lowers the
+median discount rate (9.5% → 6.1% across seeds) and raises the median number of
+categories meeting target margin from 0 to 9 in the 4a prototype. Any change follows the same review as the original
 enrichment, with legacy attainment documented rather than recalibrated.
 
 | Item | Detail |
@@ -435,4 +462,6 @@ enrichment, with legacy attainment documented rather than recalibrated.
 4. **Promotion random stream.** Accept that the planned model changes downstream
    random draws relative to legacy (unavoidable across models), but require that
    within the planned model a promotion-only change leaves non-monetary facts
-   unchanged.
+   unchanged. The 4a design recommends this: the planned model draws only from
+   keyed generators and `hash_u01`; legacy keeps the shared chunk stream so its
+   fingerprints do not change.

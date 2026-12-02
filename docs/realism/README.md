@@ -21,6 +21,9 @@ whether the working tree had uncommitted changes, and package versions.
 | `results/inventory_ablation_<catalog>_profile.csv` | | Profile reorder points and case packs against actual demand |
 | `results/inventory_policy_prototype_<dataset>.csv` | 22 (reference), 10 (others) | Candidate demand-driven replenishment policies on replayed demand, with the legacy replay (`L0`) for comparison; evidence for the [inventory design](../INVENTORY_MODEL_DESIGN.md). Datasets: `full_catalog`, `contoso_catalog`, `rows_250k`, `rows_4m`, `two_years_1m` |
 | `results/inventory_policy_prototype_<dataset>_years.csv` | | Coverage by year for each prototype variant |
+| `results/promotion_calendar_prototype_<dataset>.csv` | 27 (reference), 7 (`two_years_1m`) | Candidate promotion calendars and assignment rules replayed on a run's sales lines, summarized over 13 promotion seeds, with the published run (`PUB`), the formula check (`PUBF`) and the legacy replay (`LEG`); evidence for the [promotion design](../PROMOTION_MODEL_DESIGN.md). Datasets: `reference` (2021–2025, 1M rows), `two_years_1m` (2024–2025, 1M rows) |
+| `results/promotion_calendar_prototype_<dataset>_seeds.csv` / `_years.csv` | | The same variants per promotion seed, and per seed and year |
+| `results/promotion_calendar_prototype_reference_downstream.csv` | 14 | Legacy generator: which published fact columns change when only holiday depth, or holiday depth and channel, is rewritten and sales rerun |
 | `results/semantics_reference.jsonl` / `.csv` | 1 | Reference run (`T42`) figures behind [Analytical semantics](../ANALYTICAL_SEMANTICS.md): nominal vs converted currency totals and ratios, return lag and cohort maturity, the three coverage metrics and coverage targets, clearance inventory states, `ReorderFlag` against the profile reorder point, unit vs cost-based turnover |
 
 `<catalog>` is `full_catalog` (7,930 products) or `contoso_catalog` (2,517).
@@ -89,6 +92,8 @@ return rate is inside; `ReorderFlag` is outside in every run.
 | Coverage falls with per-pair volume | 306 / 198 / 96 days at 250K / 1M / 4M sales rows |
 | `ReorderFlag` is always true under legacy | 100% of rows in every run |
 | A promotion channel change moves downstream facts | Holding holiday channel from the first year (variant b) changes Inventory pairs, return rate and list margin; changing depth only (variant a) does not |
+| A planned promotion calendar steadies years and removes the horizon effect | Prototype `P8` across 13 seeds: worst year range 9.5 → 3.3 points, median rate 9.5% → 6.1%, 2-year median 13.0% → 6.9% (`promotion_calendar_prototype_*`) |
+| The shared chunk stream spreads a promotion change to every fact | Holding holiday channel changed all 20 Sales columns and the Returns, Inventory and Budget row counts; holding depth only (same draw count) changed only the discount columns (`promotion_calendar_prototype_reference_downstream`) |
 
 ## Reproduce
 
@@ -104,6 +109,8 @@ refuse a work directory inside the repository.
 .venv/Scripts/python.exe scripts/realism/semantics_reference.py --results docs/realism/results/semantics_reference.jsonl
 .venv/Scripts/python.exe scripts/realism/inventory_policy_prototype.py --build --set defaults.seed=42 --label full_catalog --out-dir docs/realism/results
 .venv/Scripts/python.exe scripts/realism/inventory_policy_prototype.py --build --set defaults.seed=42 --set scale.products.catalog=contoso --label contoso_catalog --out-dir docs/realism/results --only L0 M1 M2 M15 M16 C1 C2 C3 C4 C5
+.venv/Scripts/python.exe scripts/realism/promotion_calendar_prototype.py --build --set defaults.seed=42 --label reference --out-dir docs/realism/results --downstream-check
+.venv/Scripts/python.exe scripts/realism/promotion_calendar_prototype.py --build --set defaults.seed=42 --set 'defaults.dates.start="2024-01-01"' --label two_years_1m --out-dir docs/realism/results --only PUB LEG K3 K4 P8 P11
 .venv/Scripts/python.exe scripts/realism/export_results.py docs/realism/results
 ```
 

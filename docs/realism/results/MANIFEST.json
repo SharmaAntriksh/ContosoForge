@@ -1,6 +1,6 @@
 {
-  "exported_utc": "2026-11-30T17:09:15+00:00",
-  "git_commit": "2503fd36f21e9920a362454cd11e9340942710d2",
+  "exported_utc": "2026-12-02T21:14:29+00:00",
+  "git_commit": "653d5fba594dea72df1030438da4472f8b556ed3",
   "working_tree_dirty": true,
   "python": "3.13.16",
   "pandas": "3.0.3",
@@ -30,6 +30,13 @@
     "inventory_policy_prototype_rows_4m.csv": 10,
     "inventory_policy_prototype_rows_4m_years.csv": 50,
     "inventory_policy_prototype_two_years_1m.csv": 10,
-    "inventory_policy_prototype_two_years_1m_years.csv": 20
+    "inventory_policy_prototype_two_years_1m_years.csv": 20,
+    "promotion_calendar_prototype_reference.csv": 27,
+    "promotion_calendar_prototype_reference_downstream.csv": 14,
+    "promotion_calendar_prototype_reference_seeds.csv": 327,
+    "promotion_calendar_prototype_reference_years.csv": 1635,
+    "promotion_calendar_prototype_two_years_1m.csv": 7,
+    "promotion_calendar_prototype_two_years_1m_seeds.csv": 67,
+    "promotion_calendar_prototype_two_years_1m_years.csv": 134
   }
 }

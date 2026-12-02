@@ -47,7 +47,8 @@ def main(argv: list[str] | None = None) -> int:
         frame.to_csv(path.with_suffix(".csv"), index=False, lineterminator="\n")
         files[path.name] = len(rows)
     csv_only = [*args.results_dir.glob("inventory_ablation_*.csv"),
-                *args.results_dir.glob("inventory_policy_prototype_*.csv")]
+                *args.results_dir.glob("inventory_policy_prototype_*.csv"),
+                *args.results_dir.glob("promotion_calendar_prototype_*.csv")]
     for path in sorted(csv_only):
         files[path.name] = int(sum(1 for _ in open(path, encoding="utf-8")) - 1)
 

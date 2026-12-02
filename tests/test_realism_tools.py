@@ -38,6 +38,17 @@ from scripts.realism.metrics import (
     sales_metrics,
 )
 from scripts.realism.promotion_counterfactuals import apply_variant, holiday_midpoints
+from scripts.realism.promotion_calendar_prototype import (
+    NO_DISCOUNT_KEY,
+    RECOMMENDED_CAL,
+    Lines,
+    Rule,
+    annual_counts,
+    assign,
+    planned_calendar,
+    realized_discount,
+    stratify,
+)
 from scripts.realism.semantics_reference import (
     clearance_inventory_states,
     currency_conversion_metrics,
@@ -414,3 +425,120 @@ def test_consolidation_pools_slow_pairs_per_product():
     assert ap["pair_key"][merged] == 100_001 and ap["prior"][merged] == pytest.approx(0.7) and fp[merged] == 0
     # Pooling within a country keeps product 1's pairs in countries A and B apart.
     assert consolidate_slow_pairs(D, first, attrs, 1.0, "product_country")[3]["pairs"] == 4
+
+
+# ── promotion calendar prototype (Phase 4a evidence) ──────────────────
+
+_REF_COUNTS = {"Seasonal": 11, "Clearance": 4, "Limited": 5, "Flash": 6, "Volume": 4, "Loyalty": 3,
+               "Bundle": 3, "NewCustomer": 3}
+_CATEGORIES = pd.DataFrame({"CategoryKey": np.arange(1, 9, dtype=np.int64), "weight_slow": np.ones(8)})
+
+
+def _windows(start: str, end: str):
+    from src.dimensions.promotions import _build_year_windows
+    return _build_year_windows(pd.Timestamp(start), pd.Timestamp(end))
+
+
+def test_stratify_spreads_a_total_by_largest_remainder():
+    counts = stratify(np.full(5, 2.2), seed=42, type_id=2)
+    assert counts.sum() == 11 and sorted(counts.tolist()) == [2, 2, 2, 2, 3]
+    assert np.array_equal(counts, stratify(np.full(5, 2.2), seed=42, type_id=2))
+
+
+def test_annual_counts_do_not_depend_on_the_horizon():
+    y5, w5 = _windows("2021-01-01", "2025-12-31")
+    y2, w2 = _windows("2024-01-01", "2025-12-31")
+    for rate in (0.6, 0.8, 1.2, 2.2):
+        five = annual_counts(rate, y5, w5, seed=42, type_id=2)
+        two = annual_counts(rate, y2, w2, seed=42, type_id=2)
+        assert {y: five[y] for y in y2} == two
+        assert set(five.values()) <= {int(np.floor(rate)), int(np.ceil(rate))}
+        assert abs(sum(five.values()) - 5 * rate) < 1
+
+
+def _comparable(cal: pd.DataFrame, years) -> pd.DataFrame:
+    p = cal[(cal.PromotionKey != NO_DISCOUNT_KEY) & cal.PromotionYear.isin(years)]
+    cols = ["TypeGroup", "PromotionName", "PromotionYear", "DiscountPct", "PromotionCategory",
+            "StartDate", "EndDate", "Scope"]
+    return p[cols].astype(str).sort_values(cols).reset_index(drop=True)
+
+
+def test_planned_calendar_years_do_not_depend_on_the_horizon():
+    y5, w5 = _windows("2021-01-01", "2025-12-31")
+    y2, w2 = _windows("2024-01-01", "2025-12-31")
+    five = planned_calendar(RECOMMENDED_CAL, y5, w5, _REF_COUNTS, 42, _CATEGORIES)
+    two = planned_calendar(RECOMMENDED_CAL, y2, w2, _REF_COUNTS, 42, _CATEGORIES)
+    pd.testing.assert_frame_equal(_comparable(five, y2), _comparable(two, y2))
+    assert two.PromotionKey.tolist() == list(range(1, len(two) + 1))
+
+
+def test_planned_holidays_and_programmes_persist_across_years():
+    from dataclasses import replace
+    years, windows = _windows("2021-01-01", "2025-12-31")
+    cal = planned_calendar(replace(RECOMMENDED_CAL, channel_change=0.0), years, windows, _REF_COUNTS, 7,
+                           _CATEGORIES)
+    hol = cal[cal.TypeGroup == "Holiday"].groupby("PromotionName")
+    assert (hol.PromotionCategory.nunique() == 1).all()
+    assert (hol.DiscountPct.agg(lambda s: s.max() - s.min()) <= 2 * RECOMMENDED_CAL.depth_jitter + 0.011).all()
+    assert (hol.Scope.agg(lambda s: s.map(str).nunique()) == 1).all()
+    for prog in ("Volume", "NewCustomer"):
+        p = cal[cal.TypeGroup == prog]
+        assert sorted(p.PromotionYear) == list(years) and p.PromotionCategory.nunique() == 1
+    seasonal = cal[cal.TypeGroup == "Seasonal"]
+    assert seasonal.Scope.map(len).eq(RECOMMENDED_CAL.seasonal_scope).all()
+
+
+def _lines(order, cat, up, uc, units=None) -> Lines:
+    n = len(order)
+    order = np.asarray(order, dtype=np.int64)
+    units = np.asarray(units if units is not None else [1] * n, dtype=np.float64)
+    order_units = pd.Series(units).groupby(order).transform("sum").to_numpy()
+    order_lines = pd.Series(units).groupby(order).transform("size").to_numpy()
+    day = np.full(n, (pd.Timestamp("2024-03-10") - pd.Timestamp("1970-01-01")).days, dtype=np.int64)
+    return Lines(order=order, day=day, year=np.full(n, 2024), chan=np.ones(n, dtype=np.int8),
+                 loyal=np.zeros(n, dtype=bool), new=np.zeros(n, dtype=bool), cat=np.asarray(cat, dtype=np.int64),
+                 order_units=order_units, order_lines=order_lines, qty=units, up=np.asarray(up, dtype=float),
+                 uc=np.asarray(uc, dtype=float), pub_key=np.ones(n, dtype=np.int64), pub_disc=np.zeros(n))
+
+
+def _promo_calendar(rows) -> pd.DataFrame:
+    df = pd.DataFrame(rows, columns=["PromotionKey", "TypeGroup", "DiscountPct", "PromotionCategory", "Scope"])
+    df["StartDate"], df["EndDate"] = pd.Timestamp("2024-03-01"), pd.Timestamp("2024-03-31")
+    return df
+
+
+def test_assign_gives_one_promotion_per_order_and_respects_scope():
+    lines = _lines(order=[10, 10, 20], cat=[1, 2, 3], up=[100.0, 100.0, 100.0], uc=[50.0, 50.0, 50.0])
+    cal = _promo_calendar([(2, "Seasonal", 0.30, "Region", (1,)), (3, "Volume", 0.10, "Region", None)])
+    keys, in_scope, multi = assign(lines, cal, Rule(precedence="tiers"))
+    # Order 10 has a line in the seasonal scope: the campaign tier beats the volume offer
+    # for the whole order, but only the in-scope line is discounted. Order 20 has no
+    # line in scope and falls back to the volume offer.
+    assert keys.tolist() == [2, 2, 3] and in_scope.tolist() == [True, False, True]
+    assert multi == pytest.approx(0.5)
+    assert realized_discount(lines, keys, cal, in_scope).tolist() == [30.0, 0.0, 10.0]
+    # An order condition removes the volume offer from small orders.
+    keys, _, _ = assign(lines, cal, Rule(precedence="tiers", min_units=(("Volume", 5),)))
+    assert keys.tolist() == [2, 2, NO_DISCOUNT_KEY]
+
+
+def test_assign_precedence_rules():
+    lines = _lines(order=[1, 2, 3, 4], cat=[1, 1, 1, 1], up=[100.0] * 4, uc=[10.0] * 4)
+    cal = _promo_calendar([(2, "Holiday", 0.15, "Region", None), (3, "Clearance", 0.50, "Region", None)])
+    assert assign(lines, cal, Rule(precedence="tiers"))[0].tolist() == [2, 2, 2, 2]
+    assert assign(lines, cal, Rule(precedence="deepest"))[0].tolist() == [3, 3, 3, 3]
+    # The pick is a hash of the order number: the same order always gets the same promotion.
+    a, b = assign(lines, cal, Rule())[0], assign(lines, cal, Rule())[0]
+    assert np.array_equal(a, b) and set(a) <= {2, 3}
+    # Redemption probability 0 removes a coupon-like offer entirely.
+    assert assign(lines, cal, Rule(precedence="deepest", redemption=(("Clearance", 0.0),)))[0].tolist() == [2] * 4
+
+
+def test_realized_discount_caps_and_snaps():
+    lines = _lines(order=[1, 2, 3, 4], cat=[1] * 4, up=[100.0, 100.0, 100.0, 1234.0], uc=[50.0, 50.0, 95.0, 100.0])
+    cal = _promo_calendar([(2, "Seasonal", 0.33, "Region", None), (3, "Clearance", 0.60, "Region", None)])
+    keys = np.array([2, 3, 2, 2])
+    # 33 -> floor to the 5 step = 30; 60% capped at 40% of price; margin cap 4.99 -> 4;
+    # 407.22 floors to the 25 step = 400.
+    assert realized_discount(lines, keys, cal).tolist() == [30.0, 40.0, 4.0, 400.0]
+    assert realized_discount(lines, np.full(4, NO_DISCOUNT_KEY), cal).tolist() == [0.0] * 4
