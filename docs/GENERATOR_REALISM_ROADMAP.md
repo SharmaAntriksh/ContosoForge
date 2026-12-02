@@ -5,8 +5,8 @@ and the generator realism assessment. Evidence for every number here is in
 [realism results](realism/README.md); the experiments are reproducible with
 `scripts/realism/`.
 
-Status: Phases 1, 2 and 5a are complete; the Phase 3a and 4a designs are ready for review. Phases 3b, 4b,
-5b and 6 are proposals. No inventory or
+Status: Phases 1, 2 and 5a are complete; the Phase 3a and 4a designs are approved
+(2026-12-03) and 3b and 4b can start. Phases 5b and 6 are proposals. No inventory or
 promotion generation algorithm changes until its own design (Phase 3a, 4a) is
 reviewed.
 
@@ -26,6 +26,9 @@ reviewed.
   redefined as "order placed".
 - Legacy promotion count parameters are never silently reinterpreted as annual
   frequencies.
+- The recommendations of the [inventory design](INVENTORY_MODEL_DESIGN.md) and
+  the [promotion design](PROMOTION_MODEL_DESIGN.md), including their decision
+  lists, are approved as written (2026-12-03).
 
 ## Phase overview
 
@@ -34,9 +37,9 @@ reviewed.
 | 1 | Preserve the investigation | No | — | Done |
 | 2 | Analytical semantics corrections | No (docs, model descriptions) | 1 | Done |
 | 5a | Test framework foundation: tier labels, legacy inventory/promotion fingerprints, matrix bands | No | 1 | Done |
-| 3a | Inventory design document ([design](INVENTORY_MODEL_DESIGN.md)) | No | 1, 2 | Ready for review |
+| 3a | Inventory design document ([design](INVENTORY_MODEL_DESIGN.md)) | No | 1, 2 | Approved |
 | 3b | Opt-in demand-driven inventory model | Only when enabled | 3a, 5a | Acceptance criteria below |
-| 4a | Promotion design document ([design](PROMOTION_MODEL_DESIGN.md)) | No | 1, 2 | Ready for review |
+| 4a | Promotion design document ([design](PROMOTION_MODEL_DESIGN.md)) | No | 1, 2 | Approved |
 | 4b | Opt-in planned-calendar promotion model | Only when enabled | 4a, 5a | Acceptance criteria below |
 | 5b | Modern reference datasets and tier-4/5 expectations | No legacy change | 3b and/or 4b | Review of new baselines |
 | 6 | Taxonomy target reassessment | Possibly targets | 5b | Policy review |
@@ -447,21 +450,19 @@ enrichment, with legacy attainment documented rather than recalibrated.
 
 ---
 
-## Open decisions
+## Decisions formerly open
 
-1. **Conditional inventory columns.** Confirm conditional schemas for the new
-   InventorySnapshot columns, or accept publishing them for both models (which
-   changes legacy files and fingerprints). The 3a design recommends conditional
-   schemas with four columns and a Power BI pruning step at packaging.
-2. **Sales-eligibility flag.** Publishing it on `ProductProfile` adds a column to
-   a legacy dimension file. Make it opt-in, or defer.
-3. **Stocking scope for slow pairs** (Phase 3 allocation): stock everywhere in
-   eaches, consolidate, or skip. This changes pair counts in the modern model.
-   The 3a design recommends consolidating pairs under 1 unit a month per product
-   and continent (36,071 → 21,809 rows at the reference).
-4. **Promotion random stream.** Accept that the planned model changes downstream
-   random draws relative to legacy (unavoidable across models), but require that
-   within the planned model a promotion-only change leaves non-monetary facts
-   unchanged. The 4a design recommends this: the planned model draws only from
-   keyed generators and `hash_u01`; legacy keeps the shared chunk stream so its
-   fingerprints do not change.
+Resolved 2026-12-03 with the 3a and 4a approvals.
+
+1. **Conditional inventory columns.** Resolved: conditional schemas with the
+   four columns, written only by the demand-driven model, and a Power BI
+   pruning step at packaging. Legacy files and fingerprints are unchanged.
+2. **Sales-eligibility flag.** Resolved: deferred. Adding it to `ProductProfile`
+   would change a legacy dimension file, and neither modern model needs it.
+3. **Stocking scope for slow pairs.** Resolved: consolidate pairs selling under
+   1 unit a month per product and continent (36,071 → 21,809 rows at the
+   reference), in the demand-driven model only.
+4. **Promotion random stream.** Resolved: the planned model draws only from
+   keyed generators and `hash_u01`, so within it a promotion-only change leaves
+   non-monetary facts unchanged. Legacy keeps the shared chunk stream so its
+   fingerprints do not change; switching models changes downstream draws once.

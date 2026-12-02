@@ -4,8 +4,8 @@ Design for [roadmap](GENERATOR_REALISM_ROADMAP.md) Phase 3a. It chooses how the
 opt-in `demand_driven` inventory model works before any generator code is
 written (Phase 3b). The legacy model is unchanged and stays the default.
 
-Status: proposal for review. Recommendations are marked **Recommended**; the
-decisions that need your answer are collected at the end.
+Status: approved 2026-12-03. Every recommendation (marked **Recommended**) was
+accepted, including all the decisions listed at the end; Phase 3b implements them.
 
 ## Summary
 
@@ -335,7 +335,10 @@ bottom of the `TargetStockCoverageDays` range (120–320, median 165). Expect mo
 subcategories under target instead of the legacy mix, but not the wholesale
 flip the roadmap anticipated for 50–70 days.
 
-## Decisions for review
+## Decisions (accepted)
+
+All accepted as recommended on 2026-12-03. The alternatives are kept for the
+record.
 
 1. **New columns (roadmap open decision 1).** Recommended: conditional schema
    with all four columns. Alternative: publish them for both models, which

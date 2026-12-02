@@ -4,8 +4,8 @@ Design for [roadmap](GENERATOR_REALISM_ROADMAP.md) Phase 4a. It chooses how the
 opt-in `planned_calendar` promotion model works before any generator code is
 written (Phase 4b). The legacy model is unchanged and stays the default.
 
-Status: proposal for review. Recommendations are marked **Recommended**; the
-decisions that need your answer are collected at the end.
+Status: approved 2026-12-03. Every recommendation (marked **Recommended**) was
+accepted, including all the decisions listed at the end; Phase 4b implements them.
 
 ## Summary
 
@@ -409,7 +409,10 @@ The roadmap's tier-3 "promoted share" is measured as the discounted share of
 lines: with category scope, a line can carry the order's `PromotionKey` with no
 discount. The 15-point band is tight at two years (14.7); review it with 5b.
 
-## Decisions for review
+## Decisions (accepted)
+
+All accepted as recommended on 2026-12-03. The alternatives are kept for the
+record.
 
 1. **Recommended rule set (`P8`).** Accept that the planned model lowers the
    median discount rate from about 9.5% to about 6% and raises margin
