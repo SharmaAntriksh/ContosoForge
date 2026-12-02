@@ -5,7 +5,8 @@ and the generator realism assessment. Evidence for every number here is in
 [realism results](realism/README.md); the experiments are reproducible with
 `scripts/realism/`.
 
-Status: Phases 1, 2 and 5a are complete. Phases 3, 4, 5b and 6 are proposals for review. No inventory or
+Status: Phases 1, 2 and 5a are complete; the Phase 3a design is ready for review. Phases 3b, 4, 5b and 6
+are proposals. No inventory or
 promotion generation algorithm changes until its own design (Phase 3a, 4a) is
 reviewed.
 
@@ -33,7 +34,7 @@ reviewed.
 | 1 | Preserve the investigation | No | — | Done |
 | 2 | Analytical semantics corrections | No (docs, model descriptions) | 1 | Done |
 | 5a | Test framework foundation: tier labels, legacy inventory/promotion fingerprints, matrix bands | No | 1 | Done |
-| 3a | Inventory design document | No | 1, 2 | Design review |
+| 3a | Inventory design document ([design](INVENTORY_MODEL_DESIGN.md)) | No | 1, 2 | Ready for review |
 | 3b | Opt-in demand-driven inventory model | Only when enabled | 3a, 5a | Acceptance criteria below |
 | 4a | Promotion design document | No | 1, 2 | Design review |
 | 4b | Opt-in planned-calendar promotion model | Only when enabled | 4a, 5a | Acceptance criteria below |
@@ -193,6 +194,24 @@ Findings while checking the numbers:
 
 ### 3a. Design document (to review before any code)
 
+**Outcome.** [Demand-driven inventory model: design](INVENTORY_MODEL_DESIGN.md),
+with evidence from `scripts/realism/inventory_policy_prototype.py` on five
+datasets (`docs/realism/results/inventory_policy_prototype_*`). It recommends an
+option for every item below and amends 3b. Three expectations in this section
+did not hold:
+
+- Monthly pair demand has a variance about four times its mean (sale lines carry
+  several units), so safety stock needs a negative-binomial model; Poisson gives
+  11% stockouts.
+- About 50–70 days of coverage with 5–8% stockouts is not reachable at the
+  reference density. The recommended model (pooling slow pairs per product and
+  continent) gives 122 days (2.5× the unit target) with 6.3% stockouts.
+- The 2022 coverage peak appears under every policy, including causal ones: it
+  comes from pairs activating faster than demand grows. The causal forecast
+  fixes the late-year understocking, not the peak.
+
+The table below is the original investigation plan, kept for reference.
+
 Each investigation item, the options to evaluate, and how to decide:
 
 | Item | Options to evaluate | Evidence to produce |
@@ -231,7 +250,7 @@ pattern extends to InventorySnapshot.
 | Architectural changes | Model dispatch inside the inventory stage. Inventory stays downstream of Sales. No new fact-to-dimension writes: the popularity prior uses config known at dimension time |
 | Configuration changes | `inventory.model: legacy \| demand_driven` (default `legacy`) plus a `demand_driven` block (service levels by ABC, forecast method and smoothing, case-pack rule, lead-time resolution, delay rates, policy-column switch). Legacy keys keep their meaning |
 | Dependencies | 3a approved; 5a legacy inventory fingerprint in place |
-| Expected output changes | None with `legacy`. With `demand_driven`: InventorySnapshot values (and possibly pair counts, depending on the allocation decision), the ABC write-back unchanged (it uses sales volume). From the ablations: aggregate coverage about 50–70 days, stockout rate targeted at 5–8%, `ReorderFlag` rate well below 100% because the threshold becomes demand-based |
+| Expected output changes | None with `legacy`. With `demand_driven`: InventorySnapshot values and pair counts (pooling), the ABC write-back unchanged (it uses sales volume). Superseded by the design's measured expectations: about 122 days of coverage (2.5×), 6.3% stockouts and 31% `ReorderFlag` at the reference, with 21,809 instead of 36,071 rows. The design also amends the acceptance criteria below |
 | Backward compatibility | Legacy output byte-identical; enforced by the 5a fingerprint |
 | Tests and acceptance | Tier 1: balance identity with `ShortageQuantity`; non-negative balances; `StockoutFlag` iff `DaysOutOfStock > 0`; `QuantityOrdered > 0` implies `ReorderFlag`. Tier 2: identical output for single-process vs parallel and any worker count; no look-ahead (changing demand after period *t* leaves rows up to *t* unchanged); legacy fingerprint unchanged. Tier 3 (provisional): aggregate coverage within 0.5–3× the warehouse target at 250K–4M rows; stockout rate 3–15%; `ReorderFlag` rate below 60%. Tier 5: coverage spread across 12 seeds no wider than legacy |
 | Performance | Legacy runs about 2 s at 1M rows. Target: modern model within 2× of legacy at monthly resolution; a weekly internal loop needs a measured budget before adoption |
@@ -382,8 +401,8 @@ models, not a regression.
 After the modern reference exists: measure attainment of every taxonomy target
 under both references and the matrix. Targets stay fixed business policies; the
 question is which reference they are calibrated to. Expected pressure points:
-`TargetStockCoverageDays` (120–320 days) against modern coverage of about
-50–70 days, and margin attainment if the planned promotion calendar raises the
+`TargetStockCoverageDays` (120–320 days, median 165) against modern coverage of
+about 122 days in the 3a design, and margin attainment if the planned promotion calendar raises the
 reference discount rate. Any change follows the same review as the original
 enrichment, with legacy attainment documented rather than recalibrated.
 
@@ -405,11 +424,14 @@ enrichment, with legacy attainment documented rather than recalibrated.
 
 1. **Conditional inventory columns.** Confirm conditional schemas for the new
    InventorySnapshot columns, or accept publishing them for both models (which
-   changes legacy files and fingerprints).
+   changes legacy files and fingerprints). The 3a design recommends conditional
+   schemas with four columns and a Power BI pruning step at packaging.
 2. **Sales-eligibility flag.** Publishing it on `ProductProfile` adds a column to
    a legacy dimension file. Make it opt-in, or defer.
 3. **Stocking scope for slow pairs** (Phase 3 allocation): stock everywhere in
    eaches, consolidate, or skip. This changes pair counts in the modern model.
+   The 3a design recommends consolidating pairs under 1 unit a month per product
+   and continent (36,071 → 21,809 rows at the reference).
 4. **Promotion random stream.** Accept that the planned model changes downstream
    random draws relative to legacy (unavoidable across models), but require that
    within the planned model a promotion-only change leaves non-monetary facts

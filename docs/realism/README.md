@@ -19,6 +19,8 @@ whether the working tree had uncommitted changes, and package versions.
 | `results/inventory_ablation_<catalog>_bands.csv` | | Coverage by product-warehouse demand band, per variant |
 | `results/inventory_ablation_<catalog>_years.csv` | | Published coverage by year |
 | `results/inventory_ablation_<catalog>_profile.csv` | | Profile reorder points and case packs against actual demand |
+| `results/inventory_policy_prototype_<dataset>.csv` | 22 (reference), 10 (others) | Candidate demand-driven replenishment policies on replayed demand, with the legacy replay (`L0`) for comparison; evidence for the [inventory design](../INVENTORY_MODEL_DESIGN.md). Datasets: `full_catalog`, `contoso_catalog`, `rows_250k`, `rows_4m`, `two_years_1m` |
+| `results/inventory_policy_prototype_<dataset>_years.csv` | | Coverage by year for each prototype variant |
 | `results/semantics_reference.jsonl` / `.csv` | 1 | Reference run (`T42`) figures behind [Analytical semantics](../ANALYTICAL_SEMANTICS.md): nominal vs converted currency totals and ratios, return lag and cohort maturity, the three coverage metrics and coverage targets, clearance inventory states, `ReorderFlag` against the profile reorder point, unit vs cost-based turnover |
 
 `<catalog>` is `full_catalog` (7,930 products) or `contoso_catalog` (2,517).
@@ -100,6 +102,8 @@ refuse a work directory inside the repository.
 .venv/Scripts/python.exe scripts/realism/inventory_ablation.py --build --set defaults.seed=42 --label full_catalog --out-dir docs/realism/results
 .venv/Scripts/python.exe scripts/realism/inventory_ablation.py --build --set defaults.seed=42 --set scale.products.catalog=contoso --label contoso_catalog --out-dir docs/realism/results
 .venv/Scripts/python.exe scripts/realism/semantics_reference.py --results docs/realism/results/semantics_reference.jsonl
+.venv/Scripts/python.exe scripts/realism/inventory_policy_prototype.py --build --set defaults.seed=42 --label full_catalog --out-dir docs/realism/results
+.venv/Scripts/python.exe scripts/realism/inventory_policy_prototype.py --build --set defaults.seed=42 --set scale.products.catalog=contoso --label contoso_catalog --out-dir docs/realism/results --only L0 M1 M2 M15 M16 C1 C2 C3 C4 C5
 .venv/Scripts/python.exe scripts/realism/export_results.py docs/realism/results
 ```
 

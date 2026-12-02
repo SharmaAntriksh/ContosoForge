@@ -1,6 +1,6 @@
 {
-  "exported_utc": "2026-11-30T15:46:11+00:00",
-  "git_commit": "6097d9f18a32f271da0d09f831a5fe0bc68984b0",
+  "exported_utc": "2026-11-30T17:09:15+00:00",
+  "git_commit": "2503fd36f21e9920a362454cd11e9340942710d2",
   "working_tree_dirty": true,
   "python": "3.13.16",
   "pandas": "3.0.3",
@@ -20,6 +20,16 @@
     "inventory_ablation_full_catalog_bands.csv": 28,
     "inventory_ablation_full_catalog_profile.csv": 6,
     "inventory_ablation_full_catalog_variants.csv": 10,
-    "inventory_ablation_full_catalog_years.csv": 5
+    "inventory_ablation_full_catalog_years.csv": 5,
+    "inventory_policy_prototype_contoso_catalog.csv": 10,
+    "inventory_policy_prototype_contoso_catalog_years.csv": 50,
+    "inventory_policy_prototype_full_catalog.csv": 22,
+    "inventory_policy_prototype_full_catalog_years.csv": 110,
+    "inventory_policy_prototype_rows_250k.csv": 10,
+    "inventory_policy_prototype_rows_250k_years.csv": 50,
+    "inventory_policy_prototype_rows_4m.csv": 10,
+    "inventory_policy_prototype_rows_4m_years.csv": 50,
+    "inventory_policy_prototype_two_years_1m.csv": 10,
+    "inventory_policy_prototype_two_years_1m_years.csv": 20
   }
 }

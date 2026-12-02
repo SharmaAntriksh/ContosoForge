@@ -24,6 +24,13 @@ from scripts.realism.common import (
 )
 from scripts.realism.evaluate_bands import evaluate, load_bands, summarize, verdict
 from scripts.realism.inventory_ablation import demand_from_snapshot, replay_config
+from scripts.realism.inventory_policy_prototype import (
+    consolidate_slow_pairs,
+    nb_ppf,
+    poisson_ppf,
+    round_order,
+    seasonal_index,
+)
 from scripts.realism.metrics import (
     clearance_stock_share,
     days_per_period,
@@ -363,3 +370,47 @@ def test_band_settings_prefer_row_overrides_and_values():
     assert v.loc["stockout_rate_monthly", "verdict"] == "n/a"
     s = summarize(evaluate([row], spec), spec).set_index("band")
     assert s.loc["discount_rate", "n/a"] == 1  # metric absent from the row
+
+
+# ── inventory policy prototype (Phase 3a evidence) ──────────────────
+
+
+def test_demand_quantiles():
+    assert poisson_ppf(np.array([0.95]), np.array([1.0]))[0] == 3
+    assert poisson_ppf(np.array([0.5]), np.array([0.0]))[0] == 0
+    # Negative binomial with mean 2 and variance 8: P(X <= 7) < 0.95 <= P(X <= 8).
+    assert nb_ppf(np.array([0.95]), np.array([2.0]), np.array([4.0]))[0] == 8
+    # A dispersion of 1 falls back to Poisson.
+    assert nb_ppf(np.array([0.95]), np.array([1.0]), np.array([1.0]))[0] == 3
+
+
+def test_case_rules():
+    qty, case, mu = np.array([5, 5, 0]), np.array([12, 12, 12]), np.array([20.0, 2.0, 20.0])
+    assert round_order(qty, case, mu, "always").tolist() == [12, 12, 0]
+    assert round_order(qty, case, mu, "never").tolist() == [5, 5, 0]
+    # 8 weeks of 20/month is ~37 units >= 12: round to a case; 8 weeks of 2/month is ~3.7 < 12: eaches.
+    assert round_order(qty, case, mu, "weeks:8").tolist() == [12, 5, 0]
+    # Minimum order of min(case, 8 weeks of demand) in eaches.
+    assert round_order(np.array([1, 1]), np.array([12, 12]), np.array([20.0, 2.0]), "moq:8").tolist() == [12, 4]
+
+
+def test_seasonal_index_is_mean_one_and_peaks_in_december():
+    idx = seasonal_index(np.array(["Holiday", "None"]))
+    assert idx[1:, 0].mean() == pytest.approx(1.0) and idx[1:, 1].tolist() == [1.0] * 12
+    assert idx[1:, 0].argmax() + 1 == 12
+
+
+def test_consolidation_pools_slow_pairs_per_product():
+    D = np.array([[0, 1, 0, 1], [1, 0, 0, 0], [5, 5, 5, 5], [0, 0, 1, 1]], dtype=float)
+    first = np.array([0, 0, 0, 2])
+    attrs = {"pair_key": np.array([1 * 100_000 + 1, 1 * 100_000 + 2, 1 * 100_000 + 3, 2 * 100_000 + 1]),
+             "prior": np.array([0.5, 0.2, 5.0, 0.4]), "country": np.array(["A", "B", "A", "A"])}
+    Dp, fp, ap, info = consolidate_slow_pairs(D, first, attrs, threshold=1.0)
+    # Product 1's two slow pairs merge at its busier pair. The fast pair stays, and so
+    # does product 2's pair: 2 units over its 2 active months is not under 1 a month.
+    assert info == {"pairs": 3, "pooled_pairs": 2}
+    assert Dp.sum() == D.sum() and sorted(Dp.sum(1).tolist()) == [2.0, 3.0, 20.0]
+    merged = int(np.flatnonzero(Dp.sum(1) == 3.0)[0])
+    assert ap["pair_key"][merged] == 100_001 and ap["prior"][merged] == pytest.approx(0.7) and fp[merged] == 0
+    # Pooling within a country keeps product 1's pairs in countries A and B apart.
+    assert consolidate_slow_pairs(D, first, attrs, 1.0, "product_country")[3]["pairs"] == 4
