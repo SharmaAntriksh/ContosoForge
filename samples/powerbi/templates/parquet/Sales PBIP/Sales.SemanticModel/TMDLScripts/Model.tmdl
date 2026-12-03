@@ -3904,8 +3904,8 @@ createOrReplace
 
 			annotation PBI_ResultType = Table
 
+		/// End-of-window customer snapshot, repeated by CustomerKey for all historical versions. Use CustomerID for entity counts; ProfileAsOfDate is the reference date.
 		table CustomerProfile
-			description: End-of-window customer snapshot, repeated by CustomerKey for all historical versions. Use CustomerID for entity counts; ProfileAsOfDate is the reference date.
 			lineageTag: 00546f24-7f2c-4a6d-b27d-c93ce630fd0c
 
 			column CustomerID
@@ -4230,8 +4230,8 @@ createOrReplace
 
 			annotation PBI_ResultType = Table
 
+		/// End-of-window customer snapshot, repeated by CustomerKey for all historical versions. Use CustomerID for entity counts; ProfileAsOfDate is the reference date.
 		table OrganizationProfile
-			description: End-of-window customer snapshot, repeated by CustomerKey for all historical versions. Use CustomerID for entity counts; ProfileAsOfDate is the reference date.
 			lineageTag: ada48175-67bb-4857-a514-cc70000146e5
 
 			column CustomerID

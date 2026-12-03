@@ -1,5 +1,5 @@
+/// End-of-window customer snapshot, repeated by CustomerKey for all historical versions. Use CustomerID for entity counts; ProfileAsOfDate is the reference date.
 table CustomerProfile
-	description: End-of-window customer snapshot, repeated by CustomerKey for all historical versions. Use CustomerID for entity counts; ProfileAsOfDate is the reference date.
 	lineageTag: c41d8c0c-3d6f-4182-ac7a-bed71dce4578
 
 	column CustomerID

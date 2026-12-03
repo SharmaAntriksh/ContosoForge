@@ -206,3 +206,18 @@ def test_all_bundled_pbip_templates_package_without_external_paths(
         "fromColumn: EmployeeStoreAssignment.StoreKey\n"
         "\ttoColumn: Store.StoreKey"
     ) in relationships
+
+
+def test_template_tmdl_descriptions_use_doc_comments():
+    """TMDL has no ``description:`` property; Power BI rejects it on open.
+
+    Descriptions are ``///`` lines directly above the object they describe.
+    """
+    root = Path(__file__).resolve().parents[1] / "samples" / "powerbi" / "templates"
+    offenders = [
+        f"{path.relative_to(root)}:{n}"
+        for path in root.rglob("*.tmdl")
+        for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1)
+        if line.lstrip("	 ").startswith("description:")
+    ]
+    assert not offenders, f"use '/// text' above the object instead: {offenders}"
