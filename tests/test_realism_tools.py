@@ -579,3 +579,42 @@ def test_taxonomy_attainment_metrics():
     assert (m["return_threshold_exceeded_year_min"], m["return_threshold_exceeded_year_max"]) == (0, 1)
     # Trailing 12 months: subcategory 10 sells 2 products (meets 2), 20 sells 1.
     assert m["assortment_target_met"] == 1 and m["subcategories"] == 2
+
+
+# ── taxonomy target attainment (Phase 6) ────────────────────────────
+
+
+def test_coverage_candidate_cur_is_the_published_derivation():
+    """CUR reproduces enrich_subcategory's TargetStockCoverageDays exactly."""
+    from src.defaults import PRODUCT_SUBCATEGORY_POLICY
+    from src.dimensions.products.taxonomy_policy import enrich_subcategory
+    from scripts.realism.taxonomy_attainment import COVERAGE_CANDIDATES, candidate_targets
+
+    keys = sorted(PRODUCT_SUBCATEGORY_POLICY)
+    source = pd.DataFrame({"SubcategoryKey": keys, "Subcategory": [str(k) for k in keys]})
+    lead = np.linspace(0, 31, len(keys))
+    lead[3] = np.nan  # a subcategory without catalog products takes the class base
+    inputs = pd.DataFrame({"SubcategoryKey": keys, "CatalogProducts": 10, "MedianLeadTimeDays": lead})
+    published = enrich_subcategory(source, inputs)
+    sub = pd.DataFrame({"MerchandiseClass": published.MerchandiseClass, "MedianLeadTimeDays": lead})
+    got = candidate_targets(sub, *COVERAGE_CANDIDATES["CUR"])
+    assert got.tolist() == published.TargetStockCoverageDays.tolist()
+
+
+def test_evaluate_candidates_counts_stocked_subcategories_over_target():
+    from scripts.realism.taxonomy_attainment import evaluate_candidates
+
+    base = {"A": 100}
+    rows = []
+    for seed in (1, 2, 42):
+        for k, cov in enumerate((50.0, 150.0, np.nan, 120.0)):
+            rows.append({"name": f"M{seed:02d}", "model": "modern", "seed": seed, "SubcategoryKey": k,
+                         "MerchandiseClass": "A", "MedianLeadTimeDays": 0.0,
+                         "cov_dec_2024": cov, "cov_dec_2025": 50.0 if k else 150.0})
+    out = evaluate_candidates(pd.DataFrame(rows), {"X": (base, 1)}).iloc[0]
+    # 2024: 2 of 3 stocked over 100; 2025: 1 of 4 over.
+    assert out.over_dec_2024_median == pytest.approx(2 / 3)
+    assert out.over_dec_2025_median == pytest.approx(1 / 4)
+    assert out.over_median == pytest.approx((2 / 3 + 1 / 4) / 2)
+    assert out.over_seed42 == pytest.approx((2 / 3 + 1 / 4) / 2)
+    assert out.target_median == 100

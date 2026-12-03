@@ -550,6 +550,31 @@ models, not a regression.
 
 ## Phase 6 — Taxonomy target reassessment
 
+**Measurement (2026-12-03).** `scripts/realism/taxonomy_attainment.py` ran
+both models at seeds 1–12 and 42 (`taxonomy_attainment*` results). Medians
+over seeds 1–12:
+
+| Target | Legacy | Modern | Reading |
+|---|---|---|---|
+| `TargetGrossMarginPct` | 1 of 16 categories met (0–3) | 10 of 16 (7–14) | Fits modern: the same categories lead and trail in every seed |
+| `MaxDiscountPct` | worst category 17.0% of lines over | 7.9% | Mixed under both |
+| `ReturnRateThresholdPct` | 9.5 of 85 over (per year 10–18) | 11 of 85 (11–17.5) | Unchanged; returns do not depend on the models |
+| `TargetAssortmentSize` | 43.5 of 85 met | 43.5 of 85 | Unchanged |
+| `NoSaleClearanceDays` | 6.4% of sold products flagged | 6.5% | Unchanged |
+| `TargetStockCoverageDays` | 77% of stocked subcategories over (95% in 2021 → 47% in 2025) | 24% (52% in 2022 → 4% in 2025) | Calibrated to legacy's excess stock |
+
+Only the coverage target depends on the reference. Modern coverage hardly
+differs by merchandise class (about 110–160 days) and follows the demand trend
+(high in 2022–23, low in 2024–25); the 4 × lead-time term gives Home Durables
+a 310-day target that neither model reaches. Candidates scored on the stored
+coverage (`taxonomy_coverage_candidates.csv`) show one table cannot serve both
+models: any table that gives modern mixed attainment puts legacy about 93–96%
+over. Candidate `K5` (class bases 105–145 days, lead time × 1) gives modern 49%
+over on average (92% in 2022, 12% in 2025) and legacy 93%. No policy value has
+changed; a change needs explicit approval and is best decided together with
+which model is the default.
+
+
 After the modern reference exists: measure attainment of every taxonomy target
 under both references and the matrix. Targets stay fixed business policies; the
 question is which reference they are calibrated to. Expected pressure points:

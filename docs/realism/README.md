@@ -14,6 +14,10 @@ whether the working tree had uncommitted changes, and package versions.
 | File | Rows | Content |
 |---|---|---|
 | `results/sensitivity_matrix.jsonl` / `.csv` | 58 | One-axis-at-a-time pipeline runs and their metrics (45 legacy, 13 modern) |
+| `results/taxonomy_attainment.jsonl` / `.csv` | 26 | Attainment of every taxonomy target, legacy (`T`) and modern (`M`) at seeds 1–12 and 42 (roadmap Phase 6) |
+| `results/taxonomy_attainment_categories.jsonl` / `.csv` | 416 | Per run and category: gross margin and lines over the discount cap, with the targets |
+| `results/taxonomy_attainment_subcategories.jsonl` / `.csv` | 2,210 | Per run and subcategory: December coverage, sale-cohort return rate, trailing-12-month selling products, clearance-flagged share, with the targets and the coverage-target inputs |
+| `results/taxonomy_coverage_candidates.csv` | 12 | Candidate `TargetStockCoverageDays` tables scored on the stored coverage: share of stocked subcategories over target per December |
 | `results/promotion_counterfactuals.jsonl` / `.csv` | 40 | 8 promotion seeds × (base run + control + 3 rewritten schedules) |
 | `results/inventory_ablation_<catalog>_variants.csv` | 10 per catalog | Published snapshot, unmodified replay and 8 single-input variants |
 | `results/inventory_ablation_<catalog>_bands.csv` | | Coverage by product-warehouse demand band, per variant |
@@ -159,6 +163,7 @@ refuse a work directory inside the repository.
 .venv/Scripts/python.exe scripts/realism/inventory_policy_prototype.py --build --set defaults.seed=42 --set scale.products.catalog=contoso --label contoso_catalog --out-dir docs/realism/results --only L0 M1 M2 M15 M16 C1 C2 C3 C4 C5
 .venv/Scripts/python.exe scripts/realism/promotion_calendar_prototype.py --build --set defaults.seed=42 --label reference --out-dir docs/realism/results --downstream-check
 .venv/Scripts/python.exe scripts/realism/promotion_calendar_prototype.py --build --set defaults.seed=42 --set 'defaults.dates.start="2024-01-01"' --label two_years_1m --out-dir docs/realism/results --only PUB LEG K3 K4 P8 P11
+.venv/Scripts/python.exe scripts/realism/taxonomy_attainment.py --build --evaluate --out-dir docs/realism/results
 .venv/Scripts/python.exe scripts/realism/export_results.py docs/realism/results
 ```
 

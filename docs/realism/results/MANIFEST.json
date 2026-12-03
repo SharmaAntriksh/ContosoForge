@@ -1,6 +1,6 @@
 {
-  "exported_utc": "2026-12-03T08:18:11+00:00",
-  "git_commit": "fb8d9e595c17174e1bb4ac92330c2f278ac21769",
+  "exported_utc": "2026-12-03T08:37:21+00:00",
+  "git_commit": "618491ee27284f8051ab1c64cd8ac850428b498e",
   "working_tree_dirty": true,
   "python": "3.13.16",
   "pandas": "3.0.3",
@@ -13,6 +13,9 @@
     "promotion_counterfactuals.jsonl": 40,
     "semantics_reference.jsonl": 2,
     "sensitivity_matrix.jsonl": 58,
+    "taxonomy_attainment.jsonl": 26,
+    "taxonomy_attainment_categories.jsonl": 416,
+    "taxonomy_attainment_subcategories.jsonl": 2210,
     "inventory_ablation_contoso_catalog_bands.csv": 37,
     "inventory_ablation_contoso_catalog_profile.csv": 6,
     "inventory_ablation_contoso_catalog_variants.csv": 10,
