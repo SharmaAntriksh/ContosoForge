@@ -73,11 +73,6 @@ def _sales_output_mode(cfg: Mapping) -> str:
     return mode
 
 
-def _skip_order_cols(cfg: Mapping, default: bool) -> bool:
-    sales_cfg = getattr(cfg, "sales", None)
-    return bool(getattr(sales_cfg, "skip_order_cols", default) if sales_cfg else default)
-
-
 def _require_static_schema(table_name: str) -> Schema:
     try:
         return STATIC_SCHEMAS[table_name]
@@ -135,7 +130,6 @@ def create_table_from_schema(
 def generate_all_create_tables(
     output_folder,
     cfg,
-    skip_order_cols: bool = False,
     *,
     schema: str | None = None,
     drop_existing: bool = True,
@@ -151,7 +145,7 @@ def generate_all_create_tables(
 
     Schemas are sourced from:
       - STATIC_SCHEMAS for everything except Sales and Dates
-      - get_sales_schema(skip_order_cols) for Sales
+      - get_sales_schema() for Sales
       - get_dates_schema(cfg['dates']) for Dates
 
     An import-time re-render may supply dimension schemas from the CSV package.
@@ -225,7 +219,6 @@ def generate_all_create_tables(
     include_sales_order = mode in {"sales_order", "both"}
     include_returns = _returns_enabled(cfg)
 
-    eff_skip_order_cols = _skip_order_cols(cfg, skip_order_cols)
     # int64 OrderNumber decision, shared across all fact tables that carry the
     # column so the DDL stays in sync with the parquet/generation side. Prefer
     # the authoritative per-run flag (computed once from the real emitted id
@@ -242,7 +235,7 @@ def generate_all_create_tables(
     if include_sales:
         fact_scripts.append(
             _emit(TABLE_SALES, get_sales_schema(
-                eff_skip_order_cols, total_rows=sales_total_rows, force_int64=eff_int64))
+                total_rows=sales_total_rows, force_int64=eff_int64))
         )
 
     if include_sales_order:

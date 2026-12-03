@@ -161,8 +161,6 @@ def apply_guided_setup(body: GuidedSetup):
         cfg.subscriptions.generate_bridge = full_enabled
         cfg.wishlists.enabled = full_enabled
         cfg.complaints.enabled = full_enabled
-        if analytics_enabled:
-            cfg.sales.skip_order_cols = False
 
         models = models_cfg.get("models")
         if not isinstance(models, dict):

@@ -329,10 +329,9 @@ A promotion-only change then moves only `PromotionKey`, `DiscountAmount`,
 any worker count or chunk size. The downstream check above shows what this
 prevents; tier 2 in 4b tests it on the planned model.
 
-When `skip_order_cols: true` the generator has no order identifiers, so there
-is nothing stable to hash on. **Recommended:** the planned model raises a
-`ConfigError` in that configuration, as Returns and Complaints already depend
-on order numbers.
+When order columns were omitted the generator had no order identifiers, so
+there was nothing stable to hash on. That option has since been removed: order
+identifiers are always generated, which Returns and Complaints also rely on.
 
 ## Published columns
 
@@ -446,8 +445,8 @@ record.
    framed it: the planned model is counter-based and leaves non-monetary facts
    unchanged under a promotion-only change; the legacy model keeps the shared
    stream, because moving it would change legacy fingerprints.
-7. **`skip_order_cols: true`.** Recommended: the planned model raises a
-   `ConfigError`. Alternative: fall back to legacy with a warning.
+7. **Runs without order columns.** Resolved: the option to omit order columns
+   was removed, so the planned model always has order identifiers.
 
 ## Out of scope
 

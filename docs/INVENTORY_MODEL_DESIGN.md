@@ -281,7 +281,7 @@ derivable from published data (the forecast is internal).
 identical. Required changes:
 
 - `src/utils/static_schemas.py`: `get_inventory_snapshot_schema(model)`, like
-  `get_sales_schema(skip_order_cols)`; the identifier name map uses the
+  the Sales schema variant of the time; the identifier name map uses the
   superset, as it does for Sales.
 - DDL and load generation read the run's model from
   `config/sql_generation.json`, as they already do for the Sales variant. The
@@ -293,8 +293,8 @@ identical. Required changes:
   breaks refresh. Templates should declare the superset, and packaging should
   remove the column blocks (and CSV type-list entries) the run did not produce.
   That is a new, generic packaging step. It would also cover the Sales template,
-  which declares `OrderNumber` even when `skip_order_cols` drops it; whether
-  that refresh fails today was not tested.
+  which then declared `OrderNumber` even when the order columns were omitted.
+  That option has since been removed, so Sales always carries `OrderNumber`.
 
 ## Configuration
 
@@ -362,7 +362,7 @@ record.
 4. **Service levels.** A 0.97 / B 0.95 are the defaults; 0.93 / 0.90 halves
    coverage at the cost of about 10% stockouts.
 5. **Power BI column pruning.** A generic packaging step, needed for the
-   conditional columns; it may also fix the Sales `skip_order_cols` template.
+   conditional columns.
 
 ## Out of scope
 

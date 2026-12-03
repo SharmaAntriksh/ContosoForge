@@ -60,7 +60,6 @@ python main.py --refresh-fx-master       # top up FX master to today, then exit
 | `--workers N` | `sales.workers` (defaults to CPU count; don't exceed it) |
 | `--chunk-size N` | `sales.chunk_size` (perf knob only — never changes data shape) |
 | `--row-group-size N` | `sales.row_group_size` (parquet/deltaparquet only) |
-| `--skip-order-cols {true,false}` | `sales.skip_order_cols` |
 | `--start-date YYYY-MM-DD` | global start date |
 | `--end-date YYYY-MM-DD` | global end date |
 | `--customers N` | `customers.total_customers` |
@@ -219,9 +218,6 @@ Post-generation compaction: `python scripts/optimize_delta.py <path>` /
   `--regen-dimensions products`** to resync the dimension.
 - **FX dates are coupled:** `exchange_rates` date range is overridden at runtime to
   match `defaults.dates.start/end`. You can't set FX dates independently.
-- **Order columns are required:** `skip_order_cols=true` with `sales_output='sales'`
-  is rejected at config load (`ConfigError`): promotions are assigned per order,
-  and returns and complaints link back by OrderNumber.
 - **Interrupted runs** may leave scratch behind in `data/`; final output is only the
   packaged `generated_datasets/` folder.
 

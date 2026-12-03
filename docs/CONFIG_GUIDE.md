@@ -48,7 +48,6 @@ Controls the sales fact table: output format, structure, and performance tuning.
 |-----|-------------|---------|
 | `sales.file_format` | Output format for all fact tables. `"csv"` = chunked CSVs + auto-generated SQL scripts. `"parquet"` = merged single parquet file. `"deltaparquet"` = Delta Lake with ACID transactions. | `"csv"` |
 | `sales.sales_output` | Table structure for sales output. `"sales"` = flat denormalized table. `"sales_order"` = normalized header + detail tables. `"both"` = generates all three tables. | `"sales"` |
-| `sales.skip_order_cols` | When `true`, omits `OrderNumber` and `OrderLineNumber` columns from the published Sales table. Allowed only with `sales_output: sales_order` or `both`: promotions, returns and complaints need order IDs. | `false` |
 | `sales.max_lines_per_order` | Maximum line items per sales order. Orders are randomly sized 1..N. Higher values create more multi-item baskets. | `8` |
 
 ### Merge & partitioning
@@ -242,7 +241,7 @@ Promotion dimension configuration.
 
 The calendar is planned like a retailer's: holidays repeat every year at a steady depth, campaigns run at steady annual rates, and each order carries at most one promotion. See [promotion design](PROMOTION_MODEL_DESIGN.md).
 
-> Promotions are assigned per order, so `sales.skip_order_cols: true` with `sales_output: sales` is rejected. Promotions also write a `PromotionCategoryScope (PromotionKey, CategoryKey)` bridge table, included in the output, SQL scripts and constraints. The bundled Power BI template does not load it yet. Redemption and order rules are in `models.yaml` under `models.promotions` ([Models guide](MODELS_GUIDE.md#promotions)).
+> Promotions are assigned per order, keyed on `OrderNumber`, which every Sales output always carries. Promotions also write a `PromotionCategoryScope (PromotionKey, CategoryKey)` bridge table, included in the output, SQL scripts and constraints. The bundled Power BI template does not load it yet. Redemption and order rules are in `models.yaml` under `models.promotions` ([Models guide](MODELS_GUIDE.md#promotions)).
 
 ---
 

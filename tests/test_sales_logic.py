@@ -279,7 +279,7 @@ class TestBuildOrders:
     def test_zero_n_returns_empty(self):
         rng = _rng()
         result = build_orders(
-            rng, 0, False, _date_pool(), None,
+            rng, 0, _date_pool(), None,
             np.array([1], dtype=np.int32), 31, 1,
             order_id_start=0,
         )
@@ -292,20 +292,20 @@ class TestBuildOrders:
         customers = np.arange(1, 21, dtype=np.int32)
         dp = _date_pool()
         result = build_orders(
-            rng, n, False, dp, None,
+            rng, n, dp, None,
             customers, len(dp), len(customers),
             order_id_start=0,
         )
         assert result["customer_keys"].shape == (n,)
         assert result["order_dates"].shape == (n,)
 
-    def test_order_ids_unique_when_not_skip(self):
+    def test_order_ids_unique(self):
         rng = _rng()
         n = 30
         customers = np.arange(1, 16, dtype=np.int32)
         dp = _date_pool()
         result = build_orders(
-            rng, n, False, dp, None,
+            rng, n, dp, None,
             customers, len(dp), len(customers),
             order_id_start=0,
         )
@@ -319,7 +319,7 @@ class TestBuildOrders:
         customers = np.arange(1, 6, dtype=np.int32)
         dp = _date_pool()
         result = build_orders(
-            rng, 10, False, dp, None,
+            rng, 10, dp, None,
             customers, len(dp), len(customers),
             order_id_start=0,
         )
@@ -331,28 +331,16 @@ class TestBuildOrders:
         dp = _date_pool()
         with pytest.raises(OverflowError, match="overflow int32"):
             build_orders(
-                rng, 10, False, dp, None,
+                rng, 10, dp, None,
                 customers, len(dp), len(customers),
                 order_id_start=np.iinfo(np.int32).max - 1,
             )
-
-    def test_skip_cols_omits_order_fields(self):
-        rng = _rng()
-        customers = np.arange(1, 11, dtype=np.int32)
-        dp = _date_pool()
-        result = build_orders(
-            rng, 20, True, dp, None,
-            customers, len(dp), len(customers),
-            order_id_start=0,
-        )
-        assert "order_ids_int" not in result
-        assert "line_num" not in result
 
     def test_empty_date_pool_raises(self):
         rng = _rng()
         with pytest.raises(SalesError, match="date_pool is empty"):
             build_orders(
-                rng, 10, False,
+                rng, 10,
                 np.array([], dtype="datetime64[D]"), None,
                 np.array([1], dtype=np.int32), 0, 1,
                 order_id_start=0,
@@ -363,7 +351,7 @@ class TestBuildOrders:
         dp = _date_pool()
         with pytest.raises(SalesError, match="customers array is empty"):
             build_orders(
-                rng, 10, False, dp, None,
+                rng, 10, dp, None,
                 np.array([], dtype=np.int32), len(dp), 0,
                 order_id_start=0,
             )
@@ -374,7 +362,7 @@ class TestBuildOrders:
         customers = np.array([1, 2, 3], dtype=np.int32)
         with pytest.raises(SalesError, match="order_id_start is required"):
             build_orders(
-                rng, 10, False, dp, None,
+                rng, 10, dp, None,
                 customers, len(dp), len(customers),
             )
 
@@ -384,7 +372,7 @@ class TestBuildOrders:
         customers = np.arange(1, 11, dtype=np.int32)
         dp = _date_pool()
         result = build_orders(
-            rng, 20, False, dp, None,
+            rng, 20, dp, None,
             customers, len(dp), len(customers),
             order_id_start=100,
         )
@@ -1603,24 +1591,14 @@ class TestBuildWorkerSchemas:
     def test_parquet_with_order_cols(self):
         bundle = build_worker_schemas(
             file_format="parquet",
-            skip_order_cols_requested=False,
             returns_enabled=False,
         )
         assert "OrderNumber" in bundle.sales_schema.names
         assert "OrderLineNumber" in bundle.sales_schema.names
 
-    def test_parquet_skip_order_cols(self):
-        bundle = build_worker_schemas(
-            file_format="parquet",
-            skip_order_cols_requested=True,
-            returns_enabled=False,
-        )
-        assert "OrderNumber" not in bundle.sales_schema.names
-
     def test_delta_format_has_year_month(self):
         bundle = build_worker_schemas(
             file_format="deltaparquet",
-            skip_order_cols_requested=False,
             returns_enabled=False,
         )
         assert "Year" in bundle.sales_schema.names
@@ -1629,7 +1607,6 @@ class TestBuildWorkerSchemas:
     def test_returns_schema_present_when_enabled(self):
         bundle = build_worker_schemas(
             file_format="parquet",
-            skip_order_cols_requested=False,
             returns_enabled=True,
         )
         assert "Returns" in bundle.schema_by_table
@@ -1637,7 +1614,6 @@ class TestBuildWorkerSchemas:
     def test_date_cols_present(self):
         bundle = build_worker_schemas(
             file_format="parquet",
-            skip_order_cols_requested=False,
             returns_enabled=False,
         )
         assert len(bundle.date_cols_by_table) > 0
@@ -1647,7 +1623,6 @@ class TestBuildWorkerSchemas:
         includes ChannelKey/TimeKey (no GEN/OUT split, no task.py injection)."""
         bundle = build_worker_schemas(
             file_format="parquet",
-            skip_order_cols_requested=False,
             returns_enabled=False,
         )
         assert "ChannelKey" in bundle.sales_schema.names
@@ -1657,7 +1632,6 @@ class TestBuildWorkerSchemas:
         """SCHEMA-1: small runs keep OrderNumber as int32."""
         bundle = build_worker_schemas(
             file_format="parquet",
-            skip_order_cols_requested=False,
             returns_enabled=True,
         )
         for tbl in ("OrderDetail", "OrderHeader", "Returns"):
@@ -1668,7 +1642,6 @@ class TestBuildWorkerSchemas:
         """SCHEMA-1: order_id_int64=True promotes OrderNumber everywhere."""
         bundle = build_worker_schemas(
             file_format="parquet",
-            skip_order_cols_requested=False,
             returns_enabled=True,
             order_id_int64=True,
         )
@@ -1711,13 +1684,13 @@ class TestOrderIdInt64PathsAgree:
     def _arrow_is_int64(self, flag: bool) -> bool:
         bundle = build_worker_schemas(
             file_format="parquet",
-            skip_order_cols_requested=False, returns_enabled=True,
+            returns_enabled=True,
             order_id_int64=flag,
         )
         return bundle.sales_schema.field("OrderNumber").type == pa.int64()
 
     def _sql_is_bigint(self, flag: bool) -> bool:
-        cols = dict(get_sales_schema(False, force_int64=flag))
+        cols = dict(get_sales_schema(force_int64=flag))
         return cols["OrderNumber"].sql_type == SqlType.BIGINT
 
     def test_paths_agree_when_fed_same_flag(self):

@@ -14,8 +14,8 @@ from .weights import cdf_from_probs, normalize_prob, pick_from_cdf
 
 # Counter-based channel / time salts. ChannelKey and TimeKey are order-level
 # (constant within an order), so each is a pure hash of the order entity key
-# (OrderNumber) instead of a chunk-RNG draw. Under skip_order_cols there is no
-# per-order key and the draws fall back to the chunk RNG.
+# (OrderNumber) instead of a chunk-RNG draw. Direct callers that pass no order
+# key fall back to the chunk RNG.
 _CHANNEL_SALT = np.uint64(0xC7A00CDE00000001)
 _TIME_HOUR_SALT = np.uint64(0xC7A00CDE00000002)
 _TIME_MIN_SALT = np.uint64(0xC7A00CDE00000003)
@@ -332,7 +332,7 @@ def build_extra_columns(ctx: Dict[str, Any]) -> Dict[str, Any]:
             per_order_channel = keys[pick_from_cdf(cdf_from_probs(p), u_ch)].astype(np.int32, copy=False)
             sales_channel = per_order_channel[_oid_inv]
         else:
-            # skip_order_cols: no per-order key -> chunk RNG, per row.
+            # No per-order key (direct callers) -> chunk RNG, per row.
             sales_channel = rng.choice(keys, size=n, p=p).astype(np.int32, copy=False)
 
         out["ChannelKey"] = sales_channel
@@ -355,10 +355,10 @@ def build_extra_columns(ctx: Dict[str, Any]) -> Dict[str, Any]:
                 oid[_oid_first_idx], per_order_sc, channel_hour_lut)
             timekey = per_order_time[_oid_inv]
         elif sales_channel is None or channel_hour_lut is None:
-            # skip_order_cols, no channel LUT: digital-like fallback (per row, RNG).
+            # No order key, no channel LUT: digital-like fallback (per row, RNG).
             timekey = _sample_hour_weighted_minute(rng, n, DIGITAL_HOUR_W)
         else:
-            # skip_order_cols with channels: per-row channel-aware sampling (RNG).
+            # No order key, with channels: per-row channel-aware sampling (RNG).
             timekey = _sample_timekey_by_channel(rng, sales_channel, channel_hour_lut)
 
         out["TimeKey"] = timekey

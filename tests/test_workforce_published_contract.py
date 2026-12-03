@@ -75,7 +75,6 @@ def test_sql_views_publish_only_the_curated_workforce_contract() -> None:
     sql = render_views_sql(
         REGISTRY["sqlserver"],
         mode="sales",
-        skip_order_cols=False,
         view_schema="dbo",
     )
     curated = sql.split("-- Curated analytical dimension views", 1)[1].split(

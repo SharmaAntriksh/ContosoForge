@@ -60,7 +60,6 @@ def minimal_config(tmp_path):
             "max_lines_per_order": 3,
             "file_format": "parquet",
             "sales_output": "sales",
-            "skip_order_cols": False,
             "advanced": {"chunk_size": 100, "workers": 1},
         },
         "returns": {"enabled": False},
@@ -303,31 +302,6 @@ class TestInvalidConfig:
 # ===================================================================
 
 class TestCrossSectionValidation:
-    def test_skip_order_cols_warning(self):
-        """When skip_order_cols is true, the validate endpoint warns about returns."""
-        from tests.validators import validate
-        cfg = {
-            "defaults": {"dates": {"start": "2024-01-01", "end": "2024-12-31"}},
-            "sales": {
-                "total_rows": 1000,
-                "chunk_size": 500,
-                "file_format": "parquet",
-                "workers": 1,
-                "parquet_folder": "./data",
-                "out_folder": "./out",
-                "skip_order_cols": True,
-            },
-        }
-        errors, warnings = validate(cfg)
-        # skip_order_cols is a boolean and should not cause errors in validate()
-        assert isinstance(errors, list)
-        assert isinstance(warnings, list)
-        # The validators module validates types, not cross-section rules.
-        # skip_order_cols=True (valid bool) should not produce type warnings.
-        for w in warnings:
-            assert "return" in w.lower() or "skip_order" in w.lower() or "date" in w.lower(), \
-                f"Unexpected warning: {w}"
-
     def test_end_before_start_date_error(self):
         from tests.validators import validate
         cfg = {
@@ -411,7 +385,7 @@ class TestDimensionVersionHashing:
         cfg_a = {
             "scale": {"sales_rows": 100, "products": 10, "customers": 20, "stores": 2},
             "defaults": {"seed": 42, "dates": {"start": "2024-01-01", "end": "2024-12-31"}},
-            "sales": {"file_format": "parquet", "skip_order_cols": False, "sales_output": "sales_order", "total_rows": 100},
+            "sales": {"file_format": "parquet", "sales_output": "sales_order", "total_rows": 100},
             "products": {},
             "customers": {"profile": "steady"},
             "stores": {},

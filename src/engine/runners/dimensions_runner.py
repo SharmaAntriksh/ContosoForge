@@ -9,7 +9,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
 
-from src.engine.config.config import skip_order_blocks_feature
 from src.exceptions import DimensionError
 from src.utils.config_precedence import _is_random_mode
 from src.utils.logging_utils import info, stage
@@ -69,9 +68,7 @@ def _returns_enabled(cfg) -> bool:
     returns_cfg = cfg.returns if hasattr(cfg, "returns") else None
     if not returns_cfg or not isinstance(returns_cfg, Mapping):
         return False
-    if not bool(getattr(returns_cfg, "enabled", False)):
-        return False
-    return not skip_order_blocks_feature(cfg)
+    return bool(getattr(returns_cfg, "enabled", False))
 
 
 def _subscriptions_enabled(cfg) -> bool:

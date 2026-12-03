@@ -15,8 +15,8 @@ a third copy of this list and is not compared here.)
 These are fast pure-unit assertions — no data generation.
 
 * **Columns + dtype families agree** — same names, same order, and the same
-  semantic family (integer / numeric / date / bool / string) for every column, for
-  both ``skip_order_cols`` settings. This catches the high-impact drift (add / drop /
+  semantic family (integer / numeric / date / bool / string) for every column.
+  This catches the high-impact drift (add / drop /
   reorder / change-of-kind). (passes today)
 * **Exact dtypes agree** — each Arrow field type equals the canonical Arrow type of
   its SQL column type. Holds by construction: the Arrow Sales schema in
@@ -70,30 +70,28 @@ def _family(t: pa.DataType) -> str:
     return str(t)
 
 
-def _worker_sales_schema(skip_order_cols: bool) -> pa.Schema:
+def _worker_sales_schema() -> pa.Schema:
     """The Arrow schema the parquet writer actually emits for the Sales fact."""
     return build_worker_schemas(
         file_format="parquet",
-        skip_order_cols_requested=skip_order_cols,
         returns_enabled=False,
         order_id_int64=False,   # match get_sales_schema(total_rows=0), which keeps INT
     ).sales_schema
 
 
-def _sql_sales_columns(skip_order_cols: bool) -> list[tuple[str, object]]:
+def _sql_sales_columns() -> list[tuple[str, object]]:
     """The SQL schema as (name, SqlType) pairs."""
-    return [(name, spec.sql_type) for name, spec in get_sales_schema(skip_order_cols)]
+    return [(name, spec.sql_type) for name, spec in get_sales_schema()]
 
 
-@pytest.mark.parametrize("skip_order_cols", [False, True])
-def test_sales_arrow_and_sql_columns_and_families_agree(skip_order_cols):
+def test_sales_arrow_and_sql_columns_and_families_agree():
     """Same column names, same order, and the same semantic dtype family."""
-    arrow = _worker_sales_schema(skip_order_cols)
-    sql = _sql_sales_columns(skip_order_cols)
+    arrow = _worker_sales_schema()
+    sql = _sql_sales_columns()
 
     assert arrow.names == [name for name, _ in sql], (
         "Arrow (sales_worker/schemas.py) and SQL (static_schemas.py) disagree on "
-        f"Sales column names/order (skip_order_cols={skip_order_cols}).\n"
+        "Sales column names/order.\n"
         f"  arrow: {arrow.names}\n"
         f"  sql  : {[name for name, _ in sql]}"
     )
@@ -105,16 +103,14 @@ def test_sales_arrow_and_sql_columns_and_families_agree(skip_order_cols):
         if want != got:
             mismatches.append(f"{name}: sql={want} arrow={got}")
     assert not mismatches, (
-        "Arrow and SQL disagree on the semantic dtype family of Sales columns "
-        f"(skip_order_cols={skip_order_cols}): {mismatches}"
+        f"Arrow and SQL disagree on the semantic dtype family of Sales columns: {mismatches}"
     )
 
 
-@pytest.mark.parametrize("skip_order_cols", [False, True])
-def test_sales_arrow_and_sql_exact_dtypes_agree(skip_order_cols):
+def test_sales_arrow_and_sql_exact_dtypes_agree():
     """Each Arrow field type equals the canonical Arrow type of its SQL column type."""
-    arrow = _worker_sales_schema(skip_order_cols)
-    sql = _sql_sales_columns(skip_order_cols)
+    arrow = _worker_sales_schema()
+    sql = _sql_sales_columns()
 
     mismatches = []
     for name, sqltype in sql:
@@ -123,5 +119,5 @@ def test_sales_arrow_and_sql_exact_dtypes_agree(skip_order_cols):
         if want != got:
             mismatches.append(f"{name}: sql->{want} arrow->{got}")
     assert not mismatches, (
-        f"Arrow/SQL exact dtype drift (skip_order_cols={skip_order_cols}): {mismatches}"
+        f"Arrow/SQL exact dtype drift: {mismatches}"
     )

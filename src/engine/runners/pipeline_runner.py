@@ -34,7 +34,6 @@ class PipelineOverrides:
     sales_rows: Optional[int] = None            # sales.total_rows
     workers: Optional[int] = None               # sales.workers
     chunk_size: Optional[int] = None            # sales.chunk_size
-    skip_order_cols: Optional[bool] = None      # sales.skip_order_cols
     row_group_size: Optional[int] = None        # sales.row_group_size (parquet/deltaparquet only)
 
     # Global dates (defaults.dates)
@@ -348,8 +347,6 @@ def _apply_overrides(cfg, sales_cfg, overrides: PipelineOverrides):
     if overrides.chunk_size is not None:
         sales_cfg.chunk_size = int(overrides.chunk_size)
 
-    if overrides.skip_order_cols is not None:
-        sales_cfg.skip_order_cols = bool(overrides.skip_order_cols)
 
     if overrides.row_group_size is not None:
         fmt = str(sales_cfg.file_format or "").lower()

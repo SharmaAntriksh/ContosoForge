@@ -11,8 +11,8 @@ This is a pure re-render, not a text rewrite: it reads the run's own packaged
 config (``<run>/config/config.yaml``) and data files (``<run>/dimensions``,
 ``<run>/facts``) and drives the same roster-based generators packaging uses, so
 the output is byte-for-byte what packaging would have produced in that case. The
-effective run shape (CLI overrides such as ``--sales-rows`` / ``--skip-order-cols``
-and the authoritative OrderNumber width) is read from
+effective run shape (CLI overrides such as ``--sales-rows`` and the
+authoritative OrderNumber width) is read from
 ``<run>/config/sql_generation.json``, since the packaged config.yaml is a snapshot
 taken before overrides; runs predating that manifest fall back to config.yaml with
 a warning. The profile CSV headers identify the schema used by the packaged run.
@@ -142,15 +142,13 @@ def reemit_run_sql(*, run_dir: Path, out_sql_root: Path, case: str) -> None:
         order_id_int64 = None if raw_flag is None else bool(raw_flag)
         if manifest.get("total_rows") is not None:
             cfg.sales.total_rows = int(manifest["total_rows"])
-        if manifest.get("skip_order_cols") is not None:
-            cfg.sales.skip_order_cols = bool(manifest["skip_order_cols"])
         if manifest.get("sales_output"):
             cfg.sales.sales_output = str(manifest["sales_output"]).strip().lower()
     else:
         warn(
             "Run has no config/sql_generation.json (generated before it existed). "
             "Re-rendering from config.yaml; if the run used CLI overrides such as "
-            "--sales-rows or --skip-order-cols, the re-rendered SQL may not match "
+            "--sales-rows, the re-rendered SQL may not match "
             "the data."
         )
 

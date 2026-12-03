@@ -1019,14 +1019,6 @@ class TestValidateEndpointExtended:
         data = resp.json()
         assert any("chunk" in w.lower() for w in data["warnings"])
 
-    def test_skip_order_cols_warning(self, client):
-        client.post("/api/config", json={
-            "values": {"skipOrderCols": True}
-        })
-        resp = client.get("/api/validate")
-        data = resp.json()
-        assert any("order" in w.lower() or "return" in w.lower() for w in data["warnings"])
-
     def test_large_csv_warning(self, client):
         client.post("/api/config", json={
             "values": {"format": "csv", "salesRows": 10_000_000}
@@ -1373,7 +1365,6 @@ class TestGuidedSetup:
         assert cfg["subGenerateBridge"] is True
         assert cfg["wlEnabled"] is True
         assert cfg["ccEnabled"] is True
-        assert cfg["skipOrderCols"] is False
 
     def test_trend_change_clears_manual_year_factors(self, client):
         manual = client.post(
@@ -1525,7 +1516,7 @@ class TestThreadSafety:
             try:
                 cfg = {
                     "defaults": {"seed": i, "dates": {"start": "2024-01-01", "end": "2024-12-31"}},
-                    "sales": {"file_format": "parquet", "total_rows": 1000 + i, "skip_order_cols": False},
+                    "sales": {"file_format": "parquet", "total_rows": 1000 + i},
                 }
                 text = yaml.safe_dump(cfg)
                 resp = client.post("/api/config/yaml", json={"yaml_text": text})
@@ -1812,7 +1803,7 @@ class TestVersionedRoutesExtended:
     def test_v1_post_config_yaml(self, client):
         cfg = {
             "defaults": {"seed": 42, "dates": {"start": "2024-01-01", "end": "2024-12-31"}},
-            "sales": {"file_format": "parquet", "total_rows": 1000, "skip_order_cols": False},
+            "sales": {"file_format": "parquet", "total_rows": 1000},
         }
         resp = client.post("/v1/api/config/yaml", json={
             "yaml_text": yaml.safe_dump(cfg)

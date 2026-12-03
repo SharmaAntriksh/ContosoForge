@@ -77,7 +77,7 @@ cli.py :: main()
   |-- Parse ~20 CLI arguments
   |     --format, --sales-rows, --workers, --chunk-size,
   |     --start-date, --end-date, --customers, --stores,
-  |     --products, --promotions, --skip-order-cols,
+  |     --products, --promotions,
   |     --products-scd2, --customers-scd2, --only,
   |     --clean, --dry-run, --regen-dimensions, --report, ...
   |
@@ -189,10 +189,6 @@ sales_runner.py :: run_sales_pipeline()
   |     csv --> fact_out/csv/
   |     parquet --> fact_out/ or fact_out/parquet/
   |     deltaparquet --> fact_out/sales/
-  |
-  |-- Check returns eligibility
-  |     returns.enabled AND sales_output='sales' AND skip_order_cols?
-  |     --> warn + disable returns (need OrderNumber to link)
   |
   |-- Load active products
   |     products.parquet --> filter by active_ratio
@@ -372,7 +368,6 @@ sales_runner.py :: run_sales_pipeline()
 | Which stages run | `pipeline_runner.py` | `--only dimensions` or `--only sales` |
 | Force-regenerate dims | `dimensions_runner.py` | `--regen-dimensions` + version hash check + force cascading |
 | Warehouses cascade | `dimensions_runner.py` | If stores regenerates, warehouses is auto-forced to re-add WarehouseKey |
-| Returns auto-disable | `config.py` | `returns.enabled` + `sales_output=sales` + `skip_order_cols=true` |
 | Product active set | `sales_runner.py` | `products.active_ratio` filters product catalog at runtime |
 | SCD2 version lookup | `sales.py` | `searchsorted` on EffectiveStartDate per product per sale |
 | Output format routing | `sales_runner.py` | `file_format` → csv/parquet/deltaparquet path and writer |

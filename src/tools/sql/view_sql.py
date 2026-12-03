@@ -17,8 +17,7 @@ Two kinds of view:
 The old ``vw_Sales`` used runtime catalog introspection (``sys.tables`` schema
 lookup + ``COL_LENGTH`` probing) to pick its shape. The generator already knows
 the shape from config, so it emits a *static specialized* view instead: the
-sales_output ``mode`` selects the flat-vs-join variant and ``skip_order_cols``
-selects whether the order-key columns are present. A plain table-existence guard
+sales_output ``mode`` selects the flat-vs-join variant. A plain table-existence guard
 (``OBJECT_ID`` / ``to_regclass``) remains for deployment resilience, exactly as
 the pass-through views use.
 
@@ -76,7 +75,6 @@ class ViewCol:
     column: str
     cast: str | None = None
     alias: str | None = None
-    order_col: bool = False  # part of the (OrderNumber, OrderLineNumber) key prefix
 
 
 @dataclass(frozen=True)
@@ -159,11 +157,9 @@ PUBLISHED_DIMENSION_VIEWS: tuple[ProjectionView, ...] = (
 )
 
 # vw_Sales unified column list. Join aliases: header cols "h", detail cols "d".
-# The two order-key columns are conditional in the flat-Sales variant
-# (skip_order_cols) but always present (from detail) in the join variant.
 _SALES_COLS = (
-    ViewCol("OrderNumber", None, "d", order_col=True),
-    ViewCol("OrderLineNumber", None, "d", order_col=True),
+    ViewCol("OrderNumber", None, "d"),
+    ViewCol("OrderLineNumber", None, "d"),
     ViewCol("CustomerKey", None, "h"),
     ViewCol("ProductKey", None, "d"),
     ViewCol("StoreKey", None, "h"),
@@ -298,10 +294,9 @@ class _ViewWriter:
         body = self._select(exprs, self.table_ref(v.source_table))
         return self._block([v.source_table], body)
 
-    def sales_from_flat(self, *, include_order_cols: bool) -> str:
+    def sales_from_flat(self) -> str:
         self._current_base = "Sales"
-        cols = [c for c in _SALES_COLS if include_order_cols or not c.order_col]
-        exprs = [self._proj(ViewCol(c.column, c.cast, None)) for c in cols]
+        exprs = [self._proj(ViewCol(c.column, c.cast, None)) for c in _SALES_COLS]
         body = self._select(exprs, self.table_ref("Sales"))
         return self._block(["Sales"], body)
 
@@ -433,14 +428,12 @@ def render_views_sql(
     dialect: "Dialect",
     *,
     mode: str,
-    skip_order_cols: bool,
     view_schema: str,
     name_map: "NameMap | None" = None,
 ) -> str:
     """Render ``04_create_views.sql`` for ``dialect``.
 
-    ``mode`` is the sales_output mode; ``skip_order_cols`` gates the order-key
-    columns of the flat ``vw_Sales``; ``view_schema`` is the resolved target
+    ``mode`` is the sales_output mode; ``view_schema`` is the resolved target
     schema for the views (default ``dbo``/``public`` uses the ``vw_`` prefix, a
     custom schema drops it). ``name_map`` transforms identifiers (None = default).
     """
@@ -486,6 +479,6 @@ def render_views_sql(
     if mode == "sales_order":
         parts.append(w.sales_from_join())
     else:
-        parts.append(w.sales_from_flat(include_order_cols=not skip_order_cols))
+        parts.append(w.sales_from_flat())
 
     return "\n\n".join(parts) + "\n"

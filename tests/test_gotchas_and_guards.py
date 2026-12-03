@@ -11,7 +11,6 @@ import pandas as pd
 import pytest
 
 from src.dimensions.customers.scd2 import _apply_life_event, _available_events, expand_changed_customers
-from src.engine.config.config_schema import AppConfig
 from src.exceptions import ConfigError
 from src.facts.sales.sales_logic.core import _normalize_cdf
 
@@ -28,12 +27,10 @@ class TestOrderIdOverflow:
         from src.facts.sales.sales_logic.globals import State
         State.reset()
         State.models_cfg = type("M", (), {"get": lambda self, k, d=None: d})()
-        State.skip_order_cols = False
         rng = np.random.default_rng(42)
         return build_orders(
             rng=rng,
             n=n,
-            skip_cols=False,
             date_pool=np.array([19000, 19001, 19002]),
             date_prob=np.array([0.4, 0.3, 0.3]),
             customers=np.arange(1, n + 1, dtype="int32"),
@@ -251,40 +248,6 @@ class TestSubscriptionPaymentWeights:
     def test_weights_sum_to_one(self):
         from src.dimensions.customers.subscriptions import _PAYMENT_WEIGHTS
         assert abs(_PAYMENT_WEIGHTS.sum() - 1.0) < 1e-9
-
-
-# ===================================================================
-# Cross-section rules and skip_order_blocks_feature
-# ===================================================================
-
-class TestSkipOrderBlocksFeature:
-    """Test the shared predicate for returns/complaints disable logic."""
-
-    def test_skip_order_with_sales_output_blocks(self):
-        from src.engine.config.config import skip_order_blocks_feature
-        cfg = AppConfig.model_validate({
-            "sales": {"skip_order_cols": True, "sales_output": "sales"},
-        })
-        assert skip_order_blocks_feature(cfg) is True
-
-    def test_skip_order_with_sales_order_does_not_block(self):
-        from src.engine.config.config import skip_order_blocks_feature
-        cfg = AppConfig.model_validate({
-            "sales": {"skip_order_cols": True, "sales_output": "sales_order"},
-        })
-        assert skip_order_blocks_feature(cfg) is False
-
-    def test_no_skip_order_does_not_block(self):
-        from src.engine.config.config import skip_order_blocks_feature
-        cfg = AppConfig.model_validate({
-            "sales": {"skip_order_cols": False, "sales_output": "sales"},
-        })
-        assert skip_order_blocks_feature(cfg) is False
-
-    def test_dict_input(self):
-        from src.engine.config.config import skip_order_blocks_feature
-        cfg = {"sales": {"skip_order_cols": True, "sales_output": "sales"}}
-        assert skip_order_blocks_feature(cfg) is True
 
 
 # ===================================================================

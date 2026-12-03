@@ -746,13 +746,12 @@ def normalize_sales_config(sales_cfg: Dict[str, Any]) -> Dict[str, Any]:
 
     # --- required scalar keys ---
     _validate_required_keys(
-        sales_cfg, section="sales", required=("total_rows", "skip_order_cols"),
+        sales_cfg, section="sales", required=("total_rows",),
     )
     total_rows = int(sales_cfg["total_rows"])
     if total_rows <= 0:
         raise ConfigError(f"sales.total_rows must be a positive integer, got {total_rows}")
     sales_cfg["total_rows"] = total_rows
-    sales_cfg["skip_order_cols"] = bool(sales_cfg["skip_order_cols"])
 
     # --- optional numeric keys ---
     _coerce_optional_positive_int(sales_cfg, "chunk_size", "sales")
@@ -903,22 +902,6 @@ _SECTION_NORMALIZERS.update(
 # Cross-section business-rule validation
 # ---------------------------------------------------------------------------
 
-def skip_order_blocks_feature(cfg) -> bool:
-    """Return True when skip_order_cols + sales_output='sales' removes order IDs.
-
-    Shared predicate used by cross-section rules and dimension runners to
-    decide whether returns/complaints should be disabled.  Works with both
-    raw dicts and Pydantic config objects.
-    """
-    # .get() works on both plain dicts and Pydantic models (via _MutationMixin)
-    sales_cfg = cfg.get("sales") if isinstance(cfg, dict) else getattr(cfg, "sales", None)
-    if not sales_cfg or not isinstance(sales_cfg, Mapping):
-        return False
-    skip = bool(sales_cfg.get("skip_order_cols", False))
-    output = str(sales_cfg.get("sales_output", "sales")).strip().lower()
-    return skip and output == "sales"
-
-
 def apply_cross_section_rules(cfg: Dict[str, Any]) -> Dict[str, Any]:
     """Validate business rules that span multiple config sections.
 
@@ -926,26 +909,14 @@ def apply_cross_section_rules(cfg: Dict[str, Any]) -> Dict[str, Any]:
     enforce consistency and returns it.
 
     Rules applied:
-    1. ``skip_order_cols=true`` with ``sales_output='sales'`` is rejected:
-       promotions, returns and complaints need ``OrderNumber``.
-    2. Exchange-rate date range is always overridden to match
+    1. Exchange-rate date range is always overridden to match
        ``defaults.dates`` (FX dates cannot be set independently).
-    3. Physical store staffing is floored so every store keeps at least one
+    2. Physical store staffing is floored so every store keeps at least one
        salesperson (otherwise Sales emits ``EmployeeKey=-1`` orphan FKs).
     """
     from src.utils.logging_utils import warn as _warn
 
-    # Promotions are assigned one per order (order conditions, category scope
-    # and the hashed pick need OrderNumber), so Sales always keeps its order
-    # columns when it is the only sales table.
-    if skip_order_blocks_feature(cfg):
-        raise ConfigError(
-            "sales.skip_order_cols=true with sales_output='sales' is not supported: "
-            "promotions are assigned per order and need the order columns. Set "
-            "skip_order_cols: false, or use sales_output 'sales_order' or 'both'."
-        )
-
-    # Rule 3: FX dates always follow global dates.
+    # Rule 1: FX dates always follow global dates.
     # Also migrate old ``currencies`` key → ``to_currencies`` at raw-dict level
     # (before Pydantic sees it) for backward compat with existing config files.
     fx_cfg = cfg.get("exchange_rates")
@@ -958,7 +929,7 @@ def apply_cross_section_rules(cfg: Dict[str, Any]) -> Dict[str, Any]:
             fx_cfg["to_currencies"] = fx_cfg.pop("currencies")
         cfg["exchange_rates"] = fx_cfg
 
-    # Rule 4: physical store staffing must leave room for >= 1 salesperson.
+    # Rule 2: physical store staffing must leave room for >= 1 salesperson.
     # EmployeeCount includes the store manager, so a per-type minimum below 2
     # produces stores with a manager and zero Sales Associates. Sales then has
     # no eligible salesperson for those (store, date) rows and emits

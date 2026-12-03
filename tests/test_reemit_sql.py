@@ -64,7 +64,6 @@ def _write_manifest(run: Path, **overrides) -> None:
         "schema_version": 1,
         "order_id_int64": None,
         "total_rows": 1000,
-        "skip_order_cols": False,
         "sales_output": "sales",
     }
     manifest.update(overrides)
@@ -173,17 +172,16 @@ class TestReemitManifest:
         ddl = _ss_facts_ddl(out)
         assert re.search(r"order_number\W+BIGINT", ddl, re.IGNORECASE), ddl
 
-    def test_manifest_skip_order_cols_shapes_sales_and_disables_returns(self, tmp_path: Path) -> None:
+    def test_manifest_sales_output_keeps_sales_order_columns(self, tmp_path: Path) -> None:
         import re
 
         run = _make_run(tmp_path)
-        _write_manifest(run, skip_order_cols=True, sales_output="sales")
+        _write_manifest(run, sales_output="sales")
         out = tmp_path / "out"
         reemit_run_sql(run_dir=run, out_sql_root=out, case="snake")
         ddl = _ss_facts_ddl(out)
-        # Scope the OrderNumber check to the Sales table block. Other facts (e.g.
-        # complaints) legitimately carry their own OrderNumber column regardless
-        # of sales.skip_order_cols.
+        # Scope the OrderNumber check to the Sales table block; other facts (e.g.
+        # complaints) carry their own OrderNumber column.
         blocks = re.split(r"(CREATE TABLE \[dbo\]\.\[[^\]]+\])", ddl)
         sales_body = ""
         for i in range(1, len(blocks), 2):
@@ -191,9 +189,8 @@ class TestReemitManifest:
                 sales_body = blocks[i + 1] if i + 1 < len(blocks) else ""
                 break
         assert sales_body, "sales CREATE TABLE not found"
-        assert "order_number" not in sales_body.lower()
-        # returns auto-disable (skip_order_cols + sales_output=sales) drops the table.
-        assert "sales_returns" not in ddl.lower()
+        assert "order_number" in sales_body.lower()
+        assert "order_line_number" in sales_body.lower()
 
     def test_missing_manifest_warns_and_still_renders(self, tmp_path: Path, capsys) -> None:
         run = _make_run(tmp_path)  # no sql_generation.json

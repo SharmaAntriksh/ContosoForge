@@ -54,34 +54,6 @@ def _safe_clean_folder(path: Path) -> None:
         pass
 
 
-def _compute_returns_effective(cfg, sales_cfg) -> Tuple[Any, bool]:
-    """
-    Apply your rule:
-      - returns.enabled can be requested at top-level cfg
-      - but if sales_output == 'sales' AND skip_order_cols == True -> warn and skip returns (do not fail)
-    Returns (cfg_for_run, returns_enabled_effective)
-    """
-    returns_cfg = cfg.returns if hasattr(cfg, "returns") else None
-    requested = bool(getattr(returns_cfg, "enabled", False)) if returns_cfg else False
-
-    sales_output = str(sales_cfg.sales_output).strip().lower()
-    skip_order_cols = bool(sales_cfg.skip_order_cols)
-
-    effective = requested
-    if requested and sales_output == "sales" and skip_order_cols:
-        info("Disabling returns: skip_order_cols removes order IDs needed by returns")
-        effective = False
-
-    # If we changed effective value, deep-copy cfg and override returns.enabled
-    if effective != requested:
-        cfg_for_run = cfg.model_copy(deep=True) if hasattr(cfg, "model_copy") else dict(cfg)
-        if hasattr(cfg_for_run, "returns") and cfg_for_run.returns is not None:
-            cfg_for_run.returns.enabled = effective
-        return cfg_for_run, effective
-
-    return cfg, effective
-
-
 def _run_coverage_preflight(cfg, parquet_dims: Path) -> None:
     """Validate salesperson coverage before the sales stage (see coverage_preflight)."""
     from src.facts.sales.prep.coverage_preflight import run_coverage_preflight
@@ -167,7 +139,7 @@ def _load_active_products(parquet_dims: Path, *, active_ratio: float = 1.0, seed
         return products_df[wanted_cols].to_numpy()
 
 
-def _bind_runner_globals(skip_order_cols: bool, active_product_np: Any) -> None:
+def _bind_runner_globals(active_product_np: Any) -> None:
     """
     Bind ONLY runner-level globals (keep your contract).
     Guard State.models_cfg access.
@@ -175,7 +147,6 @@ def _bind_runner_globals(skip_order_cols: bool, active_product_np: Any) -> None:
     models_cfg = getattr(State, "models_cfg", None)
     bind_globals(
         {
-            "skip_order_cols": skip_order_cols,
             "active_product_np": active_product_np,
             "models_cfg": models_cfg,
         }
@@ -211,9 +182,6 @@ class SalesRunContext:
 
     fmt: str
     sales_out_folder: Path
-    cfg_for_run: Dict[str, Any]
-    returns_enabled_effective: bool
-    skip_order_cols: bool
     active_product_np: Any
     partition_enabled: bool
     partition_cols: Optional[list]
@@ -241,8 +209,6 @@ def run_sales_pipeline(sales_cfg, fact_out, parquet_dims, cfg, *, force_regenera
     fmt = _normalize_file_format(sales_cfg)
     sales_out_folder = _resolve_sales_out_folder(fact_out_p, fmt)
 
-    skip_order_cols = bool(sales_cfg.skip_order_cols)
-
     if force_regenerate:
         info("Sales will regenerate (forced).")
 
@@ -254,13 +220,10 @@ def run_sales_pipeline(sales_cfg, fact_out, parquet_dims, cfg, *, force_regenera
 
     sales_out_folder.mkdir(parents=True, exist_ok=True)
 
-    # --- Returns effective config for THIS run
-    cfg_for_run, returns_enabled_effective = _compute_returns_effective(cfg, sales_cfg)
-
     # --- Salesperson-coverage pre-flight (cheap; before the expensive sales stage)
     # Detects (store, month) cells with no salesperson — the only way sales emits
     # EmployeeKey=-1 — and applies sales.coverage_policy (abort | skip | repair).
-    _run_coverage_preflight(cfg_for_run, parquet_dims_p)
+    _run_coverage_preflight(cfg, parquet_dims_p)
 
     # --- Load active products pool (active_ratio filtering moved here from dimension)
     prod_cfg = getattr(cfg, "products", None)
@@ -275,7 +238,7 @@ def run_sales_pipeline(sales_cfg, fact_out, parquet_dims, cfg, *, force_regenera
     active_product_np = _load_active_products(parquet_dims_p, active_ratio=_active_ratio, seed=_prod_seed)
 
     # --- Bind runner-level globals
-    _bind_runner_globals(skip_order_cols=skip_order_cols, active_product_np=active_product_np)
+    _bind_runner_globals(active_product_np=active_product_np)
 
     # --- Partitioning normalization
     partition_enabled, partition_cols = _normalize_partitioning(sales_cfg)
@@ -287,9 +250,6 @@ def run_sales_pipeline(sales_cfg, fact_out, parquet_dims, cfg, *, force_regenera
         parquet_dims=parquet_dims_p,
         fmt=fmt,
         sales_out_folder=sales_out_folder,
-        cfg_for_run=cfg_for_run,
-        returns_enabled_effective=returns_enabled_effective,
-        skip_order_cols=skip_order_cols,
         active_product_np=active_product_np,
         partition_enabled=partition_enabled,
         partition_cols=partition_cols,
@@ -311,7 +271,7 @@ def run_sales_pipeline(sales_cfg, fact_out, parquet_dims, cfg, *, force_regenera
         nonlocal order_id_int64
         nonlocal sales_manifest
         result = generate_sales_fact(
-            ctx.cfg_for_run,
+            ctx.cfg,
             parquet_folder=str(ctx.parquet_dims),
             out_folder=str(ctx.sales_out_folder),
             total_rows=ctx.sales_cfg.total_rows,
@@ -328,7 +288,6 @@ def run_sales_pipeline(sales_cfg, fact_out, parquet_dims, cfg, *, force_regenera
             partition_enabled=ctx.partition_enabled,
             partition_cols=ctx.partition_cols,
             delta_output_folder=str(ctx.sales_out_folder),
-            skip_order_cols=ctx.skip_order_cols,
         )
         budget_acc = result.budget_acc
         inventory_acc = result.inventory_acc
@@ -430,7 +389,7 @@ def run_sales_pipeline(sales_cfg, fact_out, parquet_dims, cfg, *, force_regenera
     def _do_package():
         nonlocal final_folder_result
         final_folder_result = package_output(
-            ctx.cfg_for_run, ctx.sales_cfg, ctx.parquet_dims, ctx.fact_out,
+            ctx.cfg, ctx.sales_cfg, ctx.parquet_dims, ctx.fact_out,
             order_id_int64=order_id_int64,
             manifest=sales_manifest,
             inventory_artifacts=inventory_artifacts,

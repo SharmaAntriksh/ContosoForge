@@ -24,7 +24,6 @@ python main.py [OPTIONS]
 | `--workers N` | Parallel worker count (default: auto-detect from CPU count) |
 | `--chunk-size N` | Rows per processing chunk (default 1,000,000) |
 | `--row-group-size N` | Parquet row group size |
-| `--skip-order-cols` | Omit `OrderNumber` / `OrderLineNumber` columns |
 | `--only dimensions\|sales` | Run only one pipeline stage |
 | `--regen-dimensions [names]` | Force regeneration of specific dimensions (or `all`) |
 | `--refresh-fx-master` | Top up FX rates via Yahoo Finance and exit (no pipeline run) |
@@ -59,9 +58,6 @@ Target rows per Parquet row group. Larger values give better compression and fas
 ```bash
 python main.py --format parquet --row-group-size 500000
 ```
-
-### `--skip-order-cols`
-Omit `OrderNumber` and `OrderLineNumber` columns from the sales fact. Saves space when those columns aren't needed. Requires `sales_output` `sales_order` or `both`: with `sales_output='sales'` the run is rejected, because promotions are assigned per order and returns and complaints link back by `OrderNumber`.
 
 > **Identifier casing is chosen at import, not here.** Generated SQL is always
 > PascalCase; you select `pascal` or `snake` when importing a CSV run (the

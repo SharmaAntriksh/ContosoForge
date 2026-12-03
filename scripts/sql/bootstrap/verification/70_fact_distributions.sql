@@ -93,11 +93,9 @@ BEGIN
     -- line of the order, so averaging it per Sales line over-weights large
     -- orders and overstates the rate (e.g. 42% per line vs 31% per order on a
     -- 1.8-lines/order set). Count the share of distinct *orders* delayed, which
-    -- is what "Delayed orders" means. OrderHeader is already one row per order;
-    -- in flat 'sales' mode without OrderNumber (skip_order_cols) each row is its
-    -- own order, so the row rate is correct there.
+    -- is what "Delayed orders" means. OrderHeader is already one row per order.
     DECLARE @delay_pct DECIMAL(5,1);
-    IF @has_sales = 1 AND COL_LENGTH(N'dbo.Sales', N'OrderNumber') IS NOT NULL
+    IF @has_sales = 1
         -- Collapse to one row per order first (MAX flag = "any line late"),
         -- then average over orders. Avoids COUNT(DISTINCT CASE ...), whose NULL
         -- branch trips a spurious "Null value is eliminated by an aggregate"
@@ -109,10 +107,6 @@ BEGIN
             FROM dbo.Sales
             GROUP BY OrderNumber
         ) o;
-    ELSE IF @has_sales = 1
-        SELECT @delay_pct = ISNULL(
-            SUM(CAST(IsOrderDelayed AS INT)) * 100.0 / NULLIF(COUNT(*), 0), 0)
-        FROM dbo.Sales;
     ELSE
         SELECT @delay_pct = ISNULL(
             SUM(CAST(IsOrderDelayed AS INT)) * 100.0 / NULLIF(COUNT(*), 0), 0)

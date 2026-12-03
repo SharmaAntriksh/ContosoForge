@@ -26,7 +26,6 @@ import yaml
 from src.dimensions.promotions import _build_year_windows
 from src.dimensions.promotions_planned import annual_counts, generate_planned_calendar
 from src.engine.config.config_schema import PromotionsConfig
-from src.exceptions import ConfigError
 from tests import sales_gen
 
 MULTI_CHUNK_SIZE = 1_000
@@ -116,17 +115,6 @@ def _write_cfg(tmp_path: Path, cfg: dict) -> Path:
 
 def _base_cfg() -> dict:
     return yaml.safe_load((sales_gen.REPO_ROOT / "config.yaml").read_text(encoding="utf-8"))
-
-
-@pytest.mark.tier1_integrity
-def test_promotions_require_order_columns(tmp_path):
-    from src.engine.config.config import load_config
-
-    cfg = _base_cfg()
-    cfg["sales"]["sales_output"] = "sales"
-    cfg["sales"]["skip_order_cols"] = True
-    with pytest.raises(ConfigError, match="order columns"):
-        load_config(_write_cfg(tmp_path, cfg))
 
 
 @pytest.mark.tier1_integrity

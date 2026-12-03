@@ -14,7 +14,7 @@ import pandas as pd
 import pyarrow.parquet as _pq
 
 from src.defaults import ORGANIZATION_INDUSTRY_CATEGORY_AFFINITY
-from src.exceptions import ConfigError, SalesError
+from src.exceptions import SalesError
 from src.utils.config_helpers import float_or as _float_or
 from src.utils.logging_utils import info, warn
 
@@ -978,16 +978,6 @@ def _build_promo_rules(promos, product_category_key, models_cfg) -> dict:
     red_new = float(red.get("new_customer", 0.7)) if red is not None else 0.7
     vol_units = int(cond.get("volume_min_units", 10)) if cond is not None else 10
     bundle_lines = int(cond.get("bundle_min_lines", 2)) if cond is not None else 2
-
-    # Discounts follow promotions only when markdown reconciliation is on;
-    # otherwise out-of-scope lines would still draw a lottery discount.
-    pricing = models_cfg.get("pricing", None) if models_cfg is not None else None
-    md = pricing.get("markdown", None) if pricing is not None else None
-    if md is not None and bool(md.get("enabled", True)) and not bool(md.get("reconcile_promotions", True)):
-        raise ConfigError(
-            "Promotion assignment requires "
-            "models.pricing.markdown.reconcile_promotions: true"
-        )
 
     promo_df = promos.promo_df
     n = int(len(promos.promo_keys_all))

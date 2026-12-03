@@ -65,15 +65,6 @@ def build_parser() -> argparse.ArgumentParser:
     )
 
     parser.add_argument(
-        "--skip-order-cols",
-        type=str2bool,
-        nargs="?",
-        const=True,
-        default=None,
-        help="Override sales.skip_order_cols (true/false)",
-    )
-
-    parser.add_argument(
         "--sales-rows",
         type=positive_int,
         help="Override sales.total_rows",
@@ -238,7 +229,6 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         sales_rows=args.sales_rows,
         workers=args.workers,
         chunk_size=args.chunk_size,
-        skip_order_cols=args.skip_order_cols,
         row_group_size=args.row_group_size,
         start_date=args.start_date,
         end_date=args.end_date,

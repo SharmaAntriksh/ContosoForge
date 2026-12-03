@@ -81,10 +81,6 @@ def tables_from_sales_cfg(sales_cfg, cfg=None) -> list[str]:
     if cfg is not None:
         returns_cfg = getattr(cfg, "returns", None)
         returns_enabled = bool(getattr(returns_cfg, "enabled", False)) if returns_cfg is not None else False
-        if returns_enabled:
-            skip_order = bool(getattr(sales_cfg, "skip_order_cols", False))
-            if skip_order and sales_output == "sales":
-                returns_enabled = False
 
     if returns_enabled:
         tables.append(TABLE_SALES_RETURN)

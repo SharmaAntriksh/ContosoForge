@@ -29,11 +29,9 @@ class ReturnsResolved:
     """Resolved returns scalars for one sales run.
 
     Bundles the config-derived returns knobs (rate, lag window, multi-event
-    quantity/lag shape, reason weights) plus the requested-vs-effective enabled
-    flags. ``effective`` differs from ``requested`` only when returns are
-    switched off because ``sales_output='sales'`` with ``skip_order_cols`` leaves
-    no order identifiers to link a return back to a sale. The fields feed the
-    ``tables`` list and ``build_returns_policy``.
+    quantity/lag shape, reason weights) plus the requested and effective
+    enabled flags (currently always equal). The fields feed the ``tables`` list
+    and ``build_returns_policy``.
     """
 
     returns_enabled_requested: bool
@@ -64,7 +62,6 @@ class SalesRunConfig:
     seed: int
     order_id_run_id: int
     sales_output: str
-    skip_order_cols: bool
     delta_output_folder: Optional[str]
     partition_enabled: bool
     partition_cols: List[str]

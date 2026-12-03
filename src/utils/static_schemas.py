@@ -351,11 +351,6 @@ _SALES_SCHEMA: Schema = (
 )
 
 
-_SALES_SCHEMA_NO_ORDER: Schema = tuple(
-    (name, dtype) for (name, dtype) in _SALES_SCHEMA
-    if name not in ("OrderNumber", "OrderLineNumber")
-)
-
 # Derived fact tables (PascalCase table names for SQL)
 _SALES_ORDER_HEADER_COLS: Tuple[str, ...] = (
     "OrderNumber",
@@ -1101,18 +1096,17 @@ def promote_order_number(
 
 
 def get_sales_schema(
-    skip_order_cols: bool,
     total_rows: int = 0,
     *,
     force_int64: Optional[bool] = None,
 ) -> List[SchemaCol]:
-    """Return the Sales schema with or without order number columns.
+    """Return the Sales schema (always includes the order number columns).
 
     ``OrderNumber`` is promoted to BIGINT per the run's ``force_int64`` decision
     when supplied, otherwise per the raw *total_rows* threshold. See
     ``promote_order_number``.
     """
-    cols = list(_SALES_SCHEMA_NO_ORDER if skip_order_cols else _SALES_SCHEMA)
+    cols = list(_SALES_SCHEMA)
     return promote_order_number(cols, total_rows, force_int64=force_int64)
 
 

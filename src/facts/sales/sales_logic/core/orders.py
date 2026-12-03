@@ -79,7 +79,6 @@ def _safe_normalized_prob(p):
 def build_orders(
     rng,
     n: int,
-    skip_cols: bool,
     date_pool,
     date_prob,
     customers,
@@ -100,10 +99,8 @@ def build_orders(
     Returns dict:
       - customer_keys (len n)
       - order_dates (len n, datetime64[D])
-      - if skip_cols=False: order_ids_int, line_num, order_ids_str
+      - order_ids_int, line_num, _order_count, _repeats
     """
-    if not isinstance(skip_cols, bool):
-        raise SalesError("skip_cols must be a boolean")
 
     n = int(n)
     if n <= 0:
@@ -360,10 +357,9 @@ def build_orders(
         "order_dates": order_dates_expanded.astype("datetime64[D]", copy=False),
     }
 
-    if not skip_cols:
-        result["order_ids_int"] = sales_order_num_int
-        result["line_num"] = line_num
-        result["_order_count"] = int(order_count)
-        result["_repeats"] = repeats.astype(np.int64, copy=False)
+    result["order_ids_int"] = sales_order_num_int
+    result["line_num"] = line_num
+    result["_order_count"] = int(order_count)
+    result["_repeats"] = repeats.astype(np.int64, copy=False)
 
     return result

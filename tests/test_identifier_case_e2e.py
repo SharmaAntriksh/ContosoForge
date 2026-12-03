@@ -41,8 +41,8 @@ def _all_snake_sql() -> str:
         render_constraints_sql(SS, **kw),
         render_constraints_sql(PG, **kw),
         render_indexes_sql(PG, name_map=nm),
-        render_views_sql(SS, mode="both", skip_order_cols=False, view_schema="dbo", name_map=nm),
-        render_views_sql(PG, mode="both", skip_order_cols=False, view_schema="public", name_map=nm),
+        render_views_sql(SS, mode="both", view_schema="dbo", name_map=nm),
+        render_views_sql(PG, mode="both", view_schema="public", name_map=nm),
     ]
     return "\n".join(chunks)
 
@@ -69,8 +69,8 @@ def test_pascal_default_keeps_pascalcase_everywhere() -> None:
         render_constraints_sql(SS, **kw),
         render_constraints_sql(PG, **kw),
         render_indexes_sql(PG, name_map=None),
-        render_views_sql(SS, mode="both", skip_order_cols=False, view_schema="dbo", name_map=None),
-        render_views_sql(PG, mode="both", skip_order_cols=False, view_schema="public", name_map=None),
+        render_views_sql(SS, mode="both", view_schema="dbo", name_map=None),
+        render_views_sql(PG, mode="both", view_schema="public", name_map=None),
     ])
     assert "[CustomerKey]" in sql or '"CustomerKey"' in sql
     assert "[customer_key]" not in sql and '"customer_key"' not in sql
@@ -84,7 +84,7 @@ def test_view_source_tables_match_constraint_tables_in_snake() -> None:
         SS, mode="both", budget_enabled=True, inventory_enabled=True, name_map=nm
     )
     views = render_views_sql(
-        SS, mode="both", skip_order_cols=False, view_schema="dbo", name_map=nm
+        SS, mode="both", view_schema="dbo", name_map=nm
     )
     # e.g. both reference [dbo].[order_header]
     assert "[dbo].[order_header]" in cons

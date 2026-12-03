@@ -33,7 +33,6 @@ sales:
 
   file_format: parquet              # csv | parquet | deltaparquet
   sales_output: sales              # sales | sales_order | both
-  skip_order_cols: false
 
   # Salesperson-coverage policy (checked before the sales stage runs):
   #   abort  = stop + suggest config fixes if any store-month lacks a salesperson

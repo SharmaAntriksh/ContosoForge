@@ -137,7 +137,6 @@ class TestNormalizeSalesConfig:
         cfg = {
             "file_format": "parquet",
             "total_rows": 1000,
-            "skip_order_cols": False,
             "parquet_folder": "./data/parquet_dims",
             "out_folder": "./data/fact_out",
             "delta_output_folder": "./data/fact_out/delta",

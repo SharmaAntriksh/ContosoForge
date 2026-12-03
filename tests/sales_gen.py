@@ -63,7 +63,6 @@ def small_config(
     sales = cfg["sales"]
     sales["file_format"] = "parquet"
     sales["sales_output"] = "sales"
-    sales["skip_order_cols"] = False   # keep OrderNumber/OrderLineNumber as a row key
     sales["quality_report"] = False
     sales["parquet_folder"] = str(dims_dir)
     sales["out_folder"] = str(scratch_dir)

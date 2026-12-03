@@ -101,7 +101,6 @@ def get_config():
         # Output
         "format": str(getattr(sales, "file_format", "parquet")),
         "salesOutput": str(getattr(sales, "sales_output", "sales")),
-        "skipOrderCols": bool(getattr(sales, "skip_order_cols", False)),
         "compression": str(_g(sales, "compression", default="snappy")),
         "rowGroupSize": int(_g(sales, "row_group_size", default=1000000)),
         "mergeParquet": bool(getattr(sales, "merge_parquet", True)),
@@ -268,7 +267,6 @@ def update_config(body: ConfigUpdate):
             if so not in _VALID_SALES_OUTPUTS:
                 raise HTTPException(400, f"Invalid salesOutput: {so}. Must be one of {sorted(_VALID_SALES_OUTPUTS)}")
             cfg.sales.sales_output = so
-        if "skipOrderCols" in v: cfg.sales.skip_order_cols = bool(v["skipOrderCols"])
         if "compression" in v: cfg.sales.compression = v["compression"]
         if "rowGroupSize" in v: cfg.sales.row_group_size = _form_number(v, "rowGroupSize", int)
         if "mergeParquet" in v: cfg.sales.merge_parquet = bool(v["mergeParquet"])

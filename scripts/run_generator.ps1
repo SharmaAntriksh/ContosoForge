@@ -29,7 +29,6 @@ param(
     # Output/sales overrides (only applied if provided)
     [ValidateSet("csv", "parquet", "delta", "deltaparquet")]
     [string]$Format,
-    [Nullable[bool]]$SkipOrderCols,
     [Nullable[int]]$SalesRows,
     [Nullable[int]]$Workers,
     [Nullable[int]]$ChunkSize,
@@ -181,11 +180,6 @@ try {
     if ($PSBoundParameters.ContainsKey("Stores"))       { $CliArgs += @("--stores",         [string]$Stores) }
     if ($PSBoundParameters.ContainsKey("Products"))     { $CliArgs += @("--products",       [string]$Products) }
     if ($PSBoundParameters.ContainsKey("Promotions"))   { $CliArgs += @("--promotions",     [string]$Promotions) }
-
-    if ($PSBoundParameters.ContainsKey("SkipOrderCols")) {
-        if ($SkipOrderCols -eq $true) { $CliArgs += "--skip-order-cols" }
-        else { $CliArgs += @("--skip-order-cols", "false") }
-    }
 
     if ($PSBoundParameters.ContainsKey("RegenDimensions") -and $RegenDimensions -and $RegenDimensions.Count -gt 0) {
         $CliArgs += "--regen-dimensions"

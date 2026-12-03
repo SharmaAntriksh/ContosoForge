@@ -63,9 +63,9 @@ _SNAPSHOT_FILE = Path(__file__).parent / "_snapshots" / "sales_fact_fingerprints
 # packaged outputs (dimensions and the order header never carry all three).
 _MARKER = {"UnitPrice", "CustomerKey", "ProductKey"}
 
-# Natural per-line key; absent under skip_order_cols, where we fall back to
-# sorting by the full column set (the row multiset is chunk-invariant, so a
-# whole-row sort is still a stable canonical order).
+# Natural per-line key; tables without it fall back to sorting by the full
+# column set (the row multiset is chunk-invariant, so a whole-row sort is still
+# a stable canonical order).
 _SORT_KEYS = ["OrderNumber", "OrderLineNumber"]
 
 # Grid: three cells covering both worker counts and both chunk regimes.
@@ -110,7 +110,6 @@ def _fx_default(cfg):
 def _fx_returns_both_csv(cfg):
     cfg["sales"]["file_format"] = "csv"
     cfg["sales"]["sales_output"] = "both"
-    cfg["sales"]["skip_order_cols"] = False  # both mode needs OrderNumber
     cfg["returns"]["enabled"] = True
 
 

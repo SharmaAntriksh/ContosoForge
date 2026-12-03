@@ -13,7 +13,6 @@ function validate(config) {
   if (regionalSum <= 0) warnings.push("Customer regional % sum to 0.");
   if (config.chunkSize > config.salesRows) warnings.push("Chunk size exceeds total rows.");
   if (config.format === "csv" && config.salesRows > 5000000) warnings.push("Large CSV outputs can be slow. Consider parquet.");
-  if (config.skipOrderCols) warnings.push("Order columns skipped \u2014 Returns will not be generated.");
   if (config.customers > config.salesRows && config.salesRows > 0) warnings.push(`Customers (${config.customers.toLocaleString()}) exceed sales rows.`);
   if (config.products > config.salesRows && config.salesRows > 0) warnings.push(`Products (${config.products.toLocaleString()}) exceed sales rows.`);
   if (config.customers > 0 && config.salesRows / config.customers < 1.5) warnings.push(`Low rows-per-customer ratio (${(config.salesRows / config.customers).toFixed(1)}).`);
@@ -583,7 +582,7 @@ function App() {
           <R3>
             <F label="Max lines per order"><N value={cfg.maxLinesPerOrder} onChange={v => s("maxLinesPerOrder", v)} min={1} max={20} step={1} /></F>
             <F label="Seed" help="Global random seed for reproducibility."><N value={cfg.seed} onChange={v => s("seed", v)} min={0} step={1} /></F>
-            <F label=" "><div style={{display: "flex", flexDirection: "column", gap: 8, paddingTop: 16}}><Check checked={cfg.skipOrderCols} onChange={v => s("skipOrderCols", v)} label="Skip order columns" /><Check checked={cfg.salesOptimize} onChange={v => s("salesOptimize", v)} label="Optimize merged files" /><Check checked={cfg.qualityReport} onChange={v => s("qualityReport", v)} label="Quality report" /></div></F>
+            <F label=" "><div style={{display: "flex", flexDirection: "column", gap: 8, paddingTop: 16}}><Check checked={cfg.salesOptimize} onChange={v => s("salesOptimize", v)} label="Optimize merged files" /><Check checked={cfg.qualityReport} onChange={v => s("qualityReport", v)} label="Quality report" /></div></F>
           </R3>
         </Section>
 

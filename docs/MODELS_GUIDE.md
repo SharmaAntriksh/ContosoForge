@@ -105,7 +105,7 @@ Simulates gradual price increases over time. Each product's `UnitPrice` drifts u
 
 ### Markdown
 
-Controls discount amounts applied to individual sales transactions. Not all sales get a discount — the ladder defines the probability distribution.
+Controls discount amounts applied to individual sales transactions. Only lines with a promotion get a discount: the promotion's `DiscountPct` sets the depth, capped by the limits below. The ladder sets discount depths for callers that have no promotion depth.
 
 | Key | Description | Example |
 |-----|-------------|---------|
@@ -195,8 +195,9 @@ Each order carries at most one promotion. These keys sit directly under
 | `order_conditions.volume_min_units` | Units an order needs for a Volume Discount. | `10` |
 | `order_conditions.bundle_min_lines` | Lines an order needs for a Bundle Deal. | `2` |
 
-With `pricing.markdown` enabled, promotion assignment requires
-`pricing.markdown.reconcile_promotions: true`.
+With `pricing.markdown` enabled, discounts are always reconciled with
+promotions: only promoted lines carry a `DiscountAmount`, so a line without a
+promotion is always sold at full price.
 
 ---
 

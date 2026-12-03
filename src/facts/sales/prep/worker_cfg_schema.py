@@ -135,8 +135,6 @@ class SalesWorkerCfg(TypedDict, total=False):
 
     # -- Column control ------------------------------------------------------
     no_discount_key: Required[int]
-    skip_order_cols: Required[bool]
-    skip_order_cols_requested: bool
     validate_header_invariants: bool
 
     # -- Partitioning --------------------------------------------------------
@@ -301,7 +299,6 @@ REQUIRED_FIELDS: List[str] = [
     "output_paths",
     "chunk_size",
     "no_discount_key",
-    "skip_order_cols",
 ]
 
 

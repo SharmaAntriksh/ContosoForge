@@ -628,7 +628,6 @@ class SalesConfig(_Base):
     max_lines_per_order: int = 5
     file_format: str = "parquet"
     sales_output: str = "sales"
-    skip_order_cols: bool = False
 
     # Merge (flattened from sales.merge block)
     merge_parquet: bool = True
@@ -1032,14 +1031,10 @@ class MarkdownConfig(_Base):
     max_pct_of_price: float = 0.50
     min_net_price: float = 0.01
     allow_negative_margin: bool = False
+    # DiscountAmount is always reconciled with the assigned PromotionKey: only
+    # promoted lines carry a discount, so a "no promotion" row never shows a
+    # markdown and every promoted line does.
     ladder: List[MarkdownLadderEntry] = []
-    # Reconcile the per-row DiscountAmount with the assigned
-    # PromotionKey. When True (default), a discount is a consequence of a
-    # promotion — only promoted lines (PromotionKey != no_discount_key) carry a
-    # discount and each draws from the *nonzero* ladder, so a "no promotion" row
-    # never shows a markdown and vice versa. When False, the legacy independent
-    # markdown lottery is used (discount unrelated to PromotionKey).
-    reconcile_promotions: bool = True
 
 
 class PriceBandEntry(_Base):

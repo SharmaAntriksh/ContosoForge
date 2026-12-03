@@ -75,8 +75,7 @@ models:
       max_pct_of_price: 0.40
       min_net_price: 0.01
       allow_negative_margin: false
-      reconcile_promotions: true    # discounts only on promoted lines;
-                                    # false = legacy independent markdown lottery
+      # Discounts land only on promoted lines (always reconciled with promotions).
 
       ladder:
         - { kind: none, value: 0.0,   weight: 0.55 }

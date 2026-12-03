@@ -45,15 +45,14 @@ def month_day_share(date_pool) -> np.ndarray | None:
     return np.minimum(share, 1.0)
 
 
-def plan_avg_lines(eff_skip: bool, max_lines_per_order: int) -> float:
+def plan_avg_lines(max_lines_per_order: int) -> float:
     """Average lines per order used to turn a month's row count into an order
     count for the global plan.
 
-    1.8 whenever orders are materialized with multi-line capacity; 1.0 when
-    every order is a single line (``skip_order_cols``, or
-    ``max_lines_per_order == 1``, collapses orders == lines).
+    1.8 whenever orders have multi-line capacity; 1.0 when every order is a
+    single line (``max_lines_per_order == 1`` collapses orders == lines).
     """
-    return 1.8 if (not eff_skip and int(max_lines_per_order) > 1) else 1.0
+    return 1.8 if int(max_lines_per_order) > 1 else 1.0
 
 
 # A deliberately separate, coarser estimate used ONLY by the customer-discovery

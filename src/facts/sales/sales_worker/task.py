@@ -108,16 +108,6 @@ def write_table_by_format(
     return path
 
 
-_DROP_ORDER_COLS = {"OrderNumber", "OrderLineNumber"}
-
-
-def _drop_order_cols_for_sales(table: pa.Table) -> pa.Table:
-    to_drop = _DROP_ORDER_COLS.intersection(table.schema.names)
-    if not to_drop:
-        return table
-    return table.drop_columns(list(to_drop))
-
-
 # Cached partition cols to avoid repeated State attribute lookups.
 _cached_partition_cols: Optional[set[str]] = None
 
@@ -423,7 +413,6 @@ def _worker_task(args):
         raise SalesError(f"State.chunk_size must be > 0, got {cap_orders}")
 
     no_discount_key = State.no_discount_key
-    skip_order_cols_flag = bool(getattr(State, "skip_order_cols_requested", False))
 
     mode = _mode()
     returns_cfg = _build_returns_config()
@@ -494,8 +483,6 @@ def _worker_task(args):
 
         if mode == "sales":
             sales_table = detail_table
-            if skip_order_cols_flag:
-                sales_table = _drop_order_cols_for_sales(sales_table)
 
             returns_table = _maybe_build_returns(
                 detail_table, chunk_seed=chunk_seed, mode=mode, returns_cfg=returns_cfg)
@@ -519,13 +506,10 @@ def _worker_task(args):
         out: Dict[str, Any] = {}
 
         if mode == "both":
-            sales_table = detail_table
-            if skip_order_cols_flag:
-                sales_table = _drop_order_cols_for_sales(sales_table)
             out[TABLE_SALES] = _write_table(
                 TABLE_SALES,
                 idx_i,
-                _project_for_table(TABLE_SALES, sales_table),
+                _project_for_table(TABLE_SALES, detail_table),
                 chunk_metrics,
             )
 

@@ -124,11 +124,9 @@ def _write_generated_views(
     from src.tools.sql.view_sql import render_views_sql
 
     mode = _sales_mode(sales_cfg)
-    skip_order_cols = bool(getattr(sales_cfg, "skip_order_cols", False))
     text = render_views_sql(
         dialect,
         mode=mode,
-        skip_order_cols=skip_order_cols,
         view_schema=view_schema,
         name_map=name_map,
     )

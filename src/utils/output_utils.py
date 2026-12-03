@@ -310,12 +310,6 @@ def _excluded_dim_files(cfg: dict) -> set[str]:
 
     returns_cfg = getattr(cfg, "returns", None)
     returns_on = bool(getattr(returns_cfg, "enabled", False)) if returns_cfg is not None else False
-    if returns_on:
-        sales_cfg = getattr(cfg, "sales", None) or {}
-        skip_order = bool(getattr(sales_cfg, "skip_order_cols", False))
-        sales_output = str(getattr(sales_cfg, "sales_output", "sales")).strip().lower()
-        if skip_order and sales_output == "sales":
-            returns_on = False
     if not returns_on:
         excluded.add(_DIM_FILE_RETURN_REASON)
 

@@ -136,7 +136,6 @@ def _build_worker_cfg(
     seed = run_cfg.seed
     order_id_run_id = run_cfg.order_id_run_id
     sales_output = run_cfg.sales_output
-    skip_order_cols = run_cfg.skip_order_cols
     delta_output_folder = run_cfg.delta_output_folder
     partition_enabled = run_cfg.partition_enabled
     partition_cols = run_cfg.partition_cols
@@ -264,8 +263,6 @@ def _build_worker_cfg(
         ),
 
         delta_output_folder=delta_output_folder,
-        skip_order_cols=bool(skip_order_cols),
-        skip_order_cols_requested=bool(skip_order_cols),
 
         partition_enabled=partition_enabled,
         partition_cols=partition_cols,

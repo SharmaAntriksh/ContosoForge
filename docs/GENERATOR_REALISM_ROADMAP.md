@@ -252,8 +252,8 @@ reconciliation and teaching value, avoiding anything derivable:
 New columns appear only when the modern model is enabled, so the legacy schema
 and files stay identical. This needs conditional schemas in
 `src/utils/static_schemas.py`, the SQL roster and the PBIP templates. Sales
-already varies its schema with `skip_order_cols`; the design must confirm that
-pattern extends to InventorySnapshot.
+then varied its schema with an option to omit order columns (since removed);
+the design must confirm that pattern extends to InventorySnapshot.
 
 ### 3b. Implementation (accepted)
 
@@ -640,8 +640,8 @@ modern models are the only ones.
   calendar settings sit directly under `promotions:`; rates are always per year
   (`promotions.annual_rates`; no `count_basis`). `PromotionCategoryScope` is
   always published, and promotions always depend on products.
-  `skip_order_cols=true` with `sales_output='sales'` is now rejected, since
-  promotions are assigned per order.
+  The option to omit order columns from Sales was later removed entirely, so
+  OrderNumber is always available to promotions, returns and complaints.
 - `--promotions N` (CLI) and the web UI's "Promotions / year" set campaign
   promotions per year, scaling the six campaign rates and keeping their mix.
   Guided presets no longer set a promotion count: annual rates do not depend on

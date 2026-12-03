@@ -179,7 +179,6 @@ class TestInventoryWriteOptimizations:
             file_format="csv",
             total_rows=0,
             sales_output="sales",
-            skip_order_cols=False,
         )
 
         # The package function imports SQL helpers into its own module namespace.

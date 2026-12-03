@@ -654,19 +654,13 @@ def init_sales_worker(worker_cfg: SalesWorkerCfg) -> None:
         delta_output_folder = worker_cfg.get("delta_output_folder") or op.get("delta_output_folder")
         merged_file = worker_cfg.get("merged_file") or op.get("merged_file")
 
-        skip_order_cols = worker_cfg["skip_order_cols"]
         sales_output = str_or(worker_cfg.get("sales_output"), "sales").lower()
         if sales_output not in {"sales", "sales_order", "both"}:
             raise ConfigError(f"Invalid sales_output: {sales_output}")
 
-        skip_order_cols_requested = bool(worker_cfg.get("skip_order_cols_requested", skip_order_cols))
-
         # The returns policy is built once in the coordinator and flows as a
         # single object (None when disabled).
         returns_policy = worker_cfg.get("returns_policy")
-
-        if sales_output in {"sales_order", "both"}:
-            skip_order_cols = False
 
         partition_enabled = bool(worker_cfg.get("partition_enabled", False))
         partition_cols = worker_cfg.get("partition_cols") or []
@@ -1244,17 +1238,13 @@ def init_sales_worker(worker_cfg: SalesWorkerCfg) -> None:
             "compression": compression,
             "output_paths": output_paths,
             "sales_output": sales_output,
-            "skip_order_cols_requested": bool(skip_order_cols_requested),
-            "skip_order_cols": bool(skip_order_cols),
             "delta_output_folder": os.path.normpath(delta_output_folder) if delta_output_folder else None,
             "no_discount_key": no_discount_key,
             "partition_enabled": bool(partition_enabled),
             "partition_cols": list(partition_cols),
             "models_cfg": models_cfg,
             "date_cols_by_table": bundle.date_cols_by_table,
-            "schema_no_order": bundle.schema_no_order,
             "schema_with_order": bundle.schema_with_order,
-            "schema_no_order_delta": bundle.schema_no_order_delta,
             "schema_with_order_delta": bundle.schema_with_order_delta,
             "sales_schema": bundle.sales_schema,
             "schema_by_table": bundle.schema_by_table,

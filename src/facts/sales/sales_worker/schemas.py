@@ -98,9 +98,7 @@ class WorkerSchemaBundle:
     parquet_dict_cols: list[str]
 
     # Convenience variants (OUTPUT variants)
-    schema_no_order: pa.Schema
     schema_with_order: pa.Schema
-    schema_no_order_delta: pa.Schema
     schema_with_order_delta: pa.Schema
 
 
@@ -110,7 +108,6 @@ _ALL_DELTA_FIELDS = {"Year": pa.field("Year", pa.int16()), "Month": pa.field("Mo
 def build_worker_schemas(
     *,
     file_format: str,
-    skip_order_cols_requested: bool,
     returns_enabled: bool,
     parquet_dict_exclude: Optional[Set[str]] = None,
     models_cfg: Optional[dict] = None,
@@ -122,9 +119,7 @@ def build_worker_schemas(
 
     The chunk builder emits every Sales column (ChannelKey/TimeKey included), so
     there is one Sales schema: what the builder writes IS the write/merge/project
-    contract. The builder picks the no-order vs with-order (and ±delta) variant by
-    its own effective ``skip_cols``; ``sales_schema`` (keyed on
-    ``skip_order_cols_requested``) is the table-level output contract.
+    contract. Sales always carries OrderNumber/OrderLineNumber.
     """
 
     ff = (file_format or "").strip().lower()
@@ -138,38 +133,27 @@ def build_worker_schemas(
     # parquet/delta with no second hand-maintained list. OrderNumber promotes to
     # int64 per the run's authoritative order_id_int64 decision (the
     # ~8x-total_rows ID ceiling computed in sales.py).
-    sales_full = get_sales_schema(skip_order_cols=False)   # canonical, with order cols
-    sales_noord = get_sales_schema(skip_order_cols=True)   # canonical, no order cols
+    sales_full = get_sales_schema()   # canonical, with order cols
 
     # Arrow dtype of OrderNumber for this run (int64 when the ID space needs it);
     # used to derive the Returns OrderNumber field via _returns_schema_for.
     order_num_type = pa.int64() if order_id_int64 else pa.int32()
 
     fields_with_order = _fields_from_logical(sales_full, order_id_int64=order_id_int64)
-    fields_no_order = _fields_from_logical(sales_noord, order_id_int64=order_id_int64)
 
     if partition_cols:
         delta_fields = [_ALL_DELTA_FIELDS[c] for c in partition_cols if c in _ALL_DELTA_FIELDS]
     else:
         delta_fields = list(_ALL_DELTA_FIELDS.values())
 
-    _no_order_plain = pa.schema(fields_no_order)
     _with_order_plain = pa.schema(fields_with_order)
-    _no_order_delta = pa.schema(fields_no_order + delta_fields)
     _with_order_delta = pa.schema(fields_with_order + delta_fields)
 
-    # Under delta the base (non-``_delta``) variants also carry Year/Month, since
+    # Under delta the base (non-``_delta``) variant also carries Year/Month, since
     # the chunk builder emits the partition columns as part of the table.
-    schema_no_order_delta = _no_order_delta
     schema_with_order_delta = _with_order_delta
-    if is_delta:
-        schema_no_order = _no_order_delta
-        schema_with_order = _with_order_delta
-        sales_schema = _no_order_delta if skip_order_cols_requested else _with_order_delta
-    else:
-        schema_no_order = _no_order_plain
-        schema_with_order = _with_order_plain
-        sales_schema = _no_order_plain if skip_order_cols_requested else _with_order_plain
+    schema_with_order = _with_order_delta if is_delta else _with_order_plain
+    sales_schema = schema_with_order
 
     # ---------------------------------------------------------------------
     # OrderHeader / OrderDetail schemas (OUTPUT only) — projections of the
@@ -250,9 +234,7 @@ def build_worker_schemas(
         parquet_dict_exclude=pdx,
         parquet_dict_cols_by_table=parquet_dict_cols_by_table,
         parquet_dict_cols=parquet_dict_cols,
-        schema_no_order=schema_no_order,
         schema_with_order=schema_with_order,
-        schema_no_order_delta=schema_no_order_delta,
         schema_with_order_delta=schema_with_order_delta,
     )
 
@@ -272,11 +254,6 @@ def build_worker_schemas_from_cfg(worker_cfg: Mapping) -> WorkerSchemaBundle:
         op.get("file_format") if isinstance(op, Mapping) else None
     )
 
-    skip_order_cols = bool(worker_cfg.get("skip_order_cols", False))
-    skip_order_cols_requested = bool(
-        worker_cfg.get("skip_order_cols_requested", skip_order_cols)
-    )
-
     returns_enabled = worker_cfg.get("returns_policy") is not None
     order_id_int64 = bool(worker_cfg.get("order_id_int64", False))
     partition_cols = worker_cfg.get("partition_cols") or []
@@ -285,7 +262,6 @@ def build_worker_schemas_from_cfg(worker_cfg: Mapping) -> WorkerSchemaBundle:
 
     return build_worker_schemas(
         file_format=file_format,
-        skip_order_cols_requested=skip_order_cols_requested,
         returns_enabled=returns_enabled,
         parquet_dict_exclude=set(parquet_dict_exclude) if parquet_dict_exclude else None,
         models_cfg=models_cfg if isinstance(models_cfg, Mapping) else None,

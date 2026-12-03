@@ -36,7 +36,7 @@ _MASK63 = np.uint64(0x7FFFFFFFFFFFFFFF)
 
 def _stable_row_hash(order_dates: np.ndarray, product_keys: np.ndarray) -> np.ndarray:
     """
-    Deterministic row hash used when skip_order_cols=True (order_ids_int is None).
+    Deterministic row hash used when no order ids are supplied (order_ids_int is None).
     IMPORTANT: uses uint64 ops to avoid numpy float/object promotion and overflows.
     """
     d = np.asarray(order_dates).astype("datetime64[D]").astype("int64", copy=False).astype(np.uint64, copy=False)
@@ -117,8 +117,8 @@ def _friction_delivery_offset(n, has_orders, order_ids_int, line_numbers,
     if has_orders and line_numbers is not None:
         friction = line_friction(order_ids_int, np.asarray(line_numbers))
     else:
-        # skip_order_cols: no OrderNumber/line, so reuse the per-row stable hash.
-        # Returns are disabled in this mode, so cross-pass consistency is moot.
+        # No OrderNumber/line supplied (direct callers): reuse the per-row
+        # stable hash. The pipeline always passes order ids.
         friction = np.asarray(hash_vals, dtype=np.float64) / _TWO_POW_63
 
     p_early = min(max(float(cfg.get("p_early", 0.10)), 0.0), 1.0)
@@ -160,7 +160,7 @@ def compute_dates(n, product_keys, order_ids_int, order_dates,
 
     Supports:
     - order_ids_int present  → order-level coherent behavior
-    - order_ids_int is None → row-level fallback (skip_order_cols=True)
+    - order_ids_int is None → row-level fallback (direct callers)
     - channel_keys + channel_fulfillment_days → channel-aware due date offsets
     - fulfillment_cfg enabled → friction-driven early/on-time/delayed bucketing
       with an explicit named delay-magnitude distribution. When absent/disabled,

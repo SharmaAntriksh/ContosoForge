@@ -11,8 +11,8 @@ reproduces each key's product exactly. Under the old per-group ``rng.random`` /
 consumed, so the mapping was position-dependent.
 
 They also assert the RNG stream is untouched when keys are present (proof the
-pick is genuinely counter-based), and that the skip_order_cols fallback (no keys)
-does consume the RNG.
+pick is genuinely counter-based), and that the no-key fallback used by direct
+helper calls does consume the RNG.
 """
 from __future__ import annotations
 
@@ -69,7 +69,7 @@ def test_row_indices_pick_is_pure_function_of_key():
     assert out1.dtype == np.int32
 
 
-def test_row_indices_skip_cols_uses_rng():
+def test_row_indices_without_keys_uses_rng():
     n, n_products = 100, 30
     product_np = np.zeros((n_products, 3), dtype=np.float64)
     weight = np.abs(np.random.default_rng(1).random(n_products)) + 0.1
