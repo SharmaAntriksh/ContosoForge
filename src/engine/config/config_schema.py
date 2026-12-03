@@ -470,7 +470,78 @@ class ProductsConfig(_Base):
 
 # -- Promotions --
 
+PromotionTypeKey = Literal[
+    "seasonal", "clearance", "limited", "flash",
+    "volume", "loyalty", "bundle", "new_customer",
+]
+
+
+class PlannedAnnualRatesConfig(_Base):
+    """Promotions per year by type (planned_calendar with count_basis: annual)."""
+    seasonal: float = Field(2.2, ge=0, le=100)
+    clearance: float = Field(0.8, ge=0, le=100)
+    limited: float = Field(1.0, ge=0, le=100)
+    flash: float = Field(1.2, ge=0, le=100)
+    volume: float = Field(0.8, ge=0, le=100)
+    loyalty: float = Field(0.6, ge=0, le=100)
+    bundle: float = Field(0.6, ge=0, le=100)
+    new_customer: float = Field(0.6, ge=0, le=100)
+
+
+class PlannedHolidaysConfig(_Base):
+    """Year-to-year variation of the holiday calendar (planned_calendar)."""
+    # +/- fraction points around each holiday's run-level base depth.
+    depth_jitter: float = Field(0.03, ge=0, le=0.5)
+    # Yearly probability that a holiday changes its channel scope.
+    channel_change: float = Field(0.05, ge=0, le=1)
+    # +/- days on each boundary, limited to a quarter of the event.
+    boundary_jitter_days: int = Field(3, ge=0, le=30)
+    # Holiday name -> number of product categories it covers (drawn once per run).
+    category_events: Dict[str, int] = Field(
+        default_factory=lambda: {"Back-to-School": 4, "Diwali": 4},
+    )
+
+    @model_validator(mode="after")
+    def _check_events(self) -> "PlannedHolidaysConfig":
+        from src.defaults import PROMOTION_HOLIDAYS
+        known = {h[0] for h in PROMOTION_HOLIDAYS}
+        for name, k in self.category_events.items():
+            if name not in known:
+                raise ValueError(
+                    f"category_events: unknown holiday {name!r}; "
+                    f"expected one of {sorted(known)}"
+                )
+            if int(k) < 1:
+                raise ValueError(f"category_events[{name!r}] must be >= 1, got {k}")
+        return self
+
+
+class PlannedScopeConfig(_Base):
+    """Product-category scope of campaign promotions (0 = all categories)."""
+    seasonal_categories: int = Field(4, ge=0)
+    clearance_categories: int = Field(2, ge=0)
+
+
+class PlannedCalendarConfig(_Base):
+    """Planned promotion calendar (read only when promotions.model is planned_calendar)."""
+    # annual: per-year rates; total: scale.promotions counts spread over the
+    # horizon. No default on purpose: the choice changes promotion volume.
+    count_basis: Optional[Literal["annual", "total"]] = None
+    annual_rates: PlannedAnnualRatesConfig = Field(default_factory=PlannedAnnualRatesConfig)
+    # Types run as one full-year promotion per year.
+    programmes: List[PromotionTypeKey] = Field(
+        default_factory=lambda: ["volume", "new_customer"],
+    )
+    holidays: PlannedHolidaysConfig = Field(default_factory=PlannedHolidaysConfig)
+    scope: PlannedScopeConfig = Field(default_factory=PlannedScopeConfig)
+
+
 class PromotionsConfig(_Base):
+    # legacy: random calendar + salience pick per order (default, unchanged).
+    # planned_calendar: persistent holidays, annual campaigns, category scope,
+    # precedence tiers and redemption (docs/PROMOTION_MODEL_DESIGN.md).
+    model: Literal["legacy", "planned_calendar"] = "legacy"
+    planned_calendar: PlannedCalendarConfig = Field(default_factory=PlannedCalendarConfig)
     # Exact calendar months after CustomerStartDate (inclusive deadline).
     new_customer_window_months: int = Field(3, ge=0, le=120)
     num_seasonal: Optional[int] = None
@@ -1144,6 +1215,33 @@ class PromoSalienceConfig(_Base):
     # Clamp the deepest/shallowest salience spread so a deep promo can't fully
     # starve shallow ones (the shallowest keeps >= 1/max_weight_ratio share).
     max_weight_ratio: float = 12.0
+    # Assignment rules read only by promotions.model: planned_calendar.
+    planned: "PlannedPromotionRulesConfig" = Field(
+        default_factory=lambda: PlannedPromotionRulesConfig(),
+    )
+
+
+class PlannedRedemptionConfig(_Base):
+    """Share of eligible orders that redeem a coupon-like offer."""
+    loyalty: float = Field(0.5, ge=0, le=1)
+    new_customer: float = Field(0.7, ge=0, le=1)
+
+
+class PlannedOrderConditionsConfig(_Base):
+    """Order conditions for volume and bundle offers."""
+    volume_min_units: int = Field(10, ge=0)
+    bundle_min_lines: int = Field(2, ge=0)
+
+
+class PlannedPromotionRulesConfig(_Base):
+    """Per-order promotion assignment for the planned_calendar model."""
+    # tiers: event > campaign > targeted offer, salience pick within the tier;
+    # salience: salience pick among all eligible; deepest: deepest offer wins.
+    precedence: Literal["tiers", "salience", "deepest"] = "tiers"
+    redemption: PlannedRedemptionConfig = Field(default_factory=PlannedRedemptionConfig)
+    order_conditions: PlannedOrderConditionsConfig = Field(
+        default_factory=PlannedOrderConditionsConfig,
+    )
 
 
 class FulfillmentConfig(_Base):

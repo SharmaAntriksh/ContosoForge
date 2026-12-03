@@ -99,9 +99,9 @@ def _isolated_version_dir(path: Path):
 
 
 # ---------------------------------------------------------------------------
-# Fixture configs. Each returns (mutate_fn, file_format, scd2) where mutate_fn
-# patches a base small_config in place. ``scd2`` selects which shared dimension
-# set the sales run reads from.
+# Fixture configs. Each returns (mutate_fn, file_format, dims) where mutate_fn
+# patches a base small_config in place. ``dims`` names the shared dimension set
+# the sales run reads from (see _DIM_SETS).
 # ---------------------------------------------------------------------------
 def _fx_default(cfg):
     pass  # base small_config is already: parquet, sales_output=sales, returns off
@@ -134,20 +134,35 @@ def _fx_skip_order_cols(cfg):
     cfg["complaints"]["enabled"] = True
 
 
-# name -> (mutate_fn, file_format, needs_scd2_dims)
+def _fx_planned_promotions(cfg):
+    # Opt-in planned promotion calendar (Phase 4b): its own promotions and
+    # PromotionCategoryScope dimensions, counter-based assignment in sales.
+    cfg["promotions"]["model"] = "planned_calendar"
+    cfg["promotions"]["planned_calendar"] = {"count_basis": "annual"}
+
+
+# name -> (mutate_fn, file_format, dimension set)
 _FIXTURES = {
-    "default": (_fx_default, "parquet", False),
-    "returns_both_csv": (_fx_returns_both_csv, "csv", False),
-    "delta_partitioned": (_fx_delta_partitioned, "deltaparquet", False),
-    "scd2": (_fx_scd2, "parquet", True),
-    "skip_order_cols": (_fx_skip_order_cols, "parquet", False),
+    "default": (_fx_default, "parquet", "plain"),
+    "returns_both_csv": (_fx_returns_both_csv, "csv", "plain"),
+    "delta_partitioned": (_fx_delta_partitioned, "deltaparquet", "plain"),
+    "scd2": (_fx_scd2, "parquet", "scd2"),
+    "skip_order_cols": (_fx_skip_order_cols, "parquet", "plain"),
+    "planned_promotions": (_fx_planned_promotions, "parquet", "planned_promotions"),
+}
+
+# Shared dimension sets: name -> fixture whose config builds them.
+_DIM_SETS = {
+    "plain": "default",
+    "scd2": "scd2",
+    "planned_promotions": "planned_promotions",
 }
 
 
 def _build_cfg(name, *, dims_dir, scratch, final, workers, chunk_size):
     """A small_config patched for fixture *name* (used for both the dim build
     and the sales run, so SCD2 toggles stay consistent)."""
-    mutate, _fmt, _scd2 = _FIXTURES[name]
+    mutate, _fmt, _dims = _FIXTURES[name]
     cfg = sales_gen.small_config(
         dims_dir=dims_dir, scratch_dir=scratch, final_dir=final,
         workers=workers, chunk_size=chunk_size,
@@ -262,25 +277,23 @@ def matrix(tmp_path_factory):
     """Return ``{fixture_name: {grid_label: fingerprint}}`` for all fixtures."""
     base = tmp_path_factory.mktemp("sales_snapshot")
     with _isolated_version_dir(base / "versioning"):
-        # Two shared dimension sets: SCD2 off and SCD2 on.
+        # Shared dimension sets (plain, SCD2, planned promotions).
         dims = {}
-        for scd2 in (False, True):
-            ddir = base / ("dims_scd2" if scd2 else "dims_plain")
+        for set_name, fx in _DIM_SETS.items():
+            ddir = base / f"dims_{set_name}"
             ddir.mkdir()
-            # Any fixture with this scd2 flag builds identical dims; pick one.
-            fx = "scd2" if scd2 else "default"
             dcfg = _build_cfg(
-                fx, dims_dir=ddir, scratch=base / f"_ds_{scd2}",
-                final=base / f"_df_{scd2}", workers=1, chunk_size=_BIG,
+                fx, dims_dir=ddir, scratch=base / f"_ds_{set_name}",
+                final=base / f"_df_{set_name}", workers=1, chunk_size=_BIG,
             )
-            dimrun = base / f"_dimrun_{scd2}"
+            dimrun = base / f"_dimrun_{set_name}"
             dimrun.mkdir(parents=True, exist_ok=True)
             sales_gen.run_pipeline_stage(dimrun, dcfg, only="dimensions")
-            dims[scd2] = ddir
+            dims[set_name] = ddir
 
         results: dict[str, dict[str, str]] = {}
-        for name, (_mutate, fmt, needs_scd2) in _FIXTURES.items():
-            ddir = dims[needs_scd2]
+        for name, (_mutate, fmt, dim_set) in _FIXTURES.items():
+            ddir = dims[dim_set]
             per_grid: dict[str, str] = {}
             return_fingerprints: dict[str, str] = {}
             for label, workers, chunk in _GRID:

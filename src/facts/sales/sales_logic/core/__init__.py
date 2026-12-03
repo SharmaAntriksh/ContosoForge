@@ -38,6 +38,7 @@ from .customer_sampling import (
 # Re-export: promotions
 from .promotions import (
     apply_promotions,
+    assign_planned_promotions,
 )
 
 # Re-export: pricing
@@ -75,6 +76,7 @@ __all__ = [
 
     # promotions
     "apply_promotions",
+    "assign_planned_promotions",
 
     # pricing
     "compute_prices",

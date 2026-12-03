@@ -15,6 +15,9 @@ from src.utils.config_helpers import as_dict
 from src.utils.config_precedence import resolve_seed
 from src.versioning import should_regenerate, save_version
 
+# Category-scope bridge written only by the planned_calendar model.
+PROMOTION_SCOPE_FILE = "promotion_category_scope.parquet"
+
 
 # ---------------------------------------------------------
 #  CONSTANTS (imported from src.defaults)
@@ -559,14 +562,34 @@ def run_promotions(cfg: Dict, parquet_folder: Path) -> None:
     if not defaults_dates or not getattr(defaults_dates, "start", None) or not getattr(defaults_dates, "end", None):
         raise DimensionError("Promotions: missing defaults.dates.start/end (or _defaults.dates.start/end)")
 
-    version_cfg = as_dict(promo_cfg)
+    model = str(getattr(promo_cfg, "model", "legacy") or "legacy").strip().lower()
+    planned = model == "planned_calendar"
+    scope_path = parquet_folder / PROMOTION_SCOPE_FILE
+
+    version_cfg = dict(as_dict(promo_cfg))
     # new_customer_window_months only affects sales-time promo assignment, not
     # the promotions dimension itself, so exclude it: editing it should not
     # force a needless promotions regeneration.
     version_cfg.pop("new_customer_window_months", None)
     version_cfg["global_dates"] = as_dict(defaults_dates) if defaults_dates else {}
+    categories = None
+    if planned:
+        from src.dimensions.promotions_planned import load_category_weights
 
-    if not should_regenerate("promotions", version_cfg, out_path):
+        categories = load_category_weights(parquet_folder)
+        version_cfg["planned_categories"] = categories["CategoryKey"].astype(int).tolist()
+        version_cfg["planned_category_weights"] = [
+            round(float(w), 9) for w in categories["weight_slow"]
+        ]
+    else:
+        # Legacy keeps its pre-planned-model version key, so existing caches
+        # stay valid; the planned settings do not affect the legacy calendar.
+        version_cfg.pop("model", None)
+        version_cfg.pop("planned_calendar", None)
+
+    if not should_regenerate("promotions", version_cfg, out_path) and (
+        scope_path.exists() == planned
+    ):
         skip("Promotions up-to-date")
         return
 
@@ -587,20 +610,44 @@ def run_promotions(cfg: Dict, parquet_folder: Path) -> None:
     compression_level = promo_cfg.parquet_compression_level
     force_date32 = bool(promo_cfg.force_date32)
 
+    counts = {
+        "Seasonal": _bucket_count(promo_cfg.num_seasonal, PROMOTION_DEFAULT_NUM_SEASONAL),
+        "Clearance": _bucket_count(promo_cfg.num_clearance, PROMOTION_DEFAULT_NUM_CLEARANCE),
+        "Limited": _bucket_count(promo_cfg.num_limited, PROMOTION_DEFAULT_NUM_LIMITED),
+        "Flash": _bucket_count(promo_cfg.num_flash, PROMOTION_DEFAULT_NUM_FLASH),
+        "Volume": _bucket_count(promo_cfg.num_volume, PROMOTION_DEFAULT_NUM_VOLUME),
+        "Loyalty": _bucket_count(promo_cfg.num_loyalty, PROMOTION_DEFAULT_NUM_LOYALTY),
+        "Bundle": _bucket_count(promo_cfg.num_bundle, PROMOTION_DEFAULT_NUM_BUNDLE),
+        "NewCustomer": _bucket_count(promo_cfg.num_new_customer, PROMOTION_DEFAULT_NUM_NEW_CUSTOMER),
+    }
+
     with stage("Generating Promotions"):
-        df = generate_promotions_catalog(
-            years=years,
-            year_windows=windows,
-            num_seasonal=_bucket_count(promo_cfg.num_seasonal, PROMOTION_DEFAULT_NUM_SEASONAL),
-            num_clearance=_bucket_count(promo_cfg.num_clearance, PROMOTION_DEFAULT_NUM_CLEARANCE),
-            num_limited=_bucket_count(promo_cfg.num_limited, PROMOTION_DEFAULT_NUM_LIMITED),
-            num_flash=_bucket_count(promo_cfg.num_flash, PROMOTION_DEFAULT_NUM_FLASH),
-            num_volume=_bucket_count(promo_cfg.num_volume, PROMOTION_DEFAULT_NUM_VOLUME),
-            num_loyalty=_bucket_count(promo_cfg.num_loyalty, PROMOTION_DEFAULT_NUM_LOYALTY),
-            num_bundle=_bucket_count(promo_cfg.num_bundle, PROMOTION_DEFAULT_NUM_BUNDLE),
-            num_new_customer=_bucket_count(promo_cfg.num_new_customer, PROMOTION_DEFAULT_NUM_NEW_CUSTOMER),
-            seed=seed,
-        )
+        scope_df = None
+        if planned:
+            from src.dimensions.promotions_planned import generate_planned_calendar
+
+            df, scope_df = generate_planned_calendar(
+                years=years,
+                year_windows=windows,
+                seed=seed,
+                planned_cfg=promo_cfg.planned_calendar,
+                total_counts_by_type=counts,
+                categories=categories,
+            )
+        else:
+            df = generate_promotions_catalog(
+                years=years,
+                year_windows=windows,
+                num_seasonal=counts["Seasonal"],
+                num_clearance=counts["Clearance"],
+                num_limited=counts["Limited"],
+                num_flash=counts["Flash"],
+                num_volume=counts["Volume"],
+                num_loyalty=counts["Loyalty"],
+                num_bundle=counts["Bundle"],
+                num_new_customer=counts["NewCustomer"],
+                seed=seed,
+            )
 
         # Write with date32 for Power Query
         _write_parquet_with_date32(
@@ -610,6 +657,11 @@ def run_promotions(cfg: Dict, parquet_folder: Path) -> None:
             compression_level=(int(compression_level) if compression_level is not None else None),
             force_date32=force_date32,
         )
+        if scope_df is not None:
+            scope_df.to_parquet(scope_path, index=False, compression=str(compression))
+        elif scope_path.exists():
+            # Switching back to legacy: drop the planned model's bridge.
+            scope_path.unlink()
 
     save_version("promotions", version_cfg, out_path)
     debug(f"Promotions dimension written: {out_path.name}")

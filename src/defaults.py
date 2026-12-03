@@ -770,6 +770,35 @@ PROMOTION_DEFAULT_NUM_LOYALTY = 3
 PROMOTION_DEFAULT_NUM_BUNDLE = 3
 PROMOTION_DEFAULT_NUM_NEW_CUSTOMER = 3
 
+# Planned promotion calendar (promotions.model: planned_calendar). Its tunable
+# defaults (annual rates = reference scale.promotions counts / 5 years,
+# programmes, holiday variation, scope) live on PlannedCalendarConfig in
+# src/engine/config/config_schema.py.
+# Config key (planned_calendar.annual_rates / programmes) -> PromotionTypeGroup.
+PROMOTION_PLANNED_TYPE_GROUPS: Dict[str, str] = {
+    "seasonal": "Seasonal",
+    "clearance": "Clearance",
+    "limited": "Limited",
+    "flash": "Flash",
+    "volume": "Volume",
+    "loyalty": "Loyalty",
+    "bundle": "Bundle",
+    "new_customer": "NewCustomer",
+}
+# Precedence tiers for planned assignment: events > campaigns > targeted offers.
+# Keyed by published PromotionType.
+PROMOTION_PLANNED_TIERS: Dict[str, int] = {
+    "Holiday Discount": 3,
+    "Flash Sale": 3,
+    "Seasonal Discount": 2,
+    "Clearance": 2,
+    "Limited Time": 2,
+    "Volume Discount": 1,
+    "Bundle Deal": 1,
+    "Loyalty Exclusive": 1,
+    "New Customer": 1,
+}
+
 
 # =================================================================
 #  CURRENCY_DEFAULTS

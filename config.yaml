@@ -180,7 +180,15 @@ geography: {}
 # PROMOTIONS
 # ------------------------------------------------------------------
 promotions:
+  model: legacy                    # legacy | planned_calendar (opt-in; see docs/PROMOTION_MODEL_DESIGN.md)
   new_customer_window_months: 3    # exact calendar months after CustomerStartDate (inclusive deadline)
+  # planned_calendar:              # read only when model: planned_calendar
+  #   count_basis: annual          # required: annual (per-year rates) | total (scale.promotions over the horizon)
+  #   annual_rates: { seasonal: 2.2, clearance: 0.8, limited: 1.0, flash: 1.2, loyalty: 0.6, bundle: 0.6 }
+  #   programmes: [volume, new_customer]   # one full-year offer per year
+  #   holidays: { depth_jitter: 0.03, channel_change: 0.05, boundary_jitter_days: 3,
+  #               category_events: { Back-to-School: 4, Diwali: 4 } }
+  #   scope: { seasonal_categories: 4, clearance_categories: 2 }   # 0 = all categories
 
 # ------------------------------------------------------------------
 # STORES

@@ -176,6 +176,30 @@ bands:
 
 ---
 
+## Promotions
+
+`models.promotions` shapes how sales pick among eligible promotions. `salience`
+weights make some promotion types more likely to be picked when several are
+active.
+
+### Planned calendar rules
+
+`models.promotions.planned` is read only when `config.yaml` sets
+`promotions.model: planned_calendar`.
+
+| Key | Meaning | Default |
+|---|---|---|
+| `precedence` | How an order picks among eligible promotions. `tiers`: holiday and flash events beat seasonal, clearance and limited campaigns, which beat volume, bundle, loyalty and new-customer offers; ties are picked by salience. `salience`: salience only. `deepest`: the deepest discount. | `tiers` |
+| `redemption.loyalty` | Share of eligible orders (loyalty members) that use a Loyalty Exclusive offer. | `0.5` |
+| `redemption.new_customer` | Share of eligible orders (customers inside their new-customer window) that use a New Customer offer. | `0.7` |
+| `order_conditions.volume_min_units` | Units an order needs for a Volume Discount. | `10` |
+| `order_conditions.bundle_min_lines` | Lines an order needs for a Bundle Deal. | `2` |
+
+With `pricing.markdown` enabled, the planned model requires
+`pricing.markdown.reconcile_promotions: true`.
+
+---
+
 ## Brand Popularity
 
 Simulates a "winner" brand that rotates each year. The winning brand gets a demand boost, creating realistic brand-level trends in the sales data.

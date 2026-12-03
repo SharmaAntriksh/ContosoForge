@@ -240,6 +240,20 @@ _DIMENSIONS: tuple[Constraint, ...] = (
         "Geography", ("GeographyKey",), guard_columns=("GeographyKey",),
     ),
     PrimaryKey("PK_Promotions", "Promotions", ("PromotionKey",), guard_columns=("PromotionKey",)),
+    # Promotion scope bridge: only created for the planned_calendar model, so
+    # every statement is table-guarded and is a no-op otherwise.
+    PrimaryKey(
+        "PK_PromotionCategoryScope", "PromotionCategoryScope",
+        ("PromotionKey", "CategoryKey"), guard_columns=("PromotionKey", "CategoryKey"),
+    ),
+    ForeignKey(
+        "FK_PromotionCategoryScope_Promotions", "PromotionCategoryScope", ("PromotionKey",),
+        "Promotions", ("PromotionKey",), guard_columns=("PromotionKey",),
+    ),
+    ForeignKey(
+        "FK_PromotionCategoryScope_ProductCategory", "PromotionCategoryScope", ("CategoryKey",),
+        "ProductCategory", ("CategoryKey",), guard_columns=("CategoryKey",),
+    ),
     PrimaryKey("PK_Employees", "Employees", ("EmployeeKey",), guard_columns=("EmployeeKey",)),
     ForeignKey(
         "FK_Employees_HomeStore", "Employees", ("HomeStoreKey",),
@@ -674,6 +688,7 @@ INDEXES: tuple[Index, ...] = (
     _btree("Stores", "SuccessorStoreKey", guarded=True),
     _btree("ExchangeRates", "FromCurrencyKey"),
     _btree("ExchangeRates", "ToCurrencyKey"),
+    _btree("PromotionCategoryScope", "CategoryKey", guarded=True),
     _btree("CustomerSubscriptions", "CustomerKey", guarded=True),
     _btree("CustomerSubscriptions", "PlanKey", guarded=True),
     _btree("CustomerWishlists", "CustomerKey", guarded=True),

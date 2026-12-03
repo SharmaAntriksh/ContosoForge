@@ -627,6 +627,13 @@ DIM_SCHEMAS: Dict[str, Schema] = {
         ("StartDate", DATE_NULL),
         ("EndDate", DATE_NULL),
     ),
+    # Category scope of each scoped promotion (planned_calendar model only):
+    # one row per (PromotionKey, CategoryKey). A promotion with no rows here
+    # applies to every category.
+    "PromotionCategoryScope": (
+        ("PromotionKey", INT_NN),
+        ("CategoryKey", INT_NN),
+    ),
     "Warehouses": (
         ("WarehouseKey", INT_NN),
         ("WarehouseName", VARCHAR(100, not_null=True)),

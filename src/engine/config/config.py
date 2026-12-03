@@ -920,6 +920,16 @@ def normalize_promotions_config(cfg: Dict[str, Any]) -> Dict[str, Any]:
         v = cfg.get(k)
         if v is not None and v < 0:
             raise ConfigError(f"promotions.{k} must be non-negative, got {v}")
+    model = str(cfg.get("model", "legacy") or "legacy").strip().lower()
+    if model == "planned_calendar":
+        planned = cfg.get("planned_calendar")
+        basis = planned.get("count_basis") if isinstance(planned, Mapping) else None
+        if basis is None:
+            raise ConfigError(
+                "promotions.planned_calendar.count_basis is required when "
+                "promotions.model is planned_calendar: use 'annual' (per-year "
+                "rates) or 'total' (scale.promotions counts over the horizon)"
+            )
     return cfg
 
 
@@ -972,6 +982,19 @@ def apply_cross_section_rules(cfg: Dict[str, Any]) -> Dict[str, Any]:
     from src.utils.logging_utils import warn as _warn
 
     sales_cfg = cfg.get("sales")
+
+    # The planned promotion model assigns one promotion per order (it needs
+    # OrderNumber for order conditions, scope and the hashed pick).
+    promo_sec = cfg.get("promotions")
+    if (
+        isinstance(promo_sec, Mapping)
+        and str(promo_sec.get("model", "legacy") or "legacy").strip().lower() == "planned_calendar"
+        and skip_order_blocks_feature(cfg)
+    ):
+        raise ConfigError(
+            "promotions.model: planned_calendar needs order columns; it cannot be "
+            "combined with sales.skip_order_cols=true and sales_output='sales'"
+        )
 
     # Returns and complaints require order columns
     if skip_order_blocks_feature(cfg):

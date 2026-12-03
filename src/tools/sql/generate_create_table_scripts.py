@@ -195,6 +195,10 @@ def generate_all_create_tables(
     if not _returns_enabled(cfg):
         skip_tables.add("ReturnReason")
 
+    promo_cfg = getattr(cfg, "promotions", None)
+    if getattr(promo_cfg, "model", "legacy") != "planned_calendar":
+        skip_tables.add("PromotionCategoryScope")
+
     # Dimensions
     dim_scripts: list[str] = []
     for table_name in sorted(STATIC_SCHEMAS.keys()):

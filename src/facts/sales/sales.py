@@ -303,7 +303,10 @@ def _load_sales_pools(
     )
     _sdw_cfg = getattr(getattr(cfg, "sales", None), "store_demand_weight", None)
     _stores = _load_stores(parquet_folder_p, end_date, weight_cfg=_sdw_cfg)
-    _promos = _load_promotions(parquet_folder_p)
+    _promos = _load_promotions(
+        parquet_folder_p,
+        model=getattr(getattr(cfg, "promotions", None), "model", "legacy"),
+    )
     _emps = _load_employees(parquet_folder_p, cfg, end_date)
 
     _corr = _build_correlation_lookups(

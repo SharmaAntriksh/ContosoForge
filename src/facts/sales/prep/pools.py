@@ -30,6 +30,10 @@ class PromoPool:
     promo_discount_pct_all: np.ndarray
     promo_audience_group: np.ndarray
     new_customer_promo_keys: np.ndarray
+    # promotions.model and, for planned_calendar, the category-scope bridge
+    # (PromotionKey, CategoryKey); None under legacy.
+    promo_model: str = "legacy"
+    promo_scope_bridge: Any = None
 
 
 @dataclass(frozen=True)

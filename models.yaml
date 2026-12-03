@@ -132,6 +132,10 @@ models:
     max_weight_ratio: 12.0   # cap deepest/shallowest selection-weight spread
     type_weights: {}         # optional PromotionType -> multiplier overrides,
                              # e.g. { "Flash Sale": 1.5, "Clearance": 1.3 }
+    planned:                 # read only by promotions.model: planned_calendar
+      precedence: tiers      # tiers (event > campaign > targeted) | salience | deepest
+      redemption: { loyalty: 0.5, new_customer: 0.7 }   # share of eligible orders that redeem
+      order_conditions: { volume_min_units: 10, bundle_min_lines: 2 }
 
 
   # ================================================================

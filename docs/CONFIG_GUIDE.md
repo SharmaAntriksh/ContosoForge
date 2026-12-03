@@ -20,7 +20,7 @@ Top-level entity counts. Start here to size your dataset.
 | `scale.products` | Number of products in the product dimension. The base Contoso catalog has 5167 products; values above that expand via stratified duplication, below that trim. | `5167` |
 | `scale.customers` | Number of unique customers. Determines the customer dimension size and how many buyers are in the sales pool. | `82851` |
 | `scale.stores` | Total store count (physical + online combined). | `200` |
-| `scale.promotions` | Promotion counts by type. Each type creates that many promo rows per year window. Holiday promos are always auto-generated on top of these. | `{ seasonal: 11, clearance: 4, limited: 5, flash: 6, volume: 4, loyalty: 3, bundle: 3, new_customer: 3 }` |
+| `scale.promotions` | Promotion counts by type. Under the legacy model each type creates that many promo rows per year window. Under `promotions.model: planned_calendar` they are read only with `count_basis: total`, as counts over the whole horizon. Holiday promos are always auto-generated on top of these. | `{ seasonal: 11, clearance: 4, limited: 5, flash: 6, volume: 4, loyalty: 3, bundle: 3, new_customer: 3 }` |
 
 ---
 
@@ -230,9 +230,21 @@ Promotion dimension configuration.
 
 | Key | Description | Example |
 |-----|-------------|---------|
+| `promotions.model` | `legacy` (default; output unchanged) or `planned_calendar`, an opt-in calendar planned like a retailer's: holidays repeat every year at a steady depth, campaigns run at steady annual rates, and each order carries at most one promotion. See [promotion design](PROMOTION_MODEL_DESIGN.md). | `legacy` |
 | `promotions.new_customer_window_months` | Number of calendar months after the exact customer start date during which the "New Customer" promo type applies. 0 = acquisition date only. | `3` |
+| `promotions.planned_calendar.count_basis` | **Required** with `planned_calendar`. `annual`: `annual_rates` promotions per year, so a year's promotions do not depend on how many years the run covers. `total`: `scale.promotions` counts spread over the whole horizon. | `annual` |
+| `promotions.planned_calendar.annual_rates` | Promotions per year by type (`seasonal`, `clearance`, `limited`, `flash`, `volume`, `loyalty`, `bundle`, `new_customer`). Fractions accumulate across years (0.6 gives three promotions every five years). Types listed in `programmes` ignore their rate. | `{ seasonal: 2.2, clearance: 0.8, limited: 1.0, flash: 1.2, loyalty: 0.6, bundle: 0.6 }` |
+| `promotions.planned_calendar.programmes` | Types that run as one full-year offer every year instead of separate campaigns. | `[volume, new_customer]` |
+| `promotions.planned_calendar.holidays.depth_jitter` | Each holiday keeps one base depth for the run; each year moves it by at most this much. | `0.03` |
+| `promotions.planned_calendar.holidays.channel_change` | Chance that a holiday runs in a different channel scope in a given year. | `0.05` |
+| `promotions.planned_calendar.holidays.boundary_jitter_days` | Start and end dates move by up to this many days a year (at most a quarter of the event). | `3` |
+| `promotions.planned_calendar.holidays.category_events` | Holidays limited to a number of product categories, chosen once per run. | `{ Back-to-School: 4, Diwali: 4 }` |
+| `promotions.planned_calendar.scope.seasonal_categories` | Categories each seasonal campaign covers (0 = all). | `4` |
+| `promotions.planned_calendar.scope.clearance_categories` | Categories each clearance covers, favouring slow sellers (0 = all). | `2` |
 
-> Promotion counts are set in the [Scale](#scale) section (`scale.promotions`).
+> Promotion counts for the legacy model are set in the [Scale](#scale) section (`scale.promotions`).
+>
+> `planned_calendar` needs order columns, so it cannot be combined with `sales.skip_order_cols: true` and `sales_output: sales`. It also writes a `PromotionCategoryScope (PromotionKey, CategoryKey)` bridge table, included in the output, SQL scripts and constraints. The bundled Power BI template does not load it yet. Its redemption and order rules are in `models.yaml` under `models.promotions.planned` ([Models guide](MODELS_GUIDE.md#promotions)).
 
 ---
 

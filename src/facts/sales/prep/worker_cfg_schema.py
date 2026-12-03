@@ -67,6 +67,15 @@ class SalesWorkerCfg(TypedDict, total=False):
     promo_audience_group: Optional[np.ndarray]
     new_customer_promo_keys: Optional[np.ndarray]
     new_customer_window_months: int
+    # promotions.model and the planned_calendar assignment rules (aligned to
+    # promo_keys_all; absent/None under legacy).
+    promo_model: str
+    promo_precedence: str
+    promo_tier: Optional[np.ndarray]
+    promo_redeem_prob: Optional[np.ndarray]
+    promo_min_units: Optional[np.ndarray]
+    promo_min_lines: Optional[np.ndarray]
+    promo_scope_ok: Optional[np.ndarray]
 
     # -- Customer dimension --------------------------------------------------
     customer_keys: Required[np.ndarray]

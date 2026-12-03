@@ -194,6 +194,15 @@ class State:
     promo_audience_group = None
     new_customer_promo_keys = None
     new_customer_window_months = 3
+    # promotions.model ("legacy" | "planned_calendar") and the planned rules,
+    # aligned to promo_keys_all (None under legacy).
+    promo_model = "legacy"
+    promo_precedence = "tiers"
+    promo_tier = None
+    promo_redeem_prob = None
+    promo_min_units = None
+    promo_min_lines = None
+    promo_scope_ok = None           # bool [CategoryKey, promo]: line in scope
 
     # --------------------------------------------------------------
     # Mappings

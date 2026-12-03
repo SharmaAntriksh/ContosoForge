@@ -6,7 +6,7 @@ and the generator realism assessment. Evidence for every number here is in
 `scripts/realism/`.
 
 Status: Phases 1, 2 and 5a are complete; the Phase 3a and 4a designs are approved
-(2026-12-03) and 3b and 4b can start. Phases 5b and 6 are proposals. No inventory or
+(2026-12-03); 4b is implemented and awaits review; 3b can start. Phases 5b and 6 are proposals. No inventory or
 promotion generation algorithm changes until its own design (Phase 3a, 4a) is
 reviewed.
 
@@ -40,7 +40,7 @@ reviewed.
 | 3a | Inventory design document ([design](INVENTORY_MODEL_DESIGN.md)) | No | 1, 2 | Approved |
 | 3b | Opt-in demand-driven inventory model | Only when enabled | 3a, 5a | Acceptance criteria below |
 | 4a | Promotion design document ([design](PROMOTION_MODEL_DESIGN.md)) | No | 1, 2 | Approved |
-| 4b | Opt-in planned-calendar promotion model | Only when enabled | 4a, 5a | Acceptance criteria below |
+| 4b | Opt-in planned-calendar promotion model | Only when enabled | 4a, 5a | Implemented; awaiting review |
 | 5b | Modern reference datasets and tier-4/5 expectations | No legacy change | 3b and/or 4b | Review of new baselines |
 | 6 | Taxonomy target reassessment | Possibly targets | 5b | Policy review |
 
@@ -318,7 +318,41 @@ from them (`ReturnNetPrice`, Budget amounts, customer value aggregates).
 Complaints reference order lines and are expected to be unaffected; the design
 confirms this with a run.
 
-### 4b. Implementation (after 4a review)
+### 4b. Implementation (implemented, awaiting review)
+
+**Outcome.**
+
+- `promotions.model: planned_calendar` is opt-in; `legacy` stays the default
+  and its Promotions and Sales fingerprints are unchanged. The calendar is in
+  `src/dimensions/promotions_planned.py`. Sales assignment
+  (`assign_planned_promotions` in `sales_logic/core/promotions.py`) runs after
+  quantities and uses only counter-based hashes. The `PromotionCategoryScope`
+  bridge is written, packaged and included in the SQL DDL, constraints and
+  indexes only under the planned model.
+- `tests/test_promotions_planned.py` covers tier 1 (eligibility, one key per
+  order, zero discount outside scope, order conditions, bridge keys, config
+  errors), tier 2 (worker invariance, monthly row totals across chunk sizes, a
+  year's calendar independent of the horizon, a promotion-only change moving
+  only `PromotionKey`, `DiscountAmount` and `NetPrice`) and tier 3 (yearly
+  discount rate 3–12%, year range under 5 points, discounted share of lines
+  changing under 15 points a year). The sales snapshot has a
+  `planned_promotions` fixture with its own three cells.
+- At the test scale (12,000 lines, 2022–2023, seed 1234) the discount rate is
+  6.9% and 7.1%.
+- Decisions taken during implementation:
+  - Promotions always run after products, but a products rebuild cascades
+    into promotions only under the planned model, so legacy regeneration is
+    unchanged.
+  - The bundled Power BI template does not load the bridge yet; the table is
+    in the output folder and the SQL scripts.
+  - Switching an existing dataset from legacy to planned changes the other
+    Sales columns once, as expected above: the legacy step draws from the
+    chunk stream. Replaying those draws in a test run left only
+    `PromotionKey`, `DiscountAmount` and `NetPrice` different.
+- Not yet done: the tier-5 across-seed spread check, which runs over seed
+  sweeps outside the unit suite and belongs with 5b.
+
+**Plan as approved.**
 
 | Item | Detail |
 |---|---|

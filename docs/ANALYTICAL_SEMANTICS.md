@@ -132,6 +132,25 @@ Joining raw events repeats sold revenue and quantity on multi-event lines.
 - Date, product/category, channel, loyalty, and exact new-customer-window rules
   are eligibility constraints; promotion salience affects selection among
   eligible promotions only.
+- `Promotions.PromotionCategory` is the channel scope: `Store` (physical
+  channels), `Online` (digital channels) and `Region` (all channels).
+
+### Planned calendar model
+
+With `promotions.model: planned_calendar`:
+
+- Each order carries one `PromotionKey` on all of its lines.
+- `PromotionCategoryScope (PromotionKey, CategoryKey)` lists the categories a
+  scoped promotion covers. A promotion with no rows there covers every
+  category. Lines outside the scope keep the order's `PromotionKey` with
+  `DiscountAmount = 0`, so count promoted orders by key but measure discount
+  by amount.
+- Every promoted order has at least one line in scope; Volume Discount orders
+  have at least 10 units and Bundle Deal orders at least 2 lines (defaults in
+  `models.promotions.planned`).
+- Holidays repeat every year with a steady depth, so year-over-year discount
+  comparisons are meaningful. On the annual basis a year's promotions are the
+  same whatever the run's horizon.
 
 ## Wishlists
 
