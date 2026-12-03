@@ -668,7 +668,7 @@ modern models are the only ones.
   weighted by the share of their days in range; month-aligned ranges are
   unchanged.
 - The two-model results are archived in `docs/realism/results/legacy/`; the
-  prototype scripts are in the git history up to commit `0335a17`.
+  prototype scripts are in the git history at tag `legacy-models-archive` (commit `0335a17`).
 
 ---
 

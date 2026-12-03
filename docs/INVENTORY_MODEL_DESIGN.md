@@ -14,7 +14,7 @@ accepted, including all the decisions listed at the end; Phase 3b implements the
 > (`min_demand_months`, `reorder_compliance`, `abc_stock_multiplier`, the
 > supply-chain simulation) are gone. This document is kept as the design
 > record: "legacy" below means the retired engine, whose code, prototype
-> scripts and fingerprints are in the git history up to commit `0335a17`; the
+> scripts and fingerprints are in the git history at tag `legacy-models-archive` (commit `0335a17`); the
 > prototype results are archived in `docs/realism/results/legacy/`.
 
 ## Summary

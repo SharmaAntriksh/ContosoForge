@@ -14,8 +14,8 @@ accepted, including all the decisions listed at the end; Phase 4b implements the
 > `promotions:` (see [CONFIG_GUIDE](CONFIG_GUIDE.md)). `PromotionCategoryScope`
 > is always published, and `--promotions N` sets campaign promotions per year.
 > This document is kept as the design record: "legacy" below means the retired
-> bucket generator, whose code and prototype scripts are in the git history up
-> to commit `0335a17`; the prototype results are archived in
+> bucket generator, whose code and prototype scripts are in the git history at
+> tag `legacy-models-archive` (commit `0335a17`); the prototype results are archived in
 > `docs/realism/results/legacy/`.
 
 ## Summary

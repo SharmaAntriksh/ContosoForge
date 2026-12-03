@@ -2,7 +2,7 @@
 
 Results recorded while the generator still had two inventory models
 (`inventory.model: legacy | demand_driven`) and two promotion models
-(`promotions.model: legacy | planned_calendar`), up to commit `0335a17`.
+(`promotions.model: legacy | planned_calendar`), up to tag `legacy-models-archive` (commit `0335a17`).
 The legacy models were removed afterwards; the demand-driven inventory and
 the planned-calendar promotions are now the only models.
 
@@ -10,7 +10,7 @@ These files are kept as the evidence behind the design documents
 (`docs/INVENTORY_MODEL_DESIGN.md`, `docs/PROMOTION_MODEL_DESIGN.md`) and the
 Phase 3–6 roadmap entries. Nothing in the test suite reads them, and the
 scripts that produced the prototype and ablation files exist only in the git
-history (check out `0335a17` to rerun them).
+history (check out the `legacy-models-archive` tag to rerun them).
 
 - `sensitivity_matrix.*`: the 58-spec matrix, legacy (`T`, `P`, `S`, …) and
   modern (`M`) rows.

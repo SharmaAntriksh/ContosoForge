@@ -46,8 +46,9 @@ REFERENCE_PREFIX = "T"
 REFERENCE_OVERRIDES: dict = {"defaults.seed": 42}
 
 # Across-seed spreads (seeds 1-12) of the retired legacy inventory and promotion
-# models, recorded before they were removed (commit 0335a17; archived in
-# docs/realism/results/legacy/reference_legacy.json). The 3b and 4b acceptance
+# models, recorded before they were removed (tag legacy-models-archive, commit
+# 0335a17; archived in docs/realism/results/legacy/reference_legacy.json).
+# The 3b and 4b acceptance
 # criteria are stated against these values.
 RETIRED_LEGACY_TIER5: dict[str, dict[str, float]] = {
     "inv_agg_cov_days": {"median": 211.25386, "range": 27.52854},
