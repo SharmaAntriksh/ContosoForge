@@ -1,6 +1,6 @@
 {
-  "exported_utc": "2026-12-02T21:14:29+00:00",
-  "git_commit": "653d5fba594dea72df1030438da4472f8b556ed3",
+  "exported_utc": "2026-12-03T08:18:11+00:00",
+  "git_commit": "fb8d9e595c17174e1bb4ac92330c2f278ac21769",
   "working_tree_dirty": true,
   "python": "3.13.16",
   "pandas": "3.0.3",
@@ -11,8 +11,8 @@
   "end_date": "2025-12-31",
   "files": {
     "promotion_counterfactuals.jsonl": 40,
-    "semantics_reference.jsonl": 1,
-    "sensitivity_matrix.jsonl": 45,
+    "semantics_reference.jsonl": 2,
+    "sensitivity_matrix.jsonl": 58,
     "inventory_ablation_contoso_catalog_bands.csv": 37,
     "inventory_ablation_contoso_catalog_profile.csv": 6,
     "inventory_ablation_contoso_catalog_variants.csv": 10,

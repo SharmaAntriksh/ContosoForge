@@ -865,6 +865,17 @@ CURRENCY_DECIMAL_PLACES_DEFAULT = 2
 # Below this pair count, run single-process (overhead of spawning isn't worth it)
 INVENTORY_PARALLEL_THRESHOLD = 50_000
 
+# Seasonality boost by SeasonalityProfile: calendar month -> additive lift on a
+# base of 1. Sales weights product picks with it; the demand-driven inventory
+# model normalizes it to a yearly mean of 1 and applies it to its forecasts.
+SEASONALITY_SALES_BOOST: Dict[str, Dict[int, float]] = {
+    "Holiday":      {11: 0.8, 12: 1.0, 1: 0.3, 10: 0.4},
+    "Winter":       {11: 0.5, 12: 0.5, 1: 0.5, 2: 0.4},
+    "Summer":       {6: 0.5, 7: 0.5, 8: 0.4, 5: 0.3},
+    "BackToSchool": {7: 0.4, 8: 0.7, 9: 0.4},
+    "Spring":       {3: 0.4, 4: 0.5, 5: 0.4},
+}
+
 # Below this customer count, customer generation stays single-process
 CUSTOMER_PARALLEL_THRESHOLD = 200_000
 

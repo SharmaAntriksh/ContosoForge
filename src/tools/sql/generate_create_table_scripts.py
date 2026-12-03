@@ -10,7 +10,9 @@ if TYPE_CHECKING:
 from src.utils.static_schemas import (
     STATIC_SCHEMAS,
     get_dates_schema,
+    get_inventory_snapshot_schema,
     get_sales_schema,
+    inventory_policy_columns,
     order_id_int64_for_rows,
     promote_order_number,
 )
@@ -276,7 +278,8 @@ def generate_all_create_tables(
 
     # Inventory snapshot (conditional on inventory.enabled)
     if _inventory_enabled(cfg):
-        fact_scripts.append(_emit(TABLE_INVENTORY_SNAPSHOT, _require_static_schema(TABLE_INVENTORY_SNAPSHOT)))
+        fact_scripts.append(_emit(TABLE_INVENTORY_SNAPSHOT,
+                                  get_inventory_snapshot_schema(inventory_policy_columns(cfg))))
 
     # Complaints (conditional on complaints.enabled)
     if _complaints_enabled(cfg):

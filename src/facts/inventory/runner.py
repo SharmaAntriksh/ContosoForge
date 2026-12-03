@@ -289,7 +289,20 @@ def run_inventory_pipeline(
         # Write updated ABC back to product_profile so Power BI sees it
         _update_product_profile_abc(parquet_dims, product_attrs_arrays)
 
-    if qualified_pairs >= _PARALLEL_THRESHOLD and n_warehouses >= 2:
+    model = str(getattr(inv_cfg, "model", "legacy") or "legacy")
+    if model == "demand_driven":
+        result = _run_demand_driven(
+            demand, parquet_dims, cfg, inv_out, file_format,
+            n_pairs=n_pairs,
+            workers=workers,
+            merge_enabled=merge_enabled,
+            merge_file=merge_file,
+            delete_chunks=delete_chunks,
+            partition_by=partition_by,
+            compression=compression,
+            write_chunk_rows=icfg.write_chunk_rows,
+        )
+    elif qualified_pairs >= _PARALLEL_THRESHOLD and n_warehouses >= 2:
         result = _run_parallel(
             demand, parquet_dims, icfg, inv_out, file_format, n_warehouses,
             workers=workers,
@@ -516,6 +529,121 @@ def _run_parallel(
 
 
 # ------------------------------------------------------------------
+# Demand-driven model (inventory.model: demand_driven)
+# ------------------------------------------------------------------
+
+def _run_demand_driven(
+    demand: pd.DataFrame,
+    parquet_dims: Path,
+    cfg: Any,
+    inv_out: Path,
+    file_format: str,
+    *,
+    n_pairs: int,
+    workers: Optional[int] = None,
+    merge_enabled: bool = True,
+    merge_file: str = "inventory_snapshot.parquet",
+    delete_chunks: bool = True,
+    partition_by: Optional[List[str]] = None,
+    compression: str = "snappy",
+    write_chunk_rows: int = 2_000_000,
+) -> Dict[str, Any]:
+    """Simulate the demand-driven model, partitioned by product when large.
+
+    Cross-product quantities are computed once in build_inputs, so the
+    product partitions reproduce the single-process rows exactly.
+    """
+    from .demand_driven import (
+        DemandDrivenParams, build_inputs, csv_int_columns, simulate,
+        snapshot_columns, subset_inputs, _demand_driven_worker_task,
+    )
+
+    params = DemandDrivenParams.from_cfg(cfg)
+    inputs = build_inputs(demand, parquet_dims, cfg, params)
+    cols = list(snapshot_columns(params.publish_policy_columns))
+    products = np.unique(inputs["pk"])
+    n_cpus = max(1, cpu_count() - 1)
+    if workers is not None and workers >= 1:
+        n_cpus = min(n_cpus, workers)
+
+    if n_pairs < _PARALLEL_THRESHOLD or len(products) < 2 or n_cpus < 2:
+        snapshots, diag = simulate(inputs, params)
+        artifacts = _write_inventory(
+            snapshots, inv_out, "inventory_snapshot", file_format,
+            partition_by=partition_by, csv_chunk_size=write_chunk_rows,
+            csv_columns=cols, csv_int_columns=csv_int_columns(cols),
+        )
+        if file_format == "deltaparquet":
+            try:
+                inv_out.rmdir()
+            except OSError:
+                pass
+        n_rows = len(snapshots)
+        stockouts = int(snapshots["StockoutFlag"].sum()) if n_rows else 0
+        return {
+            "rows": n_rows,
+            "product_warehouse_pairs": n_pairs,
+            "stockout_pct": round(stockouts / n_rows * 100, 2) if n_rows else 0.0,
+            "artifacts": artifacts,
+            "model": "demand_driven",
+        }
+
+    from src.utils.pool import PoolRunSpec, iter_imap_unordered
+
+    # Chunk count depends only on the data, never on the worker count.
+    n_chunks = max(2, min(len(products), FACT_MAX_PARALLEL_CHUNKS))
+    tasks = []
+    for idx in range(n_chunks):
+        part = products[idx::n_chunks]
+        if part.size == 0:
+            continue
+        tasks.append((
+            idx, subset_inputs(inputs, part), params,
+            str(inv_out / f"inventory_chunk_{idx:05d}"), file_format, write_chunk_rows,
+        ))
+    n_workers = min(len(tasks), n_cpus)
+    info(f"Inventory (demand-driven) parallel: {len(tasks)} product chunks across {n_workers} workers")
+
+    total_rows = 0
+    total_stockout = 0
+    created_files: list[str] = []
+    for result in iter_imap_unordered(
+        tasks=tasks,
+        task_fn=_demand_driven_worker_task,
+        spec=PoolRunSpec(processes=n_workers, label="inventory"),
+    ):
+        total_rows += result["rows"]
+        total_stockout += result["stockout_sum"]
+        created_files.extend(str(path) for path in result.get("files", []))
+
+    if total_rows > 0:
+        chunk_files = sorted(inv_out.glob("inventory_chunk_*.parquet"))
+        if file_format == "deltaparquet":
+            _merge_chunks_to_delta(
+                chunk_files=chunk_files, inv_out=inv_out,
+                partition_by=partition_by or [], delete_chunks=delete_chunks,
+            )
+            try:
+                inv_out.rmdir()
+            except OSError:
+                pass
+        elif merge_enabled and file_format == "parquet":
+            _merge_inventory_chunks(
+                chunk_files=chunk_files, merged_path=inv_out / merge_file,
+                delete_chunks=delete_chunks, compression=compression,
+            )
+
+    return {
+        "rows": total_rows,
+        "product_warehouse_pairs": n_pairs,
+        "stockout_pct": round(total_stockout / total_rows * 100, 2) if total_rows else 0.0,
+        "chunks": len(tasks),
+        "artifacts": sorted(created_files) if file_format == "csv" else [],
+        "model": "demand_driven",
+    }
+
+
+# ------------------------------------------------------------------
 # Chunk merge helpers (used by parallel path)
 # ------------------------------------------------------------------
 
@@ -672,6 +800,8 @@ def _write_inventory(
     file_format: str,
     partition_by: Optional[List[str]] = None,
     csv_chunk_size: Optional[int] = None,
+    csv_columns: Optional[List[str]] = None,
+    csv_int_columns: Optional[tuple] = None,
 ) -> list[str]:
     """Write an inventory DataFrame in the requested format."""
     if file_format == "deltaparquet":
@@ -707,8 +837,8 @@ def _write_inventory(
             out_dir,
             name,
             file_format,
-            csv_columns=_INVENTORY_CSV_COLUMNS,
-            csv_int_columns=_INVENTORY_CSV_INT_COLS,
+            csv_columns=list(csv_columns or _INVENTORY_CSV_COLUMNS),
+            csv_int_columns=tuple(csv_int_columns or _INVENTORY_CSV_INT_COLS),
             csv_fill_null_ints=True,
             csv_chunk_size=csv_chunk_size,
         )

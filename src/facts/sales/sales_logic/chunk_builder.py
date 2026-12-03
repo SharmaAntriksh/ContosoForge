@@ -12,7 +12,7 @@ from __future__ import annotations
 import numpy as np
 import pyarrow as pa
 
-from src.defaults import PHYSICAL_CHANNELS, DIGITAL_CHANNELS
+from src.defaults import PHYSICAL_CHANNELS, DIGITAL_CHANNELS, SEASONALITY_SALES_BOOST
 from src.exceptions import SalesError
 from src.utils.hashing import hash_u01
 from src.utils.logging_utils import warn
@@ -896,14 +896,9 @@ def _sample_brand_aware(
 
 
 
-# Seasonality boost: which calendar months each profile peaks in
-_SEASON_SALES_BOOST: dict[str, dict[int, float]] = {
-    "Holiday":      {11: 0.8, 12: 1.0, 1: 0.3, 10: 0.4},
-    "Winter":       {11: 0.5, 12: 0.5, 1: 0.5, 2: 0.4},
-    "Summer":       {6: 0.5, 7: 0.5, 8: 0.4, 5: 0.3},
-    "BackToSchool": {7: 0.4, 8: 0.7, 9: 0.4},
-    "Spring":       {3: 0.4, 4: 0.5, 5: 0.4},
-}
+# Seasonality boost: which calendar months each profile peaks in (shared with
+# the demand-driven inventory model).
+_SEASON_SALES_BOOST = SEASONALITY_SALES_BOOST
 # Numeric encoding matching sales.py _SEASON_ENCODE
 _SEASON_CODE = {"Holiday": 1, "Winter": 2, "Summer": 3, "BackToSchool": 4, "Spring": 5}
 

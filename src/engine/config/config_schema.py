@@ -398,7 +398,68 @@ class ShrinkageConfig(_Base):
     rate: float = 0.02
 
 
+class DemandDrivenForecastConfig(_Base):
+    # auto: Croston-SBA for intermittent pairs, exponential smoothing otherwise.
+    method: Literal["auto", "ses", "sba", "tsb"] = "auto"
+    alpha: float = Field(0.2, gt=0.0, le=1.0)
+    # Credibility n / (n + k) on the observed forecast after n months of history.
+    prior_weight_months: float = Field(3.0, ge=0.0)
+
+
+class DemandDrivenServiceLevelConfig(_Base):
+    """Cycle service level (chance of no stockout in a review period) by ABC class."""
+    A: float = Field(0.97, gt=0.5, lt=1.0)
+    B: float = Field(0.95, gt=0.5, lt=1.0)
+    C: float = Field(0.90, gt=0.5, lt=1.0)
+
+
+class DemandDrivenCasePackConfig(_Base):
+    # max_weeks: whole cases only when a case is at most max_weeks of demand.
+    # min_order: order at least min(case, max_weeks of demand).
+    rule: Literal["always", "max_weeks", "min_order", "never"] = "max_weeks"
+    max_weeks: float = Field(8.0, gt=0.0)
+
+
+class DemandDrivenOrderOutcomesConfig(_Base):
+    """Share of orders arriving on time and one review period late; the rest are missed."""
+    on_time: float = Field(0.90, ge=0.0, le=1.0)
+    late: float = Field(0.08, ge=0.0, le=1.0)
+
+    @model_validator(mode="after")
+    def _check_total(self) -> "DemandDrivenOrderOutcomesConfig":
+        if self.on_time + self.late > 1.0 + 1e-9:
+            raise ValueError("inventory.demand_driven.order_outcomes: on_time + late must be at most 1")
+        return self
+
+
+class DemandDrivenStockingConfig(_Base):
+    # Pairs whose trailing 12-month demand averages under this many units a
+    # month are stocked at one hub per product and pool. 0 disables pooling.
+    pool_below_units_per_month: float = Field(1.0, ge=0.0)
+    pool_scope: Literal["continent", "country", "product"] = "continent"
+    # A stock point opens once it has had demand in this many of the trailing 12 months.
+    activation_demand_months: int = Field(3, ge=1, le=12)
+
+
+class DemandDrivenConfig(_Base):
+    """Demand-driven inventory model (read only when inventory.model is demand_driven)."""
+    forecast: DemandDrivenForecastConfig = Field(default_factory=DemandDrivenForecastConfig)
+    service_level: DemandDrivenServiceLevelConfig = Field(default_factory=DemandDrivenServiceLevelConfig)
+    case_pack: DemandDrivenCasePackConfig = Field(default_factory=DemandDrivenCasePackConfig)
+    lead_time: Literal["fractional", "whole_months"] = "fractional"
+    order_outcomes: DemandDrivenOrderOutcomesConfig = Field(default_factory=DemandDrivenOrderOutcomesConfig)
+    seasonality: Literal["shared", "none"] = "shared"
+    stocking: DemandDrivenStockingConfig = Field(default_factory=DemandDrivenStockingConfig)
+    # Publish QuantityOrdered, ShortageQuantity, ReorderPointQuantity, OrderUpToQuantity.
+    publish_policy_columns: bool = True
+
+
 class InventoryConfig(_Base):
+    # legacy: original engine (default, unchanged).
+    # demand_driven: causal forecast, service-level policy, regional pooling
+    # (docs/INVENTORY_MODEL_DESIGN.md).
+    model: Literal["legacy", "demand_driven"] = "legacy"
+    demand_driven: DemandDrivenConfig = Field(default_factory=DemandDrivenConfig)
     enabled: bool = True
     seed: int = 42
     grain: str = "monthly"

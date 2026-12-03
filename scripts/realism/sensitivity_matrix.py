@@ -11,7 +11,9 @@ Each spec runs in a fresh interpreter in an isolated work directory (default:
 present in it are skipped, so an interrupted matrix can be resumed.
 
 Groups: P = promotions seed only, S = base seed only, T = both seeds,
-V = sales volume, D = date range, C = catalog size, I = inventory grain.
+V = sales volume, D = date range, C = catalog size, I = inventory grain,
+M = both seeds with the modern models (MODERN_OVERRIDES; the modern reference
+is M42, the legacy reference T42).
 At the checked-in config each run takes roughly 16 seconds plus scoring.
 """
 from __future__ import annotations
@@ -30,6 +32,14 @@ from scripts.realism.common import (  # noqa: E402
 from scripts.realism.metrics import run_metrics  # noqa: E402
 
 END_DATE = "2025-12-31"
+
+# The modern reference: the checked-in config plus the two model switches
+# (roadmap Phase 5b). planned_calendar requires an explicit count basis.
+MODERN_OVERRIDES = {
+    "inventory.model": "demand_driven",
+    "promotions.model": "planned_calendar",
+    "promotions.planned_calendar.count_basis": "annual",
+}
 
 
 def matrix_specs() -> list[tuple[str, str, dict]]:
@@ -52,6 +62,8 @@ def matrix_specs() -> list[tuple[str, str, dict]]:
         ("C2 all catalog 2,500 products", "C", {"defaults.seed": 42, "scale.products.rows": 2500}),
         ("I1 quarterly inventory grain", "I", {"defaults.seed": 42, "inventory.grain": "quarterly"}),
     ]
+    for s in [*range(1, 13), 42]:
+        specs.append((f"M{s:02d} modern, seed {s}", "M", {"defaults.seed": s, **MODERN_OVERRIDES}))
     return specs
 
 

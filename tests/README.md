@@ -38,7 +38,8 @@ All filenames in the table are under `tests/`. Pass the relevant files to
 | Packaging / published output | `test_package_output.py`, `test_packaging.py`, `test_published_data_conformance.py`, `test_analytical_quality.py` |
 | Product taxonomy policy columns | `test_product_taxonomy_policy.py` (policy tables, derivations, cache invalidation, SQL roster, all six PBIP templates) |
 | Realism experiment tooling (`scripts/realism/`) | `test_realism_tools.py` (work-directory isolation, experiment definitions, metric formulas, provisional band verdicts; runs no pipeline) |
-| Inventory / promotions generators | `test_inventory_snapshot.py`, `test_promotions_snapshot.py` (legacy fingerprints, worker invariance, identities) |
+| Inventory / promotions generators | `test_inventory_snapshot.py`, `test_promotions_snapshot.py` (legacy fingerprints, worker invariance, identities); `test_inventory_demand_driven.py`, `test_promotions_planned.py` (opt-in modern models) |
+| Reference datasets | `test_reference_expectations.py` (tier-4 expectations of the legacy and modern references, tier-5 acceptance across seeds; runs no pipeline unless opted in) |
 | Benchmark / release tooling | `test_benchmark_release.py`, `test_release_manifest.py`, `test_release_validator.py` |
 
 Use the relevant area skill for additional focused tests; this table is not the
@@ -65,7 +66,29 @@ not tier-free. Tier-3 bands live in `docs/realism/bands_provisional.yaml` and ar
 evaluated over stored or new matrix results by
 `scripts/realism/evaluate_bands.py`, a manual or scheduled job (the matrix takes
 about 20 minutes), not part of the unit suite. `test_realism_tools.py` checks
-that the evaluator reproduces the stored legacy verdicts.
+that the evaluator reproduces the stored legacy verdicts and that every modern
+matrix run is inside every band.
+
+Tier 4 and tier 5 cover the two reference datasets (roadmap Phase 5b): legacy
+(`T42`: seed 42, checked-in config) and modern (`M42`: the same plus
+`inventory.model: demand_driven` and `promotions.model: planned_calendar`).
+Each has an expectation file, `tests/golden/reference_legacy.json` and
+`tests/golden/reference_modern.json`, holding the reference run's metrics
+(tier 4; counts exact, ratios to a relative 1e-6) and their distributions over
+seeds 1–12 (tier 5). `test_reference_expectations.py` checks the files against
+the stored matrix results and the 3b/4b across-seed criteria without generating
+data. Regenerating both references takes about 40 seconds and is opt-in:
+
+```powershell
+$env:CONTOSOFORGE_REFERENCE_CHECK = "1"
+try { .venv/Scripts/python.exe -m pytest tests/test_reference_expectations.py -q }
+finally { Remove-Item Env:CONTOSOFORGE_REFERENCE_CHECK }
+```
+
+The seed sweep stays in the scheduled matrix. After an intended change to a
+reference, rerun its matrix specs, rebuild the files with
+`scripts/realism/reference_expectations.py write` and explain the diff; the
+legacy file should never change.
 
 ## Sales determinism and stored snapshots
 
@@ -150,6 +173,12 @@ explained change with `REGEN_INVENTORY_SNAPSHOT=1` or
 `test_parallel_path_matches_single_process` records that the legacy parallel
 inventory path differs from the single-process path (per-chunk seeds); when
 partition-independent draws remove that, drop the marker.
+
+The modern models have fingerprints of their own:
+`tests/_snapshots/inventory_demand_driven_fingerprints.json` (monthly,
+quarterly, and monthly without the policy columns; regenerate with
+`REGEN_INVENTORY_DEMAND_DRIVEN_SNAPSHOT=1`) and the `planned_promotions/*`
+cells of `sales_fact_fingerprints.json` (`REGEN_SALES_SNAPSHOT=1`).
 
 Dates and store cluster snapshots have their own fixture/regen mechanisms; inspect
 `test_dates_snapshot.py` and `test_store_cluster_snapshot.py` before updating

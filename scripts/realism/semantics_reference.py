@@ -20,6 +20,8 @@ docs/ANALYTICAL_SEMANTICS.md:
 * clearance: inventory state of clearance-flagged products at the last snapshot
 * inventory policy: ``ReorderFlag`` rate, the share of rows whose position is
   at or below the profile reorder point, and unit vs cost-based turnover
+* taxonomy attainment: lines over the category discount cap, subcategories
+  over the return threshold, subcategories meeting the assortment target
 """
 from __future__ import annotations
 
@@ -228,6 +230,56 @@ def inventory_policy_metrics(inv: pd.DataFrame, profile: pd.DataFrame, products:
     }
 
 
+def taxonomy_attainment_metrics(s: pd.DataFrame, r: pd.DataFrame, products: pd.DataFrame,
+                                subcategory: pd.DataFrame, category: pd.DataFrame,
+                                end: pd.Timestamp) -> dict:
+    """Policy attainment behind the ANALYTICAL_SEMANTICS calibration paragraph.
+
+    * discount cap: share of a category's lines with DiscountAmount / UnitPrice
+      above ``MaxDiscountPct`` (lowest and highest category)
+    * return threshold: subcategories whose sale-cohort return rate (returned
+      units of lines sold / units sold) exceeds ``ReturnRateThresholdPct``, over
+      the full period and per sale year
+    * assortment: subcategories whose distinct ``ProductID`` with sales in the
+      trailing 12 months reaches ``TargetAssortmentSize``
+    """
+    prod = products.drop_duplicates("ProductKey").set_index("ProductKey")
+    sub = s.ProductKey.map(prod.SubcategoryKey)
+    cat = sub.map(subcategory.set_index("SubcategoryKey").CategoryKey)
+    cap = cat.map(category.set_index("CategoryKey").MaxDiscountPct).astype("float64")
+    over = (s.DiscountAmount / s.UnitPrice) > cap
+    over_share = over.groupby(cat).mean()
+    names = category.set_index("CategoryKey").Category
+
+    q = s.Quantity.astype("float64")
+    returned = s[["OrderNumber", "OrderLineNumber"]].merge(
+        r.groupby(["OrderNumber", "OrderLineNumber"], as_index=False).ReturnQuantity.sum(),
+        on=["OrderNumber", "OrderLineNumber"], how="left").ReturnQuantity.fillna(0).to_numpy()
+    threshold = subcategory.set_index("SubcategoryKey").ReturnRateThresholdPct
+    year = pd.to_datetime(s.OrderDate).dt.year
+
+    def over_threshold(mask: pd.Series) -> int:
+        rate = (pd.Series(returned, index=s.index)[mask].groupby(sub[mask]).sum()
+                / q[mask].groupby(sub[mask]).sum())
+        return int((rate > threshold.reindex(rate.index)).sum())
+
+    per_year = [over_threshold(year == y) for y in sorted(year.unique())]
+    recent = pd.to_datetime(s.OrderDate) > end - pd.DateOffset(years=1)
+    selling = s.ProductKey[recent].map(prod.ProductID).groupby(sub[recent]).nunique()
+    target = subcategory.set_index("SubcategoryKey").TargetAssortmentSize
+    return {
+        "over_cap_share_min": float(over_share.min()),
+        "over_cap_share_min_category": str(names[over_share.idxmin()]),
+        "over_cap_share_max": float(over_share.max()),
+        "over_cap_share_max_category": str(names[over_share.idxmax()]),
+        "subcategories": int(len(subcategory)),
+        "return_threshold_exceeded": over_threshold(pd.Series(True, index=s.index)),
+        "return_threshold_exceeded_year_min": int(min(per_year)),
+        "return_threshold_exceeded_year_max": int(max(per_year)),
+        "assortment_target_met": int((selling.reindex(target.index).fillna(0) >= target).sum()),
+    }
+
+
 # ---------------------------------------------------------------------------
 # Driver
 # ---------------------------------------------------------------------------
@@ -256,6 +308,8 @@ def semantics_metrics(final: Path, end_date: str = END_DATE) -> dict:
     m |= pop
     m |= clearance_inventory_states(flagged, inv, products)
     m |= inventory_policy_metrics(inv, profile, products, warehouses)
+    category = pd.read_parquet(D / "product_category.parquet", columns=["CategoryKey", "Category", "MaxDiscountPct"])
+    m |= taxonomy_attainment_metrics(s, r, products, subcategory, category, end)
     return m
 
 

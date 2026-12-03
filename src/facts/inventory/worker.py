@@ -90,6 +90,31 @@ def _inventory_worker_task(args: Tuple) -> Dict[str, Any]:
     )
 
     n_rows = len(snapshots)
+    stockout_sum, output_files = _write_snapshot_chunk(
+        snapshots, output_base, file_format, icfg.write_chunk_rows,
+    )
+
+    return {
+        "chunk_idx": chunk_idx,
+        "rows": n_rows,
+        "stockout_sum": stockout_sum,
+        "files": output_files,
+    }
+
+
+def _write_snapshot_chunk(
+    snapshots: pd.DataFrame,
+    output_base: str,
+    file_format: str,
+    write_chunk_rows: int,
+    csv_columns=None,
+    csv_int_cols=None,
+) -> Tuple[int, list]:
+    """Write one worker's snapshot as CSV parts or a Parquet staging chunk.
+
+    Returns (stockout row count, written files).
+    """
+    n_rows = len(snapshots)
     stockout_sum = 0
     output_files: list[str] = []
 
@@ -100,8 +125,8 @@ def _inventory_worker_task(args: Tuple) -> Dict[str, Any]:
         out_dir.mkdir(parents=True, exist_ok=True)
 
         if file_format == "csv":
-            csv_df = _prepare_csv(snapshots)
-            chunk_rows = max(1, int(icfg.write_chunk_rows))
+            csv_df = _prepare_csv(snapshots, csv_columns, csv_int_cols)
+            chunk_rows = max(1, int(write_chunk_rows))
             part_count = (n_rows + chunk_rows - 1) // chunk_rows
             for part_idx, start in enumerate(range(0, n_rows, chunk_rows)):
                 if part_count == 1:
@@ -130,21 +155,18 @@ def _inventory_worker_task(args: Tuple) -> Dict[str, Any]:
             )
             output_files.append(pq_path)
 
-    return {
-        "chunk_idx": chunk_idx,
-        "rows": n_rows,
-        "stockout_sum": stockout_sum,
-        "files": output_files,
-    }
+    return stockout_sum, output_files
 
 
-def _prepare_csv(df: pd.DataFrame) -> pd.DataFrame:
+def _prepare_csv(df: pd.DataFrame, columns=None, int_cols=None) -> pd.DataFrame:
+    columns = list(columns or _INVENTORY_CSV_COLUMNS)
+    int_cols = tuple(int_cols or _INVENTORY_CSV_INT_COLS)
     out = df.copy()
-    for col in _INVENTORY_CSV_COLUMNS:
+    for col in columns:
         if col not in out.columns:
             out[col] = None
-    out = out[_INVENTORY_CSV_COLUMNS]
-    for col in _INVENTORY_CSV_INT_COLS:
+    out = out[columns]
+    for col in int_cols:
         if col in out.columns:
             out[col] = pd.to_numeric(out[col], errors="coerce").fillna(0).astype(int)
     return out

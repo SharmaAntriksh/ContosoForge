@@ -945,6 +945,12 @@ FACT_SCHEMAS: Dict[str, Schema] = {
         ("ReorderFlag", TINYINT(not_null=True)),
         ("StockoutFlag", TINYINT(not_null=True)),
         ("DaysOutOfStock", TINYINT(not_null=True)),
+        # Published only by the demand-driven model with publish_policy_columns
+        # (inventory.model: demand_driven); see get_inventory_snapshot_schema.
+        ("QuantityOrdered", INT_NN),
+        ("ShortageQuantity", INT_NN),
+        ("ReorderPointQuantity", INT_NN),
+        ("OrderUpToQuantity", INT_NN),
     ),
 }
 
@@ -1108,6 +1114,35 @@ def get_sales_schema(
     """
     cols = list(_SALES_SCHEMA_NO_ORDER if skip_order_cols else _SALES_SCHEMA)
     return promote_order_number(cols, total_rows, force_int64=force_int64)
+
+
+INVENTORY_POLICY_COLUMNS: Tuple[str, ...] = (
+    "QuantityOrdered", "ShortageQuantity", "ReorderPointQuantity", "OrderUpToQuantity",
+)
+
+
+def get_inventory_snapshot_schema(policy_columns: bool) -> List[SchemaCol]:
+    """InventorySnapshot as published: the superset when the run publishes
+    policy columns (demand-driven model), the legacy 11 columns otherwise."""
+    cols = STATIC_SCHEMAS["InventorySnapshot"]
+    if policy_columns:
+        return list(cols)
+    return [c for c in cols if c[0] not in INVENTORY_POLICY_COLUMNS]
+
+
+def inventory_policy_columns(cfg) -> bool:
+    """Whether this run's InventorySnapshot carries the policy columns."""
+    inv = cfg.get("inventory") if isinstance(cfg, Mapping) else getattr(cfg, "inventory", None)
+    if inv is None:
+        return False
+    get = (lambda k, d=None: inv.get(k, d)) if isinstance(inv, Mapping) else (lambda k, d=None: getattr(inv, k, d))
+    if str(get("model", "legacy") or "legacy") != "demand_driven":
+        return False
+    dd = get("demand_driven", None)
+    if dd is None:
+        return True
+    publish = dd.get("publish_policy_columns", True) if isinstance(dd, Mapping) else getattr(dd, "publish_policy_columns", True)
+    return bool(True if publish is None else publish)
 
 
 def get_sales_order_header_schema() -> List[SchemaCol]:

@@ -13,7 +13,7 @@ whether the working tree had uncommitted changes, and package versions.
 
 | File | Rows | Content |
 |---|---|---|
-| `results/sensitivity_matrix.jsonl` / `.csv` | 45 | One-axis-at-a-time pipeline runs and their metrics |
+| `results/sensitivity_matrix.jsonl` / `.csv` | 58 | One-axis-at-a-time pipeline runs and their metrics (45 legacy, 13 modern) |
 | `results/promotion_counterfactuals.jsonl` / `.csv` | 40 | 8 promotion seeds × (base run + control + 3 rewritten schedules) |
 | `results/inventory_ablation_<catalog>_variants.csv` | 10 per catalog | Published snapshot, unmodified replay and 8 single-input variants |
 | `results/inventory_ablation_<catalog>_bands.csv` | | Coverage by product-warehouse demand band, per variant |
@@ -24,7 +24,7 @@ whether the working tree had uncommitted changes, and package versions.
 | `results/promotion_calendar_prototype_<dataset>.csv` | 27 (reference), 7 (`two_years_1m`) | Candidate promotion calendars and assignment rules replayed on a run's sales lines, summarized over 13 promotion seeds, with the published run (`PUB`), the formula check (`PUBF`) and the legacy replay (`LEG`); evidence for the [promotion design](../PROMOTION_MODEL_DESIGN.md). Datasets: `reference` (2021–2025, 1M rows), `two_years_1m` (2024–2025, 1M rows) |
 | `results/promotion_calendar_prototype_<dataset>_seeds.csv` / `_years.csv` | | The same variants per promotion seed, and per seed and year |
 | `results/promotion_calendar_prototype_reference_downstream.csv` | 14 | Legacy generator: which published fact columns change when only holiday depth, or holiday depth and channel, is rewritten and sales rerun |
-| `results/semantics_reference.jsonl` / `.csv` | 1 | Reference run (`T42`) figures behind [Analytical semantics](../ANALYTICAL_SEMANTICS.md): nominal vs converted currency totals and ratios, return lag and cohort maturity, the three coverage metrics and coverage targets, clearance inventory states, `ReorderFlag` against the profile reorder point, unit vs cost-based turnover |
+| `results/semantics_reference.jsonl` / `.csv` | 2 | Legacy (`T42`) and modern (`M42`) reference figures behind [Analytical semantics](../ANALYTICAL_SEMANTICS.md): nominal vs converted currency totals and ratios, return lag and cohort maturity, the three coverage metrics and coverage targets, clearance inventory states, `ReorderFlag` against the profile reorder point, unit vs cost-based turnover, and taxonomy policy attainment (discount cap, return threshold, assortment) |
 
 `<catalog>` is `full_catalog` (7,930 products) or `contoso_catalog` (2,517).
 
@@ -39,8 +39,14 @@ whether the working tree had uncommitted changes, and package versions.
 | D | 3 | start 2023 at 600K rows; start 2024 at 400K and 1M rows | seed 42 |
 | C | 2 | Contoso catalog; full catalog at 2,500 products | seed 42 |
 | I | 1 | `inventory.grain: quarterly` | seed 42 |
+| M | 13 | `defaults.seed` 1–12 and 42 with the modern models | `inventory.model: demand_driven`, `promotions.model: planned_calendar` (annual count basis) |
 
-The reference run (seed 42, 1M rows, full catalog, 2021–2025) is `T42`.
+The legacy reference run (seed 42, 1M rows, full catalog, 2021–2025) is `T42`;
+the modern reference is `M42`, the same run with both modern models. Their
+tier-4 expectations and tier-5 distributions (seeds 1–12) are in
+`tests/golden/reference_legacy.json` and `tests/golden/reference_modern.json`,
+built from this file by `reference_expectations.py write` (see
+[Reference datasets](#reference-datasets)).
 
 ### Metric definitions
 
@@ -75,11 +81,52 @@ configurations. Evaluate any results file:
 .venv/Scripts/python.exe scripts/realism/evaluate_bands.py docs/realism/results/sensitivity_matrix.jsonl
 ```
 
-On the stored legacy matrix: the discount rate is outside only at 2-year
+On the stored legacy matrix (every group except M): the discount rate is outside only at 2-year
 horizons; the year range is outside in 27 of 45 runs (worst 9.6 points);
 coverage is 1.9–6.2× the target and inside only at 4M rows, 2-year horizons
 and catalogs of about 2,500 products; every monthly stockout rate and every
-return rate is inside; `ReorderFlag` is outside in every run.
+return rate is inside; `ReorderFlag` is outside in every run. Every modern run
+(group M) is inside every band.
+
+## Reference datasets
+
+Two named references (roadmap Phase 5b), documented side by side; neither
+replaces the other. Both use the checked-in config at seed 42.
+
+| | Legacy (`T42`) | Modern (`M42`) |
+|---|---|---|
+| Models | both `legacy` | `inventory.model: demand_driven`, `promotions.model: planned_calendar` (annual count basis) |
+| Tier-4 expectations | `tests/golden/reference_legacy.json` | `tests/golden/reference_modern.json` |
+| Fingerprints | legacy cells in `tests/_snapshots/` (never change) | `inventory_demand_driven_fingerprints.json`, `planned_promotions/*` cells in `sales_fact_fingerprints.json` |
+
+Tier-5 distributions over seeds 1–12 (`T01`–`T12`, `M01`–`M12`); spread is the
+range across the 12 seeds:
+
+| Metric | Legacy median (range) | Modern median (range) | Acceptance |
+|---|---|---|---|
+| Discount rate | 9.5% (8.4–10.3%) | 6.1% (4.5–7.1%) | Modern spread at least half of legacy: 2.6 vs 1.8 points |
+| Within-run year range of the discount rate | 4.3 points (worst 9.6) | 1.3 points (worst 3.3) | Falls |
+| Aggregate coverage | 211 days (197–225) | 127 days (122–131) | Spread no wider than legacy: 8.5 vs 27.5 days |
+| Monthly stockout rate | 7.5% (7.1–8.1%) | 3.6% (3.4–3.8%) | Spread no wider than legacy: 0.4 vs 1.0 points |
+| `ReorderFlag` rate | 100% | 30.5% (29.9–31.2%) | |
+| Gross margin | 23.0% (22.3–24.1%) | 25.8% (24.9–27.0%) | |
+| Categories meeting their margin target (of 16) | 1 (0–3) | 10 (7–14) | |
+| Return unit rate | 7.6% | 7.6% | |
+
+The seed-42 reference is unusual under legacy: its promotion schedule gives the
+lowest discount rate of 13 seeds (6.6%), which is why 7 of 16 categories meet
+margin there against a median of 1 across seeds 1–12.
+
+```powershell
+.venv/Scripts/python.exe scripts/realism/reference_expectations.py write          # rebuild both files from the matrix results
+.venv/Scripts/python.exe scripts/realism/reference_expectations.py tier5          # print the across-seed acceptance checks
+.venv/Scripts/python.exe scripts/realism/reference_expectations.py check --reference both   # regenerate and compare (about 20 s each)
+```
+
+The unit suite (`tests/test_reference_expectations.py`) checks the files against
+the stored results and the tier-5 criteria without generating data; set
+`CONTOSOFORGE_REFERENCE_CHECK=1` to also regenerate both references. The seed
+sweep itself stays in the matrix (`--only` the M or T specs).
 
 ## Headline results
 
@@ -107,6 +154,7 @@ refuse a work directory inside the repository.
 .venv/Scripts/python.exe scripts/realism/inventory_ablation.py --build --set defaults.seed=42 --label full_catalog --out-dir docs/realism/results
 .venv/Scripts/python.exe scripts/realism/inventory_ablation.py --build --set defaults.seed=42 --set scale.products.catalog=contoso --label contoso_catalog --out-dir docs/realism/results
 .venv/Scripts/python.exe scripts/realism/semantics_reference.py --results docs/realism/results/semantics_reference.jsonl
+.venv/Scripts/python.exe scripts/realism/semantics_reference.py --results docs/realism/results/semantics_reference.jsonl --name "M42 modern, seed 42" --set defaults.seed=42 --set inventory.model=demand_driven --set promotions.model=planned_calendar --set promotions.planned_calendar.count_basis=annual
 .venv/Scripts/python.exe scripts/realism/inventory_policy_prototype.py --build --set defaults.seed=42 --label full_catalog --out-dir docs/realism/results
 .venv/Scripts/python.exe scripts/realism/inventory_policy_prototype.py --build --set defaults.seed=42 --set scale.products.catalog=contoso --label contoso_catalog --out-dir docs/realism/results --only L0 M1 M2 M15 M16 C1 C2 C3 C4 C5
 .venv/Scripts/python.exe scripts/realism/promotion_calendar_prototype.py --build --set defaults.seed=42 --label reference --out-dir docs/realism/results --downstream-check

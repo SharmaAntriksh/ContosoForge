@@ -284,6 +284,7 @@ budget:
 # ------------------------------------------------------------------
 inventory:
   enabled: true
+  model: legacy                        # legacy | demand_driven (opt-in; see docs/INVENTORY_MODEL_DESIGN.md)
   seed: 42
   grain: monthly                       # monthly | quarterly
   partition_by: ["Year"]               # ["Year","Month"] for finer pruning; null or [] to disable
@@ -303,5 +304,16 @@ inventory:
   shrinkage:
     enabled: true
     rate: 0.02
+
+  # demand_driven:                     # read only when model: demand_driven (legacy keys above are ignored
+  #                                    # except enabled, seed, grain, partition_by, abc_filter, shrinkage, write_chunk_rows)
+  #   forecast: { method: auto, alpha: 0.2, prior_weight_months: 3 }   # auto | ses | sba | tsb
+  #   service_level: { A: 0.97, B: 0.95, C: 0.90 }                     # chance of no stockout per month
+  #   case_pack: { rule: max_weeks, max_weeks: 8 }                     # always | max_weeks | min_order | never
+  #   lead_time: fractional                                            # fractional | whole_months
+  #   order_outcomes: { on_time: 0.90, late: 0.08 }                    # remainder missed
+  #   seasonality: shared                                              # shared (same table as Sales) | none
+  #   stocking: { pool_below_units_per_month: 1.0, pool_scope: continent, activation_demand_months: 3 }
+  #   publish_policy_columns: true     # QuantityOrdered, ShortageQuantity, ReorderPointQuantity, OrderUpToQuantity
 
   write_chunk_rows: 3_000_000           # rows per CSV chunk (inventory compresses well, use larger chunks)

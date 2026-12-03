@@ -393,6 +393,30 @@ Inventory snapshot fact table: periodic stock levels by product and store.
 | `inventory.shrinkage.enabled` | Enable inventory shrinkage (theft, damage, spoilage). Reduces on-hand quantities by a small percentage each period. | `true` |
 | `inventory.shrinkage.rate` | Monthly shrinkage rate as a fraction of on-hand stock. 0.02 = 2% of inventory is lost per month. | `0.02` |
 
+### Inventory model
+
+| Key | Description | Example |
+|-----|-------------|---------|
+| `inventory.model` | `legacy` (default; output unchanged) or `demand_driven`, an opt-in replenishment model planned like a retailer's: each month a stock point forecasts demand from the months it has already seen, orders up to a service-level target, and receives orders on time, late or not at all. See [inventory design](INVENTORY_MODEL_DESIGN.md). With `demand_driven` the "Supply chain simulation" and "ABC stock multipliers" keys above are ignored; `enabled`, `seed`, `grain`, `partition_by`, `abc_filter`, `shrinkage` and `write_chunk_rows` still apply. | `legacy` |
+
+Settings read only with `model: demand_driven` (all optional):
+
+| Key | Description | Default |
+|-----|-------------|---------|
+| `inventory.demand_driven.forecast.method` | `auto`: Croston-SBA for intermittent demand (a sale less than about every 1.3 months), exponential smoothing otherwise. `ses`, `sba` or `tsb` force one method (`tsb` replaces SBA for intermittent demand). | `auto` |
+| `inventory.demand_driven.forecast.alpha` | Smoothing weight of the latest month (0–1). | `0.2` |
+| `inventory.demand_driven.forecast.prior_weight_months` | How many months of history the popularity-based starting forecast is worth. A stock point with *n* months of history weighs its own forecast *n*/(*n*+3). | `3` |
+| `inventory.demand_driven.service_level` | Chance of no stockout in a month, by ABC class. Higher means more stock and fewer stockouts. | `{ A: 0.97, B: 0.95, C: 0.90 }` |
+| `inventory.demand_driven.case_pack.rule` | When orders round up to whole cases (`CasePackQty`): `max_weeks` only when a case is at most `max_weeks` of demand; `always`; `never`; `min_order` orders at least the smaller of a case and `max_weeks` of demand. | `max_weeks` |
+| `inventory.demand_driven.case_pack.max_weeks` | Weeks of demand used by `max_weeks` and `min_order`. | `8` |
+| `inventory.demand_driven.lead_time` | `fractional` uses `LeadTimeDays` exactly (an order can arrive one month or the next); `whole_months` rounds it. | `fractional` |
+| `inventory.demand_driven.order_outcomes` | Share of orders arriving on time and one month late; the rest are missed. `on_time + late` must not exceed 1. | `{ on_time: 0.90, late: 0.08 }` |
+| `inventory.demand_driven.seasonality` | `shared` plans with the same seasonality table Sales uses; `none` ignores seasonality. | `shared` |
+| `inventory.demand_driven.stocking.pool_below_units_per_month` | Product-warehouse pairs selling less than this (trailing 12 months, reviewed every January) are stocked at one hub warehouse per product and pool instead of locally. `0` stocks every pair locally. | `1.0` |
+| `inventory.demand_driven.stocking.pool_scope` | Pool for slow pairs: `continent` (hub = the continent's largest warehouse), `country`, or `product` (one hub across all physical warehouses). The online warehouse is always its own pool. | `continent` |
+| `inventory.demand_driven.stocking.activation_demand_months` | A stock point opens once it has demand in this many of the last 12 months. | `3` |
+| `inventory.demand_driven.publish_policy_columns` | Add `QuantityOrdered`, `ShortageQuantity`, `ReorderPointQuantity` and `OrderUpToQuantity` to InventorySnapshot (and to the SQL scripts and Power BI project). | `true` |
+
 ---
 
 > **SQL identifier casing is chosen at import, not generation.** The generated

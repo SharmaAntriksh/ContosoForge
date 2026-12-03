@@ -137,6 +137,11 @@ def inventory_metrics(inv: pd.DataFrame) -> dict:
         "inv_stockout_rate": float(inv.StockoutFlag.astype(bool).mean()),
         "inv_reorder_flag_rate": float(inv.ReorderFlag.astype(bool).mean()),
         "inv_snapshot_day_values": ",".join(map(str, sorted(inv.SnapshotDate.dt.day.unique()))),
+        # Demand-driven model only (its policy columns).
+        **({"inv_unit_fill_rate": float(1 - inv.ShortageQuantity.sum() / inv.QuantitySold.sum())}
+           if "ShortageQuantity" in inv.columns else {}),
+        **({"inv_order_rate": float((inv.QuantityOrdered > 0).mean())}
+           if "QuantityOrdered" in inv.columns else {}),
     }
 
 

@@ -20,6 +20,7 @@ from scripts.realism.common import (
     default_work_root,
     isolated_config,
     parse_sets,
+    read_jsonl,
     reset_run_dir,
 )
 from scripts.realism.evaluate_bands import evaluate, load_bands, summarize, verdict
@@ -55,8 +56,9 @@ from scripts.realism.semantics_reference import (
     inventory_policy_metrics,
     return_maturity_metrics,
     subcategory_coverage,
+    taxonomy_attainment_metrics,
 )
-from scripts.realism.sensitivity_matrix import matrix_specs
+from scripts.realism.sensitivity_matrix import MODERN_OVERRIDES, matrix_specs
 
 
 # ── isolation ───────────────────────────────────────────────────────
@@ -131,15 +133,19 @@ def test_apply_overrides_dotted_paths():
 def test_matrix_specs_match_stored_results():
     specs = matrix_specs()
     names = [n for n, _, _ in specs]
-    assert len(names) == 45 and len(set(names)) == 45
+    assert len(names) == 58 and len(set(names)) == 58
     groups = pd.Series([g for _, g, _ in specs]).value_counts().to_dict()
-    assert groups == {"P": 12, "S": 12, "T": 13, "V": 2, "D": 3, "C": 2, "I": 1}
+    assert groups == {"P": 12, "S": 12, "T": 13, "V": 2, "D": 3, "C": 2, "I": 1, "M": 13}
+    stored = {row["name"] for row in read_jsonl(REPO_ROOT / "docs/realism/results/sensitivity_matrix.jsonl")}
+    assert stored == set(names)
     # One axis at a time: promotions-only specs pin the base seed and vice versa.
     for name, group, ov in specs:
         if group == "P":
             assert ov["defaults.seed"] == 42 and "promotions.seed" in ov
         if group == "S":
             assert ov["promotions.seed"] == 42
+        if group == "M":
+            assert {k: v for k, v in ov.items() if k != "defaults.seed"} == MODERN_OVERRIDES
 
 
 def _promotions():
@@ -327,10 +333,10 @@ def test_inventory_policy_unit_and_cost_turnover_differ_by_mix():
 # ── provisional realism bands (Phase 5a) ────────────────────────────
 
 
-def _stored_verdicts():
-    from scripts.realism.common import read_jsonl
+def _stored_verdicts(modern: bool = False):
     spec = load_bands()
     rows = read_jsonl(REPO_ROOT / "docs/realism/results/sensitivity_matrix.jsonl")
+    rows = [r for r in rows if (r["group"] == "M") == modern]
     return evaluate(rows, spec), spec
 
 
@@ -361,6 +367,14 @@ def test_bands_reproduce_legacy_verdicts_from_stored_matrix():
     # ReorderFlag: every run outside. Returns: every run inside.
     assert _names(v, "reorder_flag_rate", "inside") == set()
     assert _names(v, "return_rate_deviation", "outside") == set()
+
+
+def test_modern_matrix_runs_are_inside_every_band():
+    """Group M (both modern models, seeds 1-12 and 42) meets every provisional band."""
+    v, spec = _stored_verdicts(modern=True)
+    assert v.name.nunique() == 13
+    assert {b["id"] for b in spec["bands"]} == set(v.band)
+    assert set(v.verdict) == {"inside"}
 
 
 def test_band_verdict_bounds_are_inclusive_and_blank_is_na():
@@ -542,3 +556,26 @@ def test_realized_discount_caps_and_snaps():
     # 407.22 floors to the 25 step = 400.
     assert realized_discount(lines, keys, cal).tolist() == [30.0, 40.0, 4.0, 400.0]
     assert realized_discount(lines, np.full(4, NO_DISCOUNT_KEY), cal).tolist() == [0.0] * 4
+
+
+def test_taxonomy_attainment_metrics():
+    """Cap share per category, sale-cohort return threshold, trailing-12m assortment."""
+    category = pd.DataFrame({"CategoryKey": [1, 2], "Category": ["A", "B"], "MaxDiscountPct": [0.10, 0.50]})
+    subcategory = pd.DataFrame({"SubcategoryKey": [10, 20], "CategoryKey": [1, 2],
+                                "ReturnRateThresholdPct": [0.05, 0.05], "TargetAssortmentSize": [2, 2]})
+    products = pd.DataFrame({"ProductKey": [1, 2, 3], "ProductID": [1, 2, 3], "SubcategoryKey": [10, 10, 20]})
+    s = pd.DataFrame({
+        "OrderNumber": [1, 1, 2, 3], "OrderLineNumber": [1, 2, 1, 1], "ProductKey": [1, 2, 3, 3],
+        "OrderDate": pd.to_datetime(["2025-06-01", "2025-06-01", "2024-01-01", "2025-06-01"]),
+        "Quantity": [10, 10, 10, 10], "UnitPrice": [100.0] * 4, "DiscountAmount": [20.0, 0.0, 20.0, 0.0],
+    })
+    r = pd.DataFrame({"OrderNumber": [2, 2], "OrderLineNumber": [1, 1], "ReturnQuantity": [1, 1]})
+    m = taxonomy_attainment_metrics(s, r, products, subcategory, category, pd.Timestamp("2025-12-31"))
+    # A: one of two lines over its 10% cap; B: 20% is under its 50% cap.
+    assert m["over_cap_share_max"] == 0.5 and m["over_cap_share_max_category"] == "A"
+    assert m["over_cap_share_min"] == 0.0 and m["over_cap_share_min_category"] == "B"
+    # Subcategory 20: 2 of 20 units returned (10% > 5%); by sale year 2024 has 1, 2025 none.
+    assert m["return_threshold_exceeded"] == 1
+    assert (m["return_threshold_exceeded_year_min"], m["return_threshold_exceeded_year_max"]) == (0, 1)
+    # Trailing 12 months: subcategory 10 sells 2 products (meets 2), 20 sells 1.
+    assert m["assortment_target_met"] == 1 and m["subcategories"] == 2

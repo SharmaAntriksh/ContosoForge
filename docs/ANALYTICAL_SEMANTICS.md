@@ -239,6 +239,55 @@ against 8% at monthly grain for the same seed.
   rows (in all 45 runs of the sensitivity matrix, to four decimals). It carries
   no signal in legacy output.
 
+### Demand-driven model (`inventory.model: demand_driven`)
+
+The opt-in model ([design](INVENTORY_MODEL_DESIGN.md)) keeps the grain, date
+and additivity rules above and changes what the rows mean in these ways:
+
+- **Stock points, not every selling pair.** A row's warehouse is where the
+  product is stocked. Each January (and in the first month) a product-warehouse
+  pair that sold under `stocking.pool_below_units_per_month` over the trailing
+  12 months is served from its continent's hub (the largest warehouse), so the
+  hub's `QuantitySold` includes the slow pairs' demand. A stock point opens
+  once it has demand in 3 of the last 12 months, and products leave when they
+  fall outside `abc_filter` at a review. ABC classes are ranked each review
+  from demand observed so far.
+- **Balance identity on every row.** previous `QuantityOnHand` +
+  `QuantityReceived` − `ShrinkageQuantity` − `QuantitySold` +
+  `ShortageQuantity` = `QuantityOnHand`, where the previous balance is 0 when
+  the stock point had no row in the previous period. Opening stock arrives as a
+  receipt. When a review retires a stock point, its stock and open orders move
+  to the product's stock point in the same pool and show there as
+  `QuantityReceived`.
+- **No look-ahead.** Forecasts, safety stock, ABC classes and pooling use only
+  months already observed; changing later demand leaves earlier rows unchanged.
+- **Flags.** `ReorderFlag` means the inventory position (on hand + on order)
+  was at or below `ReorderPointQuantity`; an order was placed when
+  `QuantityOrdered > 0` (10% of orders are late or missed, so a placed order
+  does not always arrive on time). `StockoutFlag` is true exactly when
+  `ShortageQuantity > 0`, and `DaysOutOfStock > 0` exactly then.
+- **Quarterly grain.** Balances (`QuantityOnHand`, `QuantityOnOrder`,
+  `ReorderPointQuantity`, `OrderUpToQuantity`) take the last month of the
+  quarter; flows, including `QuantityOrdered` and `ShortageQuantity`, sum. The
+  legacy `QuantityOnOrder` defect does not apply.
+- **Single-process and parallel output are identical.**
+
+| Extra column | Kind | Meaning |
+|---|---|---|
+| `QuantityOrdered` | Flow | Units ordered at the end of the period (0 when no order or the order was missed) |
+| `ShortageQuantity` | Flow | Demand not covered by stock; `QuantitySold` still records the full demand |
+| `ReorderPointQuantity` | Policy level | Order when the inventory position is at or below this |
+| `OrderUpToQuantity` | Policy level | Target inventory position after ordering (the service-level quantile of demand over lead time plus one month) |
+
+The extra columns are published when `publish_policy_columns` is true (the
+default); the SQL scripts and the Power BI project include them only then.
+
+At the reference run (seed 42, full catalog, 1M rows): 863,015 rows over
+32,396 stock points; coverage 128 days (2.6× the 49.7-day median warehouse
+target); stockouts in 3.6% of rows (unit fill rate 94%); `ReorderFlag` 30%.
+Coverage by year ranges from 104 to 155 days. Stock points selling under one
+unit a month stock out least (2%), those selling 3–10 a month most (5.6%).
+
 ### Turnover
 
 | Measure | Definition | Seed 42, median warehouse |
@@ -353,16 +402,35 @@ Measurement rules:
 - `MaxDiscountPct` and the return threshold apply to lines and subcategories;
   `TargetGrossMarginPct` must be weighted by sales when categories are combined.
 
-Calibration (checked-in `config.yaml`, seed 42, 1,003,295 sales rows,
-2021–2025, catalog `all`): 7 of 16 categories meet the margin target; lines over
-the discount cap range from 0% (Clothing & Apparel, cap 0.40) to 11.7% (Food &
-Beverage, cap 0.20); 11 of 85 subcategories exceed the return threshold over the
-full period (10–17 per sale year); 41 of 85 meet the assortment target; at the
-December snapshots the share of stocked subcategories over the coverage target
-falls from 78/80 (2021) to 36/80 (2025); 6.7% of sold products are past their
-clearance threshold at 2025-12-31 (11.5% at 2023-03-31). Margin attainment is
-measured on nominal amounts summed across currencies (see
+Calibration at the two reference datasets (checked-in `config.yaml`, seed 42,
+1,003,295 sales rows, 2021–2025, catalog `all`). **Legacy** has both models
+`legacy`; **modern** adds `inventory.model: demand_driven` and
+`promotions.model: planned_calendar` (annual count basis). The expectations are
+pinned in `tests/golden/reference_legacy.json` and
+`tests/golden/reference_modern.json`; the figures below are in
+`docs/realism/results/semantics_reference.jsonl`.
+
+| Measure | Legacy | Modern |
+|---|---|---|
+| Categories meeting the margin target | 7 of 16 | 6 of 16 |
+| Overall gross margin | 25.2% | 25.7% |
+| Discount rate (lowest–highest year) | 6.6% (3.6–9.5%) | 6.0% (4.6–7.7%) |
+| Lines over the discount cap, lowest category | 0% (Clothing & Apparel, cap 0.40) | 0% (Clothing & Apparel) |
+| Lines over the discount cap, highest category | 11.7% (Food & Beverage, cap 0.20) | 11.8% (Office & Stationery) |
+| Subcategories over the return threshold, full period (per sale year) | 11 of 85 (10–17) | 9 of 85 (11–16) |
+| Subcategories meeting the assortment target | 41 of 85 | 41 of 85 |
+| Stocked subcategories over the coverage target, December 2021 → 2025 | 78/80 → 36/80 | 14/85 → 7/85 (peak 42/84 in 2022) |
+| Sold products past their clearance threshold at 2025-12-31 | 6.7% (11.5% at 2023-03-31) | 6.5% |
+
+Margin attainment is measured on nominal amounts summed across currencies (see
 [Totals and ratios across currencies](#totals-and-ratios-across-currencies)).
+
+Seed 42 is a favourable run for margin under legacy: its promotion schedule has
+the lowest discount rate of 13 seeds, and across seeds 1–12 a median of 1
+category meets its margin (0–3). Under the modern models the median is 10
+(7–14), so seed 42 is the less favourable modern run. The modern models also
+narrow the spread across seeds (see the
+[realism README](realism/README.md#reference-datasets)).
 
 Targets are calibrated to the **legacy** generator, which holds about five to
 seven months of stock and sells most products every week, so coverage targets
@@ -370,9 +438,10 @@ are long and clearance thresholds short by retail standards. The generated
 `TargetStockCoverageDays` span 120–320 days (20 distinct values, median 165),
 against a warehouse unit-turnover target of about 49 days. The excess stock
 comes from legacy replenishment rounding every order up to a whole case on thin
-per-pair demand; it is not a property of the targets. If the inventory model
-changes, the targets are reassessed as a separate decision
-([roadmap](GENERATOR_REALISM_ROADMAP.md), Phase 6).
+per-pair demand; it is not a property of the targets. Under the demand-driven
+model, which holds about four months, most stocked subcategories sit under
+their coverage target. Whether to recalibrate the targets is a separate
+decision ([roadmap](GENERATOR_REALISM_ROADMAP.md), Phase 6).
 
 Attainment depends on the run. Overall margin shifts with the seed (seed 7 sits
 about 2 points lower in every category, so only 1 of 16 categories meets its

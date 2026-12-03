@@ -6,7 +6,9 @@ and the generator realism assessment. Evidence for every number here is in
 `scripts/realism/`.
 
 Status: Phases 1, 2 and 5a are complete; the Phase 3a and 4a designs are approved
-(2026-12-03); 4b is implemented and awaits review; 3b can start. Phases 5b and 6 are proposals. No inventory or
+(2026-12-03); 3b and 4b are accepted (2026-12-03, 3b with its 3.6% reference
+stockout rate); 5b is implemented and awaits review of the new baselines.
+Phase 6 is a proposal. No inventory or
 promotion generation algorithm changes until its own design (Phase 3a, 4a) is
 reviewed.
 
@@ -38,10 +40,10 @@ reviewed.
 | 2 | Analytical semantics corrections | No (docs, model descriptions) | 1 | Done |
 | 5a | Test framework foundation: tier labels, legacy inventory/promotion fingerprints, matrix bands | No | 1 | Done |
 | 3a | Inventory design document ([design](INVENTORY_MODEL_DESIGN.md)) | No | 1, 2 | Approved |
-| 3b | Opt-in demand-driven inventory model | Only when enabled | 3a, 5a | Acceptance criteria below |
+| 3b | Opt-in demand-driven inventory model | Only when enabled | 3a, 5a | Accepted |
 | 4a | Promotion design document ([design](PROMOTION_MODEL_DESIGN.md)) | No | 1, 2 | Approved |
-| 4b | Opt-in planned-calendar promotion model | Only when enabled | 4a, 5a | Implemented; awaiting review |
-| 5b | Modern reference datasets and tier-4/5 expectations | No legacy change | 3b and/or 4b | Review of new baselines |
+| 4b | Opt-in planned-calendar promotion model | Only when enabled | 4a, 5a | Accepted |
+| 5b | Modern reference datasets and tier-4/5 expectations | No legacy change | 3b and/or 4b | Implemented; review of new baselines |
 | 6 | Taxonomy target reassessment | Possibly targets | 5b | Policy review |
 
 3 and 4 are independent and can proceed in parallel once 5a is in place. The
@@ -245,7 +247,56 @@ and files stay identical. This needs conditional schemas in
 already varies its schema with `skip_order_cols`; the design must confirm that
 pattern extends to InventorySnapshot.
 
-### 3b. Implementation (after 3a review)
+### 3b. Implementation (accepted)
+
+**Outcome.**
+
+- `inventory.model: demand_driven` is opt-in; `legacy` stays the default and
+  its fingerprints are unchanged. The model is in
+  `src/facts/inventory/demand_driven.py`; `runner.py` dispatches by model and
+  partitions the parallel path by product. Everything that spans products
+  (pooled dispersion, ABC ranking, pooling routes) is computed once from demand
+  in `build_inputs`, and every random draw is `hash_u01(seed salt, stock point,
+  month)`, so single-process and parallel output are identical.
+- The four policy columns are in `STATIC_SCHEMAS` as a superset;
+  `get_inventory_snapshot_schema` drops them unless the run publishes them, so
+  the DDL follows the run's model. The Power BI step is the reverse of the
+  planned pruning: templates keep the legacy 11 columns and packaging adds the
+  four column blocks (and CSV type entries) to `Inventory.tmdl` only when the
+  packaged data has them, so legacy projects are copied byte for byte. The SQL
+  Server verification procedure checks the balance identity and the flag rules
+  when the columns exist.
+- `tests/test_inventory_demand_driven.py`: tier 1 (identity with gaps, non-negative
+  quantities, flag rules, quarterly = aggregate of monthly, stock moved at
+  reviews reappears as receipts), tier 2 (single vs parallel and 1 vs 4
+  workers identical; product partitions reproduce the whole; perturbing demand
+  after a month leaves earlier rows unchanged), plus DDL, Power BI and config
+  validation.
+- At the reference run (seed 42, full catalog, 1M rows), inventory takes 2.9 s
+  on 8 workers: 863,015 rows, 32,396 stock points, coverage 128 days (2.58×),
+  `ReorderFlag` 30%, unit fill rate 94%, coverage by year 104–155 days. The
+  balance identity holds on every row.
+- Stockouts are 3.6%, below the design's provisional 5–8% band (within the
+  original 3–15%). The prototype replayed the legacy pair set; the
+  implementation opens a stock point after 3 demand months and ranks ABC each
+  year, which adds slow stock points (22% of rows, 2% stockouts). The approved
+  service levels are kept; lowering them trades coverage for stockouts.
+- Decisions taken during implementation:
+  - The prior's warehouse share is the warehouse's share of stores; expected
+    units per line are E[clip(Poisson(λ), min, max)] from `models.quantity`.
+  - The hub is per pool, not per product: the pool's highest-capacity
+    warehouse. A stock point's opening receipt tops it up to the order-up-to
+    level and is not rounded to cases.
+  - A retired stock point's units go to the stock point its own demand now
+    uses, else the product's busiest stock point in the pool that past demand
+    justifies; with `abc_filter` a product leaving the filter takes its stock
+    out of the fact.
+  - The reorder point uses next month's seasonal demand.
+- Tier 5 (done with 5b): across seeds 1–12 the coverage spread is 8.5 days
+  against 27.5 for legacy and the stockout-rate spread 0.4 points against 1.0.
+
+**Plan as approved.**
+
 
 | Item | Detail |
 |---|---|
@@ -318,7 +369,7 @@ from them (`ReturnNetPrice`, Budget amounts, customer value aggregates).
 Complaints reference order lines and are expected to be unaffected; the design
 confirms this with a run.
 
-### 4b. Implementation (implemented, awaiting review)
+### 4b. Implementation (accepted)
 
 **Outcome.**
 
@@ -349,8 +400,9 @@ confirms this with a run.
     Sales columns once, as expected above: the legacy step draws from the
     chunk stream. Replaying those draws in a test run left only
     `PromotionKey`, `DiscountAmount` and `NetPrice` different.
-- Not yet done: the tier-5 across-seed spread check, which runs over seed
-  sweeps outside the unit suite and belongs with 5b.
+- Tier 5 (done with 5b): across seeds 1–12 the discount-rate spread is 2.6
+  points against 1.8 for legacy (at least half required), and the median
+  within-run year range falls from 4.3 to 1.3 points (worst 9.6 to 3.3).
 
 **Plan as approved.**
 
@@ -436,6 +488,43 @@ Legacy is expected to fail some tier-3 bands; that is the reason for the modern
 models, not a regression.
 
 ### 5b. Reference datasets
+
+**Outcome.**
+
+- The modern reference `M42` and the seed sweep `M01`–`M12` are group M of the
+  sensitivity matrix (`MODERN_OVERRIDES` in `sensitivity_matrix.py`); the
+  stored matrix has 58 rows. A fresh legacy `T42` reproduced its stored row
+  exactly, so the legacy reference is unchanged.
+- Expectation files: `tests/golden/reference_legacy.json` and
+  `tests/golden/reference_modern.json`, built by
+  `scripts/realism/reference_expectations.py write`. Tier 4 is the reference
+  run's metrics (counts exact, ratios to a relative 1e-6); tier 5 is each
+  metric's distribution over seeds 1–12.
+- Modern fingerprints: `tests/_snapshots/inventory_demand_driven_fingerprints.json`
+  (monthly, quarterly, monthly without policy columns) and the
+  `planned_promotions/*` cells added to `sales_fact_fingerprints.json` in 4b.
+- `tests/test_reference_expectations.py`: tier-4 tests for both references
+  (files match the stored results, overrides, both configs validate, approved
+  properties) and the tier-5 acceptance checks of 3b and 4b. With
+  `CONTOSOFORGE_REFERENCE_CHECK=1` it regenerates both references (about 40
+  seconds); both matched.
+- Every modern matrix run is inside every provisional tier-3 band; legacy is
+  outside on the year range, coverage and `ReorderFlag` (unchanged).
+- `semantics_reference.py` also records taxonomy attainment (discount cap,
+  return threshold, assortment); the calibration section of
+  `ANALYTICAL_SEMANTICS.md` shows legacy and modern side by side. At seed 42
+  modern meets the margin target in 6 of 16 categories (legacy 7), but across
+  seeds 1–12 the median is 10 (legacy 1): seed 42 is the most favourable legacy
+  schedule.
+- Decisions taken during implementation:
+  - Spread is the range over the 12 seeds. Coverage levels differ between the
+    models, so the coverage check is also made relative to the median; both
+    pass.
+  - The unit suite reads the stored results and runs no pipeline; full
+    regeneration is opt-in and the sweep stays in the matrix.
+
+**Plan as approved.**
+
 
 - **Legacy reference:** seed 42, full catalog, checked-in config, both models
   `legacy`. Its tier-4 expectations are the current calibration (for example 7 of
