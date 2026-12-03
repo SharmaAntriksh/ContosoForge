@@ -315,10 +315,12 @@ class TestNewNormalizers:
         assert result["num_stores"] == 100
         assert isinstance(result["num_stores"], int)
 
-    def test_promotions_negative_bucket_raises(self):
-        from src.engine.config.config import normalize_promotions_config
-        with pytest.raises(ConfigError, match="non-negative"):
-            normalize_promotions_config({"num_seasonal": -1})
+    def test_promotions_negative_rate_raises(self):
+        from pydantic import ValidationError as PydanticValidationError
+
+        from src.engine.config.config_schema import PromotionsConfig
+        with pytest.raises(PydanticValidationError):
+            PromotionsConfig.model_validate({"annual_rates": {"seasonal": -1}})
 
     def test_region_mix_unknown_raises(self):
         from src.engine.config.config import _expand_region_mix

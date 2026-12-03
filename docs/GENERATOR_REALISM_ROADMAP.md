@@ -14,6 +14,13 @@ reviewed.
 
 ## Approved decisions
 
+> **Superseded in part (2026-12-03, Phase 7).** After Phase 6 the project
+> dropped backward compatibility: the legacy inventory and promotion models
+> were removed and the modern models are the only ones. The decisions below
+> about legacy preservation, opt-in switches and legacy count parameters
+> describe Phases 1–6 and no longer apply; see
+> [Phase 7](#phase-7--single-model-legacy-removed).
+
 - Keep all 11 taxonomy attributes, their fixed business policies and the
   product-dependent target definitions. No per-seed recalibration.
 - Legacy generator behavior and existing reference fingerprints are preserved.
@@ -44,7 +51,8 @@ reviewed.
 | 4a | Promotion design document ([design](PROMOTION_MODEL_DESIGN.md)) | No | 1, 2 | Approved |
 | 4b | Opt-in planned-calendar promotion model | Only when enabled | 4a, 5a | Accepted |
 | 5b | Modern reference datasets and tier-4/5 expectations | No legacy change | 3b and/or 4b | Implemented; review of new baselines |
-| 6 | Taxonomy target reassessment | Possibly targets | 5b | Policy review |
+| 6 | Taxonomy target reassessment | Coverage targets (K5) | 5b | Adopted |
+| 7 | Single model: legacy inventory and promotions removed | Yes (every run uses the modern models) | 6 | Done |
 
 3 and 4 are independent and can proceed in parallel once 5a is in place. The
 design phases (3a, 4a) add only a design document under `docs/` and change no
@@ -201,7 +209,7 @@ Findings while checking the numbers:
 
 **Outcome.** [Demand-driven inventory model: design](INVENTORY_MODEL_DESIGN.md),
 with evidence from `scripts/realism/inventory_policy_prototype.py` on five
-datasets (`docs/realism/results/inventory_policy_prototype_*`). It recommends an
+datasets (`docs/realism/results/legacy/inventory_policy_prototype_*`). It recommends an
 option for every item below and amends 3b. Three expectations in this section
 did not hold:
 
@@ -319,7 +327,7 @@ pattern extends to InventorySnapshot.
 **Outcome.** [Planned-calendar promotion model: design](PROMOTION_MODEL_DESIGN.md),
 with evidence from `scripts/realism/promotion_calendar_prototype.py` on the
 reference run and a 2-year run, 13 promotion seeds each
-(`docs/realism/results/promotion_calendar_prototype_*`). It recommends an
+(`docs/realism/results/legacy/promotion_calendar_prototype_*`). It recommends an
 option for every item below and amends 4b. Four expectations in this section
 did not hold:
 
@@ -550,6 +558,21 @@ models, not a regression.
 
 ## Phase 6 — Taxonomy target reassessment
 
+**Outcome (2026-12-03): K5 adopted.** With the legacy models removed
+(Phase 7) the coverage target is calibrated to the only inventory model.
+`TAXONOMY_COVERAGE_BASE_DAYS` is now Consumables 105, Softlines 125,
+Accessories 125, Media & Games 125, Electronics 130, Leisure & Hardlines 130,
+Home Durables 145, and the lead-time multiplier is 1 (was 4). Generated targets
+span 110–175 days (median 135). Re-measured at seeds 1–12
+(`docs/realism/results/taxonomy_*`): a median 49% of stocked
+subcategory-Decembers sit over target (44–54% by seed; 92% in 2022, 12% in
+2025), against 24% under the previous table. The other targets are unchanged:
+a median 10 of 16 categories meet margin, 11 of 85 subcategories exceed the
+return threshold, 43.5 of 85 meet the assortment target, and 6.5% of sold
+products are past their clearance threshold. The measurement below is the
+two-model analysis that led to the decision (results archived in
+`docs/realism/results/legacy/`).
+
 **Measurement (2026-12-03).** `scripts/realism/taxonomy_attainment.py` ran
 both models at seeds 1–12 and 42 (`taxonomy_attainment*` results). Medians
 over seeds 1–12:
@@ -595,6 +618,52 @@ enrichment, with legacy attainment documented rather than recalibrated.
 | Tests and acceptance | Policy-table and derivation tests; attainment under each reference recorded, with mixed attainment as a tier-4 property of the reference only |
 | Performance | None |
 | Rollback | Revert the policy-table commit |
+
+---
+
+## Phase 7 — Single model (legacy removed)
+
+**Decision (2026-12-03).** Backward compatibility is not a goal for this
+project, so keeping two inventory and two promotion models only doubled the
+configuration, tests and documentation. The legacy models were removed and the
+modern models are the only ones.
+
+**Outcome.**
+
+- Inventory: `src/facts/inventory/engine.py` and the legacy runner path are
+  gone; the demand-driven settings sit directly under `inventory:` (no
+  `inventory.model`, no `demand_driven:` block). Legacy-only keys
+  (`min_demand_months`, `reorder_compliance`, `abc_stock_multiplier`, the
+  supply-chain simulation) were removed. The policy columns are part of the
+  schema whenever `publish_policy_columns` is true.
+- Promotions: the bucket generator and `scale.promotions` are gone. The
+  calendar settings sit directly under `promotions:`; rates are always per year
+  (`promotions.annual_rates`; no `count_basis`). `PromotionCategoryScope` is
+  always published, and promotions always depend on products.
+  `skip_order_cols=true` with `sales_output='sales'` is now rejected, since
+  promotions are assigned per order.
+- `--promotions N` (CLI) and the web UI's "Promotions / year" set campaign
+  promotions per year, scaling the six campaign rates and keeping their mix.
+  Guided presets no longer set a promotion count: annual rates do not depend on
+  the horizon.
+- Tests and baselines: the legacy fingerprints, the legacy reference and the
+  prototype tests were removed. The sales `default` cells now equal the former
+  `planned_promotions` cells byte for byte, and every matrix `T` run equals
+  the former `M` run, so removing the legacy code did not change the modern
+  output. The demand-driven inventory fingerprints were re-recorded because
+  their fixture had used legacy promotions; the promotions fingerprints now pin
+  the planned calendar and its scope bridge.
+- Single reference `T42` (`tests/golden/reference.json`); the tier-5
+  acceptance checks compare with the retired legacy spreads, frozen in
+  `reference_expectations.py`. The matrix has 45 runs; all are inside every
+  band except the 250K-row run (`V1`), which is documented and pinned.
+- Fixed while re-baselining: a partial first or last month received a full
+  month's sales volume (a range starting on 31 January put all of January's
+  orders on one day and could overflow the order-number band). Months are now
+  weighted by the share of their days in range; month-aligned ranges are
+  unchanged.
+- The two-model results are archived in `docs/realism/results/legacy/`; the
+  prototype scripts are in the git history up to commit `0335a17`.
 
 ---
 

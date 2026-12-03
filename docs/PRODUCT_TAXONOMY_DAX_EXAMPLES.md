@@ -538,8 +538,8 @@ RETURN
 On 2025-12-31 this reads the December snapshot (dated 2025-12-01); on
 2025-12-15 it reads November's. Reading `SnapshotDate` as the as-of date would
 shift every balance one month early. At quarterly grain the period is the
-quarter, and `QuantityOnOrder` is summed over the quarter's months by the
-legacy model, so do not use it there.
+quarter: balances (`QuantityOnHand`, `QuantityOnOrder`) are the quarter's last
+month and flows (`QuantitySold`, `QuantityReceived`) are summed over it.
 
 So take the demand from `Inventory[QuantitySold]`, not from `Sales`. The
 measure below is the **subcategory coverage** of the three coverage metrics

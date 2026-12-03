@@ -225,23 +225,25 @@ class TestPipelineOverrides:
         cfg, sales_cfg = _apply_overrides(cfg, sales_cfg, overrides)
         assert cfg.customers.total_customers == 500
 
-    def test_promotions_total_override_distributes_to_buckets(self, base_cfg):
-        """--promotions N must distribute across the eight buckets even when
-        the config leaves them unset (previously the total was ignored)."""
+    def test_promotions_override_scales_campaign_rates(self, base_cfg):
+        """--promotions N sets campaigns per year, keeping the mix between
+        types and leaving full-year programmes alone."""
+        from src.utils.promotion_rates import campaign_keys, campaign_rate_total
+
         cfg = base_cfg.model_copy(deep=True)
-        for k in ("num_seasonal", "num_clearance", "num_limited", "num_flash",
-                  "num_volume", "num_loyalty", "num_bundle", "num_new_customer"):
-            object.__setattr__(cfg.promotions, k, None)
+        rates = cfg.promotions.annual_rates
+        keys = campaign_keys(cfg.promotions)
+        before = {k: float(getattr(rates, k)) for k in keys}
+        programmes = {k: float(getattr(rates, k)) for k in cfg.promotions.programmes}
         sales_cfg = cfg.sales
-        overrides = PipelineOverrides(promotions=40)
+        overrides = PipelineOverrides(promotions=12)
         cfg, sales_cfg = _apply_overrides(cfg, sales_cfg, overrides)
-        bucket_sum = sum(
-            int(getattr(cfg.promotions, k))
-            for k in ("num_seasonal", "num_clearance", "num_limited", "num_flash",
-                      "num_volume", "num_loyalty", "num_bundle", "num_new_customer")
-        )
-        assert bucket_sum == 40
-        assert cfg.promotions.total_promotions == 40
+        assert campaign_rate_total(cfg.promotions) == pytest.approx(12, abs=1e-3)
+        factor = 12 / sum(before.values())
+        for k, v in before.items():
+            assert getattr(cfg.promotions.annual_rates, k) == pytest.approx(v * factor, abs=1e-3)
+        for k, v in programmes.items():
+            assert getattr(cfg.promotions.annual_rates, k) == v
 
     def test_start_date_override(self, base_cfg):
         cfg = base_cfg.model_copy(deep=True)

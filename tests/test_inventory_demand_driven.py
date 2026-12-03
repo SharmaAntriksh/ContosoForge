@@ -1,15 +1,16 @@
-"""Demand-driven inventory model (roadmap Phase 3b, docs/INVENTORY_MODEL_DESIGN.md).
+"""Demand-driven inventory model (docs/INVENTORY_MODEL_DESIGN.md).
 
 Pipeline cells run the real sales stage (which drives inventory) on the small
-``tests/sales_gen.py`` fixture with ``inventory.model: demand_driven``, each
-against its own copy of one dimension set, as in ``test_inventory_snapshot.py``.
+``tests/sales_gen.py`` fixture, each against its own copy of one dimension set:
+inventory writes the volume-based ``ABCClassification`` back into
+``product_profile.parquet``, so a shared copy would leak state between cells.
 Unit tests drive ``build_inputs`` / ``simulate`` directly on synthetic demand
 for causality and stock-point transitions.
-
-The legacy model's byte-identity is enforced by ``test_inventory_snapshot.py``.
 """
 from __future__ import annotations
 
+import contextlib
+import hashlib
 import json
 import os
 import shutil
@@ -21,7 +22,7 @@ import pandas as pd
 import pytest
 
 from src.facts.inventory.demand_driven import (
-    LEGACY_COLUMNS,
+    BASE_COLUMNS,
     POLICY_COLUMNS,
     DemandDrivenParams,
     aggregate_quarterly,
@@ -31,14 +32,66 @@ from src.facts.inventory.demand_driven import (
     simulate,
     subset_inputs,
 )
+import pyarrow.parquet as pq
+
 from tests import sales_gen
-from tests.test_inventory_snapshot import (
-    _STORES,
-    _fingerprint,
-    _inventory_frame,
-    _isolated_version_dir,
-    _parallel_threshold,
-)
+
+_STORES = 12  # enough physical stores for several warehouses
+_MARKER = {"SnapshotDate", "WarehouseKey", "QuantityOnHand", "ReorderFlag"}
+
+
+@contextlib.contextmanager
+def _isolated_version_dir(path: Path):
+    import src.versioning.version_store as vs
+    saved = vs.VERSION_DIR
+    path.mkdir(parents=True, exist_ok=True)
+    vs.VERSION_DIR = path
+    try:
+        yield
+    finally:
+        vs.VERSION_DIR = saved
+
+
+@contextlib.contextmanager
+def _parallel_threshold(value: int | None):
+    """Temporarily lower the pair threshold for the parallel path."""
+    import src.facts.inventory.runner as runner
+    saved = runner._PARALLEL_THRESHOLD
+    if value is not None:
+        runner._PARALLEL_THRESHOLD = value
+    try:
+        yield
+    finally:
+        runner._PARALLEL_THRESHOLD = saved
+
+
+def _load_parquet(root: Path, marker: set[str]) -> pd.DataFrame:
+    files = []
+    for p in Path(root).rglob("*.parquet"):
+        try:
+            if marker <= set(pq.read_schema(p).names):
+                files.append(p)
+        except (OSError, ValueError):
+            continue
+    assert files, f"no parquet with {sorted(marker)} under {root}"
+    return pd.concat([pd.read_parquet(f) for f in sorted(files)], ignore_index=True)
+
+
+def _fingerprint(df: pd.DataFrame, keys: list[str]) -> str:
+    d = df.sort_values(keys, kind="stable").reset_index(drop=True)
+    payload = {
+        "schema": [(str(c), str(d[c].dtype)) for c in d.columns],
+        "rows": int(len(d)),
+        "csv": d.to_csv(index=False, lineterminator="\n"),
+    }
+    return hashlib.sha256(json.dumps(payload, sort_keys=True, default=str).encode("utf-8")).hexdigest()
+
+
+def _inventory_frame(final: Path) -> pd.DataFrame:
+    inv = _load_parquet(final, _MARKER)
+    # Partitioned writers may add Year/Month helper columns; the published
+    # contract is the snapshot columns.
+    return inv.drop(columns=[c for c in ("Year", "Month") if c in inv.columns])
 
 _KEYS = ["ProductKey", "WarehouseKey", "SnapshotDate"]
 _SNAPSHOT_FILE = Path(__file__).parent / "_snapshots" / "inventory_demand_driven_fingerprints.json"
@@ -54,7 +107,7 @@ _CELLS = [
     ("monthly/parallel_w1", "monthly", 1, True, {}),
     ("monthly/parallel_w4", "monthly", 4, True, {}),
     ("quarterly/single_w1", "quarterly", 1, False, {}),
-    ("monthly/no_policy_columns", "monthly", 1, False, {"demand_driven": {"publish_policy_columns": False}}),
+    ("monthly/no_policy_columns", "monthly", 1, False, {"publish_policy_columns": False}),
 ]
 
 
@@ -63,7 +116,7 @@ def _cfg(*, dims, scratch, final, workers, grain, extra=None):
                                  workers=workers, chunk_size=sales_gen.DEFAULT_TOTAL_ROWS)
     cfg["scale"]["stores"] = _STORES
     inv = cfg.setdefault("inventory", {})
-    inv.update({"enabled": True, "grain": grain, "model": "demand_driven"})
+    inv.update({"enabled": True, "grain": grain})
     inv.update(extra or {})
     return cfg
 
@@ -117,7 +170,7 @@ def test_fixture_exercises_the_model(cells):
 @pytest.mark.parametrize("cell", ["monthly/single_w1", "quarterly/single_w1"])
 def test_schema_and_balance_identity(cells, cell):
     inv = cells[cell]
-    assert list(inv.columns) == list(LEGACY_COLUMNS + POLICY_COLUMNS)
+    assert list(inv.columns) == list(BASE_COLUMNS + POLICY_COLUMNS)
     assert not inv.duplicated(_KEYS).any()
     for col in ("QuantityOnHand", "QuantityOnOrder") + _FLOWS + ("QuantityOrdered", "DaysOutOfStock",
                                                                   "ReorderPointQuantity", "OrderUpToQuantity"):
@@ -151,9 +204,9 @@ def test_quarterly_is_the_monthly_aggregate(cells):
 
 def test_policy_columns_can_be_withheld(cells):
     narrow = cells["monthly/no_policy_columns"]
-    assert list(narrow.columns) == list(LEGACY_COLUMNS)
+    assert list(narrow.columns) == list(BASE_COLUMNS)
     full = cells["monthly/single_w1"]
-    pd.testing.assert_frame_equal(narrow, full[list(LEGACY_COLUMNS)])
+    pd.testing.assert_frame_equal(narrow, full[list(BASE_COLUMNS)])
 
 
 @pytest.mark.tier2_determinism
@@ -294,6 +347,19 @@ def test_pooling_moves_slow_pairs_to_hubs(cells):
     assert pooled.QuantityOnHand.sum() < unpooled.QuantityOnHand.sum()
 
 
+def test_warehouse_shrinkage_target_sets_the_shrink_rate(cells, tmp_path):
+    dims = tmp_path / "dims"
+    shutil.copytree(cells["_dims"], dims)
+    wh = pd.read_parquet(dims / "warehouses.parquet")
+    wh["TargetShrinkageRatePct"] = np.arange(len(wh), dtype=np.float64) + 0.5
+    wh.to_parquet(dims / "warehouses.parquet", index=False)
+    params = _params()
+    inputs = build_inputs(_synthetic_demand(dims), dims, _CFG, params)
+    expected = {int(k): (i + 0.5) / 100.0 for i, k in enumerate(wh.WarehouseKey)}
+    assert {k: v for k, v in inputs["shrink_rate_wk"].items() if k in expected} == pytest.approx(
+        {k: expected[k] for k in inputs["shrink_rate_wk"] if k in expected})
+
+
 def test_seed_changes_order_outcomes(cells):
     dims = cells["_dims"]
     demand = _synthetic_demand(dims)
@@ -346,19 +412,18 @@ def test_config_validation(bad):
     from src.engine.config.config_schema import InventoryConfig
 
     with pytest.raises(ValueError):
-        InventoryConfig.model_validate({"model": "demand_driven", "demand_driven": bad})
+        InventoryConfig.model_validate(bad)
 
 
 # ----------------------------------------------------------------------
-# Published schema: DDL and Power BI follow the run's model
+# Published schema: DDL and Power BI follow publish_policy_columns
 # ----------------------------------------------------------------------
 
 @pytest.mark.parametrize("inventory,expected", [
-    ({"enabled": True}, False),
-    ({"enabled": True, "model": "demand_driven"}, True),
-    ({"enabled": True, "model": "demand_driven", "demand_driven": {"publish_policy_columns": False}}, False),
+    ({"enabled": True}, True),
+    ({"enabled": True, "publish_policy_columns": False}, False),
 ])
-def test_ddl_follows_inventory_model(tmp_path, inventory, expected):
+def test_ddl_follows_policy_column_setting(tmp_path, inventory, expected):
     from src.engine.config.config_schema import AppConfig
     from src.tools.sql.generate_create_table_scripts import generate_all_create_tables
     from src.utils.static_schemas import get_inventory_snapshot_schema, inventory_policy_columns
@@ -373,7 +438,7 @@ def test_ddl_follows_inventory_model(tmp_path, inventory, expected):
     for col in POLICY_COLUMNS:
         assert (f"[{col}]" in block) is expected, col
     names = [c for c, _ in get_inventory_snapshot_schema(expected)]
-    assert names == list(LEGACY_COLUMNS + (POLICY_COLUMNS if expected else ()))
+    assert names == list(BASE_COLUMNS + (POLICY_COLUMNS if expected else ()))
 
 
 def _write_inventory_data(final: Path, file_format: str, columns) -> None:
@@ -395,7 +460,7 @@ def test_power_bi_declares_policy_columns_only_when_published(tmp_path, file_for
     source = next(template.glob("*.SemanticModel")) / "definition" / "tables" / "Inventory.tmdl"
     for publish in (False, True):
         final = tmp_path / f"{file_format}-{sales_output}-{publish}"
-        _write_inventory_data(final, file_format, LEGACY_COLUMNS + (POLICY_COLUMNS if publish else ()))
+        _write_inventory_data(final, file_format, BASE_COLUMNS + (POLICY_COLUMNS if publish else ()))
         attach_pbip_project(final, template, pbip_dst_name="Project")
         tmdl = next((final / "Project").glob("*.SemanticModel")) / "definition" / "tables" / "Inventory.tmdl"
         if not publish:

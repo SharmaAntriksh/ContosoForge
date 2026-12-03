@@ -263,26 +263,6 @@ def _distribute_scale(cfg: Dict[str, Any]) -> Dict[str, Any]:
             else:
                 sec.setdefault("num_products", prod_scale)
 
-    # Promotions: { seasonal: N, clearance: N, limited: N }
-    promos = scale.get("promotions")
-    if isinstance(promos, Mapping):
-        sec = cfg.setdefault("promotions", {})
-        if isinstance(sec, Mapping):
-            _promo_map = {
-                "seasonal": "num_seasonal",
-                "clearance": "num_clearance",
-                "limited": "num_limited",
-                "flash": "num_flash",
-                "volume": "num_volume",
-                "loyalty": "num_loyalty",
-                "bundle": "num_bundle",
-                "new_customer": "num_new_customer",
-            }
-            for scale_key, cfg_key in _promo_map.items():
-                v = promos.get(scale_key)
-                if v is not None:
-                    sec.setdefault(cfg_key, v)
-
     return cfg
 
 
@@ -908,31 +888,6 @@ def normalize_stores_config(cfg: Dict[str, Any]) -> Dict[str, Any]:
     return cfg
 
 
-def normalize_promotions_config(cfg: Dict[str, Any]) -> Dict[str, Any]:
-    """Validate and coerce promotions section."""
-    cfg = dict(cfg)
-    bucket_keys = (
-        "num_seasonal", "num_clearance", "num_limited", "num_flash",
-        "num_volume", "num_loyalty", "num_bundle", "num_new_customer",
-    )
-    for k in bucket_keys:
-        _coerce_optional_int(cfg, k, "promotions")
-        v = cfg.get(k)
-        if v is not None and v < 0:
-            raise ConfigError(f"promotions.{k} must be non-negative, got {v}")
-    model = str(cfg.get("model", "legacy") or "legacy").strip().lower()
-    if model == "planned_calendar":
-        planned = cfg.get("planned_calendar")
-        basis = planned.get("count_basis") if isinstance(planned, Mapping) else None
-        if basis is None:
-            raise ConfigError(
-                "promotions.planned_calendar.count_basis is required when "
-                "promotions.model is planned_calendar: use 'annual' (per-year "
-                "rates) or 'total' (scale.promotions counts over the horizon)"
-            )
-    return cfg
-
-
 _SECTION_NORMALIZERS.update(
     {
         "sales": normalize_sales_config,
@@ -940,7 +895,6 @@ _SECTION_NORMALIZERS.update(
         "products": normalize_products_config,
         "customers": normalize_customers_config,
         "stores": normalize_stores_config,
-        "promotions": normalize_promotions_config,
     }
 )
 
@@ -972,8 +926,8 @@ def apply_cross_section_rules(cfg: Dict[str, Any]) -> Dict[str, Any]:
     enforce consistency and returns it.
 
     Rules applied:
-    1. Returns are silently disabled when ``skip_order_cols=true`` with
-       ``sales_output='sales'`` because returns need ``OrderNumber``.
+    1. ``skip_order_cols=true`` with ``sales_output='sales'`` is rejected:
+       promotions, returns and complaints need ``OrderNumber``.
     2. Exchange-rate date range is always overridden to match
        ``defaults.dates`` (FX dates cannot be set independently).
     3. Physical store staffing is floored so every store keeps at least one
@@ -981,30 +935,15 @@ def apply_cross_section_rules(cfg: Dict[str, Any]) -> Dict[str, Any]:
     """
     from src.utils.logging_utils import warn as _warn
 
-    sales_cfg = cfg.get("sales")
-
-    # The planned promotion model assigns one promotion per order (it needs
-    # OrderNumber for order conditions, scope and the hashed pick).
-    promo_sec = cfg.get("promotions")
-    if (
-        isinstance(promo_sec, Mapping)
-        and str(promo_sec.get("model", "legacy") or "legacy").strip().lower() == "planned_calendar"
-        and skip_order_blocks_feature(cfg)
-    ):
-        raise ConfigError(
-            "promotions.model: planned_calendar needs order columns; it cannot be "
-            "combined with sales.skip_order_cols=true and sales_output='sales'"
-        )
-
-    # Returns and complaints require order columns
+    # Promotions are assigned one per order (order conditions, category scope
+    # and the hashed pick need OrderNumber), so Sales always keeps its order
+    # columns when it is the only sales table.
     if skip_order_blocks_feature(cfg):
-        for section in ("returns", "complaints"):
-            sec_cfg = cfg.get(section)
-            if isinstance(sec_cfg, Mapping) and bool(sec_cfg.get("enabled", False)):
-                _warn(f"Disabling {section}: skip_order_cols removes order IDs needed by {section}")
-                sec_cfg = dict(sec_cfg)
-                sec_cfg["enabled"] = False
-                cfg[section] = sec_cfg
+        raise ConfigError(
+            "sales.skip_order_cols=true with sales_output='sales' is not supported: "
+            "promotions are assigned per order and need the order columns. Set "
+            "skip_order_cols: false, or use sales_output 'sales_order' or 'both'."
+        )
 
     # Rule 3: FX dates always follow global dates.
     # Also migrate old ``currencies`` key → ``to_currencies`` at raw-dict level

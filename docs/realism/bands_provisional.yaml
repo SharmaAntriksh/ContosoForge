@@ -2,8 +2,8 @@
 #
 # Status: provisional. A band becomes binding only after it is confirmed across
 # the supported configurations. Until then an "outside" verdict is a realism
-# defect to triage, not a build failure. The legacy models are expected to fail
-# some bands; that is the reason for the opt-in modern models.
+# defect to triage, not a build failure. Runs recorded outside a band are listed,
+# with the reason, in docs/realism/README.md.
 #
 # Evaluate stored or new matrix results with:
 #   .venv/Scripts/python.exe scripts/realism/evaluate_bands.py docs/realism/results/sensitivity_matrix.jsonl
@@ -61,7 +61,8 @@ bands:
     metric: inv_reorder_flag_rate
     unit: share of snapshot rows
     max: 0.60
-    rationale: A replenishment requirement that holds in most rows carries no signal.
+    grain: monthly
+    rationale: A replenishment requirement that holds in most rows carries no signal. Quarterly rows flag a quarter if any month needed a reorder, so the band is monthly only.
 
   - id: return_rate_deviation
     metric: return_rate_deviation

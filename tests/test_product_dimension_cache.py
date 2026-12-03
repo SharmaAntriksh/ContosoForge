@@ -20,7 +20,7 @@ def isolate_versions(tmp_path, monkeypatch):
     monkeypatch.setattr(version_store, "VERSION_DIR", versions)
 
 
-def test_force_products_only_invalidates_products_and_suppliers(tmp_path, monkeypatch):
+def test_force_products_invalidates_products_suppliers_and_promotions(tmp_path, monkeypatch):
     invalidated = []
     specs = [replace(spec, run_fn=lambda cfg, path: None) for spec in dimensions_runner.DIM_SPECS]
     monkeypatch.setattr(dimensions_runner, "DIM_SPECS", specs)
@@ -28,7 +28,8 @@ def test_force_products_only_invalidates_products_and_suppliers(tmp_path, monkey
 
     dimensions_runner.generate_dimensions(AppConfig(), tmp_path, force_regenerate={"products"})
 
-    assert invalidated == ["products", "suppliers"]
+    # Promotions scope categories by the catalog's sales weights, so they follow products.
+    assert invalidated == ["products", "promotions", "suppliers"]
 
 
 @pytest.mark.parametrize("scd2", [False, True])
@@ -135,7 +136,6 @@ def test_csv_rerun_publishes_valid_supplier_and_product_history(tmp_path):
     cfg["exchange_rates"]["master_file"] = str(fx_master)
     cfg["defaults"]["dates"]["start"] = "2022-01-31"
     cfg["sales"]["file_format"] = "csv"
-    cfg["sales"]["skip_order_cols"] = True
     cfg["products"]["supplier_assignment"] = {"enabled": False}
     cfg["products"]["scd2"]["enabled"] = True
     config_path, models_path = sales_gen.write_configs(tmp_path, cfg)

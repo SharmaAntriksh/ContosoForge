@@ -262,14 +262,6 @@ class TestDistributeScale:
 
         assert cfg["sales"]["total_rows"] == 999
 
-    def test_promotions_scale(self):
-        cfg = _distribute_scale({
-            "scale": {"promotions": {"seasonal": 11, "clearance": 4}},
-        })
-
-        assert cfg["promotions"]["num_seasonal"] == 11
-        assert cfg["promotions"]["num_clearance"] == 4
-
     def test_no_scale_section(self):
         cfg = _distribute_scale({"sales": {"total_rows": 100}})
 

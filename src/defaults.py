@@ -760,21 +760,10 @@ PROMOTION_SEASON_WINDOWS: Dict[str, Tuple[int, int]] = {
     "Mid-Season Event": (3, 9),
 }
 
-# Default counts per promotion type (used when not overridden by config)
-PROMOTION_DEFAULT_NUM_SEASONAL = 20
-PROMOTION_DEFAULT_NUM_CLEARANCE = 8
-PROMOTION_DEFAULT_NUM_LIMITED = 12
-PROMOTION_DEFAULT_NUM_FLASH = 6
-PROMOTION_DEFAULT_NUM_VOLUME = 4
-PROMOTION_DEFAULT_NUM_LOYALTY = 3
-PROMOTION_DEFAULT_NUM_BUNDLE = 3
-PROMOTION_DEFAULT_NUM_NEW_CUSTOMER = 3
-
-# Planned promotion calendar (promotions.model: planned_calendar). Its tunable
-# defaults (annual rates = reference scale.promotions counts / 5 years,
-# programmes, holiday variation, scope) live on PlannedCalendarConfig in
+# Promotion calendar. Its tunable defaults (annual rates, programmes, holiday
+# variation, scope) live on PromotionsConfig in
 # src/engine/config/config_schema.py.
-# Config key (planned_calendar.annual_rates / programmes) -> PromotionTypeGroup.
+# Config key (promotions.annual_rates / programmes) -> PromotionTypeGroup.
 PROMOTION_PLANNED_TYPE_GROUPS: Dict[str, str] = {
     "seasonal": "Seasonal",
     "clearance": "Clearance",
@@ -1254,16 +1243,19 @@ PRODUCT_SUBCATEGORY_POLICY: dict[int, tuple[str, float, float, int]] = {
 # TargetStockCoverageDays = round to TAXONOMY_COVERAGE_ROUND_DAYS of
 #   class base + multiplier x median LeadTimeDays of the subcategory's catalog
 #   products (class base alone when the subcategory has no products).
+# Calibrated in Phase 6 (candidate K5, roadmap Phase 6)
+# against the demand-driven inventory model: about half of stocked
+# subcategory-Decembers sit over target.
 TAXONOMY_COVERAGE_BASE_DAYS: dict[str, int] = {
-    "Consumables": 100,
-    "Softlines": 130,
-    "Accessories": 130,
-    "Media & Games": 130,
-    "Electronics": 140,
-    "Leisure & Hardlines": 140,
-    "Home Durables": 200,
+    "Consumables": 105,
+    "Softlines": 125,
+    "Accessories": 125,
+    "Media & Games": 125,
+    "Electronics": 130,
+    "Leisure & Hardlines": 130,
+    "Home Durables": 145,
 }
-TAXONOMY_COVERAGE_LEAD_TIME_MULTIPLIER = 4
+TAXONOMY_COVERAGE_LEAD_TIME_MULTIPLIER = 1
 TAXONOMY_COVERAGE_ROUND_DAYS = 5
 
 # TargetAssortmentSize = round(catalog ProductID count x

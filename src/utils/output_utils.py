@@ -32,7 +32,6 @@ __all__ = [
 # ---------------------------------------------------------------------------
 _DIM_FILE_PLANS = "plans.parquet"
 _DIM_FILE_SUBSCRIPTIONS_BRIDGE = "customer_subscriptions.parquet"
-_DIM_FILE_PROMOTION_SCOPE = "promotion_category_scope.parquet"
 _DIM_FILE_WISHLISTS = "customer_wishlists.parquet"
 _DIM_FILE_RETURN_REASON = "return_reason.parquet"
 _DIM_FILE_EMPLOYEE_TRANSFERS = "employee_transfers.parquet"
@@ -303,11 +302,6 @@ def _excluded_dim_files(cfg: dict) -> set[str]:
             excluded.add(_DIM_FILE_SUBSCRIPTIONS_BRIDGE)
         elif not bool(getattr(sub_cfg, "generate_bridge", True)):
             excluded.add(_DIM_FILE_SUBSCRIPTIONS_BRIDGE)
-
-    # The promotion scope bridge exists only for the planned_calendar model.
-    promo_cfg = getattr(cfg, "promotions", None)
-    if getattr(promo_cfg, "model", "legacy") != "planned_calendar":
-        excluded.add(_DIM_FILE_PROMOTION_SCOPE)
 
     wl_cfg = getattr(cfg, "wishlists", None)
     if wl_cfg is not None:

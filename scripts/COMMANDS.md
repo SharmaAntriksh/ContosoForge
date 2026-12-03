@@ -70,7 +70,7 @@ python main.py --skip-order-cols true
 | `--customers` | int | config | Customer count |
 | `--stores` | int | config | Store count |
 | `--products` | int | config | Product count |
-| `--promotions` | int | config | Total promotions |
+| `--promotions` | float | config | Campaign promotions per year |
 | `--workers` | int | config | Parallel worker count |
 | `--chunk-size` | int | config | Rows per sales chunk |
 | `--row-group-size` | int | config | Parquet row group size |

@@ -1,10 +1,10 @@
-"""Legacy Promotions dimension fingerprints (roadmap Phase 5a).
+"""Promotions dimension fingerprints.
 
-Pins the current (``legacy``) promotions generator before an opt-in planned
-calendar is added, so the legacy path can be proven byte-identical afterwards.
-Each cell runs only the dimension stage of the small ``tests/sales_gen.py``
-fixture in its own directories and fingerprints ``promotions.parquet``
-(schema, rows, key-sorted LF-normalized CSV).
+Pins the planned promotion calendar (docs/PROMOTION_MODEL_DESIGN.md). Each cell
+runs only the dimension stage of the small ``tests/sales_gen.py`` fixture in
+its own directories and fingerprints ``promotions.parquet`` and the
+``promotion_category_scope.parquet`` bridge (schema, rows, key-sorted
+LF-normalized CSV).
 
 Cells: the fixture (2022-2023, seed 1234) with 1 and 4 workers, a five-year
 horizon, and a different ``promotions.seed``. Regenerate an intentionally
@@ -73,7 +73,7 @@ def _fingerprint(df: pd.DataFrame) -> str:
 @pytest.fixture(scope="module")
 def cells(tmp_path_factory):
     base = tmp_path_factory.mktemp("promotions_snapshot")
-    out: dict[str, pd.DataFrame] = {}
+    out: dict[str, tuple[pd.DataFrame, pd.DataFrame]] = {}
     for cell, workers, mutate in _CELLS:
         run = base / cell.replace("/", "__")
         dims = run / "dims"
@@ -84,35 +84,43 @@ def cells(tmp_path_factory):
             mutate(cfg)
         with _isolated_version_dir(run / "versioning"):
             sales_gen.run_pipeline_stage(run, cfg, only="dimensions")
-        out[cell] = pd.read_parquet(dims / "promotions.parquet")
+        out[cell] = (pd.read_parquet(dims / "promotions.parquet"),
+                     pd.read_parquet(dims / "promotion_category_scope.parquet"))
     return out
 
 
+def _cell_fingerprint(pair) -> str:
+    promos, scope = pair
+    scope = scope.sort_values(list(scope.columns), kind="stable")
+    return _fingerprint(promos) + ":" + hashlib.sha256(
+        scope.to_csv(index=False, lineterminator="\n").encode("utf-8")).hexdigest()[:16]
+
+
 def test_promotions_invariant_across_worker_count(cells):
-    assert _fingerprint(cells["fixture/w1"]) == _fingerprint(cells["fixture/w4"])
+    assert _cell_fingerprint(cells["fixture/w1"]) == _cell_fingerprint(cells["fixture/w4"])
 
 
 @pytest.mark.tier1_integrity
 @pytest.mark.parametrize("cell", [c[0] for c in _CELLS])
-def test_legacy_promotion_identities(cells, cell):
-    p = cells[cell]
+def test_promotion_identities(cells, cell):
+    p, scope = cells[cell]
     assert p.PromotionKey.is_unique
     assert (pd.to_datetime(p.StartDate) <= pd.to_datetime(p.EndDate)).all()
     assert p.DiscountPct.between(0, 1).all()
     assert (p.loc[p.PromotionKey == _NO_DISCOUNT_KEY, "DiscountPct"] == 0).all()
+    assert scope.PromotionKey.isin(p.PromotionKey).all()
 
 
-def test_legacy_counts_are_totals_not_annual_rates(cells):
-    """Legacy behavior the planned model must not silently reinterpret: the
-    configured counts are totals for the whole horizon, so a five-year run has
-    the same number of non-holiday promotions as a two-year run."""
+def test_campaign_counts_are_annual_rates(cells):
+    """``annual_rates`` are per year: a five-year run has more non-holiday
+    promotions than a two-year run."""
     def non_holiday(df):
         return int((df.PromotionType.ne("Holiday Discount") & df.PromotionKey.ne(_NO_DISCOUNT_KEY)).sum())
-    assert non_holiday(cells["five_years/w1"]) == non_holiday(cells["fixture/w1"])
+    assert non_holiday(cells["five_years/w1"][0]) > non_holiday(cells["fixture/w1"][0])
 
 
 def test_golden_fingerprint(cells):
-    current = {cell: _fingerprint(df) for cell, df in cells.items()}
+    current = {cell: _cell_fingerprint(pair) for cell, pair in cells.items()}
     if os.environ.get(_REGEN_ENV) == "1" or not _SNAPSHOT_FILE.exists():
         _SNAPSHOT_FILE.parent.mkdir(parents=True, exist_ok=True)
         _SNAPSHOT_FILE.write_text(json.dumps(current, indent=2, sort_keys=True) + "\n", encoding="utf-8")
@@ -121,6 +129,6 @@ def test_golden_fingerprint(cells):
     mismatched = sorted(k for k in current if baseline.get(k) != current[k])
     missing = sorted(k for k in baseline if k not in current)
     assert not mismatched and not missing, (
-        f"Legacy Promotions changed. Mismatched: {mismatched}; missing: {missing}. If the change is "
+        f"Promotions changed. Mismatched: {mismatched}; missing: {missing}. If the change is "
         f"intended, explain it and regenerate with {_REGEN_ENV}=1."
     )

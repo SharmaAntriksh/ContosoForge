@@ -19,7 +19,6 @@ from web.shared_state import (
     apply_preset,
     build_presets_by_sales,
     _base_config,
-    _set_promotions_total,
 )
 import web.shared_state as _state
 
@@ -54,25 +53,21 @@ _GUIDED_SCALES = {
         "sales_rows": 100_000,
         "products": 2_517,
         "stores": 10,
-        "promotions": 12,
     },
     "power-bi-demo": {
         "sales_rows": 2_000_000,
         "products": 7_930,
         "stores": 50,
-        "promotions": 20,
     },
     "medium-analytics": {
         "sales_rows": 10_000_000,
         "products": 12_000,
         "stores": 200,
-        "promotions": 39,
     },
     "large-stress-test": {
         "sales_rows": 100_000_000,
         "products": 25_000,
         "stores": 500,
-        "promotions": 60,
     },
 }
 
@@ -153,7 +148,6 @@ def apply_guided_setup(body: GuidedSetup):
         cfg.stores.num_stores = scale["stores"]
         cfg.products.num_products = scale["products"]
         cfg.products.catalog = body.catalog
-        _set_promotions_total(cfg.promotions, scale["promotions"])
         cfg.defaults.dates.start = body.start_date
         cfg.defaults.dates.end = body.end_date
         cfg.sales.file_format = body.format

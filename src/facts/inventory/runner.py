@@ -1,19 +1,16 @@
 """Inventory snapshot pipeline runner.
 
-Called from sales_runner.py after sales generation completes.
-Uses the InventoryAccumulator that was populated during sales generation.
+Called from sales_runner.py after sales generation completes. Uses the
+InventoryAccumulator populated during sales generation, reclassifies ABC from
+actual sales volume (written back to product_profile), then runs the
+demand-driven model (``demand_driven.py``).
 
-For large datasets (many product-warehouse pairs), partitions demand by
-warehouse groups and runs the simulation in parallel across multiple
-processes. Each worker writes the requested staging/final chunk format
-directly, avoiding both cross-process DataFrame transfer and unused artifacts.
-
-Parquet chunks retain the compatibility single-file merge. Delta streams those
-chunks into one partitioned transaction; CSV worker chunks are final.
+Large runs partition by product and simulate in parallel; each worker writes
+its chunk directly. Parquet chunks are merged to a single file, Delta streams
+them into one partitioned transaction, and CSV worker chunks are final.
 """
 from __future__ import annotations
 
-import dataclasses
 import os
 import time
 from multiprocessing import cpu_count
@@ -25,18 +22,27 @@ import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-from src.utils.logging_utils import done, info, work, short_path
+from src.utils.logging_utils import done, info, short_path
 from src.facts.shared.writers import write_fact_table
 
 from .accumulator import InventoryAccumulator
-from .engine import load_inventory_config, compute_inventory_snapshots, InventoryConfig, _load_product_attrs
-from .worker import (
-    _INVENTORY_CSV_COLUMNS,
-    _INVENTORY_CSV_INT_COLS,
-    _inventory_worker_task,
-    _cast_snapshot_date,
-)
+from .writer import _cast_snapshot_date
 from src.defaults import INVENTORY_PARALLEL_THRESHOLD as _PARALLEL_THRESHOLD, FACT_MAX_PARALLEL_CHUNKS
+
+
+def _load_profile_abc(parquet_dims: Path) -> Optional[Dict[str, np.ndarray]]:
+    """ProductKey and ABCClassification arrays from product_profile, or None."""
+    pp_path = parquet_dims / "product_profile.parquet"
+    if not pp_path.exists():
+        return None
+    names = set(pq.read_schema(str(pp_path)).names)
+    if not {"ProductKey", "ABCClassification"} <= names:
+        return None
+    t = pq.read_table(str(pp_path), columns=["ProductKey", "ABCClassification"])
+    return {
+        "ProductKey": t.column("ProductKey").to_numpy(),
+        "ABCClassification": np.asarray(t.column("ABCClassification").to_pylist(), dtype=object),
+    }
 
 
 def _rollup_demand_to_warehouse(
@@ -226,8 +232,8 @@ def run_inventory_pipeline(
     For large datasets, automatically partitions by store groups and uses
     multiprocessing for parallel simulation + chunked writes.
     """
-    icfg = load_inventory_config(cfg)
-    if not icfg.enabled:
+    inv_cfg = getattr(cfg, "inventory", None)
+    if inv_cfg is None or not inv_cfg.enabled:
         info("Inventory snapshot generation: disabled in config")
         return None
 
@@ -245,10 +251,7 @@ def run_inventory_pipeline(
     else:
         demand = _rollup_demand_to_warehouse(demand, parquet_dims)
 
-    # Single groupby for both metrics
-    _pair_groups = demand.groupby(["ProductKey", "WarehouseKey"])
-    n_pairs = _pair_groups.ngroups
-    qualified_pairs = int((_pair_groups.size() >= icfg.min_demand_months).sum())
+    n_pairs = demand.groupby(["ProductKey", "WarehouseKey"]).ngroups
     n_warehouses = demand["WarehouseKey"].nunique()
     from src.utils.output_utils import format_number_short
     info(
@@ -260,62 +263,34 @@ def run_inventory_pipeline(
     inv_out = fact_out / "inventory"
     inv_out.mkdir(parents=True, exist_ok=True)
 
-    inv_cfg = getattr(cfg, "inventory", None) or {}
     sales_cfg = getattr(cfg, "sales", None) or {}
     merge_enabled = bool(getattr(sales_cfg, "merge_parquet", True))
     merge_file = "inventory_snapshot.parquet"
     delete_chunks = bool(getattr(sales_cfg, "delete_chunks", True))
     compression = str(getattr(sales_cfg, "compression", "snappy"))
-    partition_by: List[str] = getattr(inv_cfg, "partition_by", None) or []
-
-    # Load product attributes ONCE in the main process instead of per-worker
-    product_attrs = _load_product_attrs(parquet_dims)
-    product_attrs_arrays: Optional[Dict[str, np.ndarray]] = None
-    if not product_attrs.empty:
-        product_attrs_arrays = {
-            col: product_attrs[col].to_numpy(copy=True)
-            for col in product_attrs.columns
-        }
+    partition_by: List[str] = list(inv_cfg.partition_by or [])
 
     # Recompute ABC classification from actual sales volume instead of the
-    # static price-based formula in product_profile.  This ensures high-volume
-    # low-price products (e.g. Tailspin Toys) are correctly classified as A.
-    if product_attrs_arrays is not None and "ABCClassification" in product_attrs_arrays:
+    # static price-based formula in product_profile, so high-volume low-price
+    # products are classified A. Written back so Power BI sees it.
+    profile_abc = _load_profile_abc(parquet_dims)
+    if profile_abc is not None:
         # Family map so a product-SCD2 family's volume is ranked as one unit (INV-1).
         pk_to_pid = _load_pk_to_pid(parquet_dims)
-        product_attrs_arrays = _recompute_abc_from_demand(
-            demand, product_attrs_arrays, pk_to_pid,
-        )
-        # Write updated ABC back to product_profile so Power BI sees it
-        _update_product_profile_abc(parquet_dims, product_attrs_arrays)
+        profile_abc = _recompute_abc_from_demand(demand, profile_abc, pk_to_pid)
+        _update_product_profile_abc(parquet_dims, profile_abc)
 
-    model = str(getattr(inv_cfg, "model", "legacy") or "legacy")
-    if model == "demand_driven":
-        result = _run_demand_driven(
-            demand, parquet_dims, cfg, inv_out, file_format,
-            n_pairs=n_pairs,
-            workers=workers,
-            merge_enabled=merge_enabled,
-            merge_file=merge_file,
-            delete_chunks=delete_chunks,
-            partition_by=partition_by,
-            compression=compression,
-            write_chunk_rows=icfg.write_chunk_rows,
-        )
-    elif qualified_pairs >= _PARALLEL_THRESHOLD and n_warehouses >= 2:
-        result = _run_parallel(
-            demand, parquet_dims, icfg, inv_out, file_format, n_warehouses,
-            workers=workers,
-            merge_enabled=merge_enabled,
-            merge_file=merge_file,
-            delete_chunks=delete_chunks,
-            partition_by=partition_by,
-            product_attrs_arrays=product_attrs_arrays,
-            compression=compression,
-        )
-    else:
-        result = _run_single(demand, parquet_dims, icfg, inv_out, file_format, partition_by=partition_by,
-                             product_attrs_arrays=product_attrs_arrays)
+    result = _simulate_and_write(
+        demand, parquet_dims, cfg, inv_out, file_format,
+        n_pairs=n_pairs,
+        workers=workers,
+        merge_enabled=merge_enabled,
+        merge_file=merge_file,
+        delete_chunks=delete_chunks,
+        partition_by=partition_by,
+        compression=compression,
+        write_chunk_rows=int(inv_cfg.write_chunk_rows),
+    )
 
     elapsed = time.time() - t0
     n_rows = result["rows"]
@@ -332,207 +307,10 @@ def run_inventory_pipeline(
 
 
 # ------------------------------------------------------------------
-# Single-process path (original behavior, for small datasets)
+# Simulation and write
 # ------------------------------------------------------------------
 
-def _run_single(
-    demand: pd.DataFrame,
-    parquet_dims: Path,
-    icfg: InventoryConfig,
-    inv_out: Path,
-    file_format: str,
-    partition_by: Optional[List[str]] = None,
-    product_attrs_arrays: Optional[Dict[str, np.ndarray]] = None,
-) -> Dict[str, Any]:
-    """Original monolithic path — used for small datasets."""
-    snapshots = compute_inventory_snapshots(
-        demand=demand,
-        parquet_dims=parquet_dims,
-        icfg=icfg,
-        product_attrs_arrays=product_attrs_arrays,
-    )
-
-    artifacts = _write_inventory(
-        snapshots,
-        inv_out,
-        "inventory_snapshot",
-        file_format,
-        partition_by=partition_by,
-        csv_chunk_size=icfg.write_chunk_rows,
-    )
-
-    # For deltaparquet the delta table is written outside inv_out;
-    # remove the empty temporary directory.
-    if file_format == "deltaparquet":
-        try:
-            inv_out.rmdir()
-        except OSError:
-            pass
-
-    n_rows = len(snapshots)
-    stockout_pct = 0.0
-    if n_rows > 0:
-        stockout_pct = float(snapshots["StockoutFlag"].sum()) / n_rows * 100
-
-    n_pairs = demand.groupby(["ProductKey", "WarehouseKey"]).ngroups
-    return {
-        "rows": n_rows,
-        "product_warehouse_pairs": n_pairs,
-        "stockout_pct": round(stockout_pct, 2),
-        "artifacts": artifacts,
-    }
-
-
-# ------------------------------------------------------------------
-# Parallel path (partitioned by warehouse groups)
-# ------------------------------------------------------------------
-
-def _partition_demand_by_warehouse(
-    demand: pd.DataFrame,
-    n_chunks: int,
-) -> list[pd.DataFrame]:
-    """Split demand into n_chunks groups by WarehouseKey (round-robin)."""
-    unique_wh = np.sort(demand["WarehouseKey"].unique())
-    wh_to_chunk = {w: i % n_chunks for i, w in enumerate(unique_wh)}
-    chunk_id = demand["WarehouseKey"].map(wh_to_chunk)
-    return [group_df for _, group_df in demand.groupby(chunk_id, sort=False)]
-
-
-def _demand_to_arrays(df: pd.DataFrame) -> Dict[str, np.ndarray]:
-    """Convert demand DataFrame to dict of numpy arrays for pickling."""
-    return {
-        "ProductKey": df["ProductKey"].to_numpy(copy=True),
-        "WarehouseKey": df["WarehouseKey"].to_numpy(copy=True),
-        "Year": df["Year"].to_numpy(copy=True),
-        "Month": df["Month"].to_numpy(copy=True),
-        "QuantitySold": df["QuantitySold"].to_numpy(copy=True),
-    }
-
-
-def _run_parallel(
-    demand: pd.DataFrame,
-    parquet_dims: Path,
-    icfg: InventoryConfig,
-    inv_out: Path,
-    file_format: str,
-    n_warehouses: int,
-    workers: Optional[int] = None,
-    merge_enabled: bool = True,
-    merge_file: str = "inventory_snapshot.parquet",
-    delete_chunks: bool = True,
-    partition_by: Optional[List[str]] = None,
-    product_attrs_arrays: Optional[Dict[str, np.ndarray]] = None,
-    compression: str = "snappy",
-) -> Dict[str, Any]:
-    """Partition by warehouse groups and run simulation in parallel."""
-    from src.utils.pool import PoolRunSpec, iter_imap_unordered
-
-    n_cpus = max(1, cpu_count() - 1)
-    if workers is not None and workers >= 1:
-        n_cpus = min(n_cpus, workers)
-
-    # Chunk COUNT depends only on the data (warehouse count), not the worker
-    # count, so the warehouse->chunk partitioning and the per-chunk seed
-    # (icfg.seed + chunk_idx) — and thus the simulated snapshots — are identical
-    # across machines. The pool SIZE still adapts to the available workers.
-    n_chunks = max(2, min(n_warehouses, FACT_MAX_PARALLEL_CHUNKS))
-
-    partitions = _partition_demand_by_warehouse(demand, n_chunks)
-    partitions = [p for p in partitions if len(p) > 0]
-    n_chunks = len(partitions)
-
-    n_workers = min(n_chunks, n_cpus)
-
-    info(f"Inventory parallel: {n_chunks} warehouse-group chunks across {n_workers} workers")
-
-    icfg_dict = dataclasses.asdict(icfg)
-    parquet_dims_str = str(parquet_dims)
-
-    tasks = []
-    for idx, part_df in enumerate(partitions):
-        # Base path without extension — worker appends .parquet and/or .csv
-        out_base = str(inv_out / f"inventory_chunk_{idx:05d}")
-        tasks.append((
-            idx,
-            _demand_to_arrays(part_df),
-            parquet_dims_str,
-            icfg_dict,
-            out_base,
-            file_format,
-            product_attrs_arrays,
-        ))
-
-    del partitions
-
-    pool_spec = PoolRunSpec(
-        processes=n_workers,
-        label="inventory",
-    )
-
-    total_rows = 0
-    total_stockout = 0
-    completed = 0
-    created_files: list[str] = []
-
-    for result in iter_imap_unordered(
-        tasks=tasks,
-        task_fn=_inventory_worker_task,
-        spec=pool_spec,
-    ):
-        completed += 1
-        total_rows += result["rows"]
-        total_stockout += result["stockout_sum"]
-        created_files.extend(str(path) for path in result.get("files", []))
-
-    work(f"{completed}/{n_chunks} inventory chunks completed ({total_rows:,} total rows)")
-
-    stockout_pct = 0.0
-    if total_rows > 0:
-        stockout_pct = total_stockout / total_rows * 100
-
-    # ------------------------------------------------------------------
-    # Post-processing: CSV worker chunks are already final artifacts. Parquet
-    # is merged to the compatibility single-file layout, while Delta streams
-    # the Parquet staging chunks into one transaction.
-    # ------------------------------------------------------------------
-    if total_rows > 0:
-        chunk_files = sorted(inv_out.glob("inventory_chunk_*.parquet"))
-
-        if file_format == "deltaparquet":
-            _merge_chunks_to_delta(
-                chunk_files=chunk_files,
-                inv_out=inv_out,
-                partition_by=partition_by or [],
-                delete_chunks=delete_chunks,
-            )
-            # Remove the now-empty temporary chunk directory
-            try:
-                inv_out.rmdir()
-            except OSError:
-                pass
-        elif merge_enabled and file_format == "parquet":
-            _merge_inventory_chunks(
-                chunk_files=chunk_files,
-                merged_path=inv_out / merge_file,
-                delete_chunks=delete_chunks,
-                compression=compression,
-            )
-
-    n_pairs = demand.groupby(["ProductKey", "WarehouseKey"]).ngroups
-    return {
-        "rows": total_rows,
-        "product_warehouse_pairs": n_pairs,
-        "stockout_pct": round(stockout_pct, 2),
-        "chunks": completed,
-        "artifacts": sorted(created_files) if file_format == "csv" else [],
-    }
-
-
-# ------------------------------------------------------------------
-# Demand-driven model (inventory.model: demand_driven)
-# ------------------------------------------------------------------
-
-def _run_demand_driven(
+def _simulate_and_write(
     demand: pd.DataFrame,
     parquet_dims: Path,
     cfg: Any,
@@ -548,7 +326,7 @@ def _run_demand_driven(
     compression: str = "snappy",
     write_chunk_rows: int = 2_000_000,
 ) -> Dict[str, Any]:
-    """Simulate the demand-driven model, partitioned by product when large.
+    """Simulate the model, partitioned by product when large.
 
     Cross-product quantities are computed once in build_inputs, so the
     product partitions reproduce the single-process rows exactly.
@@ -585,7 +363,6 @@ def _run_demand_driven(
             "product_warehouse_pairs": n_pairs,
             "stockout_pct": round(stockouts / n_rows * 100, 2) if n_rows else 0.0,
             "artifacts": artifacts,
-            "model": "demand_driven",
         }
 
     from src.utils.pool import PoolRunSpec, iter_imap_unordered
@@ -602,7 +379,7 @@ def _run_demand_driven(
             str(inv_out / f"inventory_chunk_{idx:05d}"), file_format, write_chunk_rows,
         ))
     n_workers = min(len(tasks), n_cpus)
-    info(f"Inventory (demand-driven) parallel: {len(tasks)} product chunks across {n_workers} workers")
+    info(f"Inventory parallel: {len(tasks)} product chunks across {n_workers} workers")
 
     total_rows = 0
     total_stockout = 0
@@ -639,12 +416,11 @@ def _run_demand_driven(
         "stockout_pct": round(total_stockout / total_rows * 100, 2) if total_rows else 0.0,
         "chunks": len(tasks),
         "artifacts": sorted(created_files) if file_format == "csv" else [],
-        "model": "demand_driven",
     }
 
 
 # ------------------------------------------------------------------
-# Chunk merge helpers (used by parallel path)
+# Chunk merge helpers (parallel path)
 # ------------------------------------------------------------------
 
 def _add_year_month_to_table(table: pa.Table) -> pa.Table:
@@ -790,7 +566,7 @@ def _merge_chunks_to_delta(
 
 
 # ------------------------------------------------------------------
-# Single-file write helpers (used by single-process path)
+# Single-file write helper (single-process path)
 # ------------------------------------------------------------------
 
 def _write_inventory(
@@ -798,10 +574,11 @@ def _write_inventory(
     out_dir: Path,
     name: str,
     file_format: str,
+    *,
+    csv_columns: List[str],
+    csv_int_columns: tuple,
     partition_by: Optional[List[str]] = None,
     csv_chunk_size: Optional[int] = None,
-    csv_columns: Optional[List[str]] = None,
-    csv_int_columns: Optional[tuple] = None,
 ) -> list[str]:
     """Write an inventory DataFrame in the requested format."""
     if file_format == "deltaparquet":
@@ -837,8 +614,8 @@ def _write_inventory(
             out_dir,
             name,
             file_format,
-            csv_columns=list(csv_columns or _INVENTORY_CSV_COLUMNS),
-            csv_int_columns=tuple(csv_int_columns or _INVENTORY_CSV_INT_COLS),
+            csv_columns=list(csv_columns),
+            csv_int_columns=tuple(csv_int_columns),
             csv_fill_null_ints=True,
             csv_chunk_size=csv_chunk_size,
         )

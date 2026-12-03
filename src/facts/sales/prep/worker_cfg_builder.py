@@ -23,7 +23,7 @@ from src.utils.config_helpers import (
 )
 from src.utils.logging_utils import debug, info
 
-from .dimension_loaders import _build_planned_promo_rules, _compute_promo_salience
+from .dimension_loaders import _build_promo_rules, _compute_promo_salience
 from ..sales_worker.returns_builder import ReturnsConfig
 from .worker_cfg_schema import SalesWorkerCfg
 
@@ -193,9 +193,8 @@ def _build_worker_cfg(
             promos.promo_df, promos.promo_keys_all,
             models_cfg,
         ),
-        new_customer_promo_keys=promos.new_customer_promo_keys,
-        # promotions.model: planned_calendar assignment rules (legacy: model only).
-        **_build_planned_promo_rules(promos, prod.product_category_key, models_cfg),
+        # Per-promotion assignment rules (tiers, redemption, conditions, scope).
+        **_build_promo_rules(promos, prod.product_category_key, models_cfg),
         new_customer_window_months=int((getattr(cfg, "promotions", None) or {}).get("new_customer_window_months", 3)),
 
         customer_keys=cust.customer_keys,

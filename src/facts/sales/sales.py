@@ -28,6 +28,7 @@ from .sales_logic.core.allocation import _stable_seed
 from .sales_logic.chunk_builder import _eligible_counts_fast
 from .sales_logic.plan_math import (
     DISCOVERY_SLOTS_AVG_LINES,
+    month_day_share,
     month_offsets_int,
     plan_avg_lines,
 )
@@ -303,10 +304,7 @@ def _load_sales_pools(
     )
     _sdw_cfg = getattr(getattr(cfg, "sales", None), "store_demand_weight", None)
     _stores = _load_stores(parquet_folder_p, end_date, weight_cfg=_sdw_cfg)
-    _promos = _load_promotions(
-        parquet_folder_p,
-        model=getattr(getattr(cfg, "promotions", None), "model", "legacy"),
-    )
+    _promos = _load_promotions(parquet_folder_p)
     _emps = _load_employees(parquet_folder_p, cfg, end_date)
 
     _corr = _build_correlation_lookups(
@@ -436,6 +434,7 @@ def _build_month_plan(
         total_rows=int(total_rows),
         eligible_counts=_elig_counts_g,
         macro_cfg=_macro_cfg_plan,
+        month_day_share=month_day_share(date_pool),
     )
 
     # Orders per month = lines / avg-lines-per-order, matching chunk_builder's

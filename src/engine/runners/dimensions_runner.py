@@ -114,10 +114,6 @@ class DimensionSpec:
       - if provided, we monitor these files (all are monitored; changes indicate regen)
     force_also:
       - extra forced dims to include when this dim is forced (special-cases like products -> suppliers)
-    conditional_deps / conditional_deps_enabled:
-      - upstream dims that always order this one but cascade into it only when
-        conditional_deps_enabled(cfg) is true (promotions reads products only
-        under the planned_calendar model)
     """
     name: str
     cfg_key: str
@@ -129,21 +125,7 @@ class DimensionSpec:
     outputs_any: Tuple[str, ...] = ()
     outputs_all: Tuple[str, ...] = ()
     force_also: Tuple[str, ...] = ()
-    conditional_deps: Tuple[str, ...] = ()
-    conditional_deps_enabled: EnabledFn = lambda cfg: False
     regenerated_from_return_key: Optional[str] = None  # e.g. "_regenerated" for products
-
-
-def _promotions_planned(cfg: Any) -> bool:
-    promo = getattr(cfg, "promotions", None)
-    return getattr(promo, "model", "legacy") == "planned_calendar"
-
-
-def _active_deps(spec: "DimensionSpec", cfg: Any) -> Tuple[str, ...]:
-    """Upstream dims whose regeneration cascades into ``spec`` for this config."""
-    if spec.conditional_deps and spec.conditional_deps_enabled(cfg):
-        return spec.deps + spec.conditional_deps
-    return spec.deps
 
 
 DIM_SPECS: List[DimensionSpec] = [
@@ -232,11 +214,9 @@ DIM_SPECS: List[DimensionSpec] = [
         name="promotions",
         cfg_key="promotions",
         run_fn=run_promotions,
-        # The planned_calendar model scopes promotions to product categories, so
-        # promotions always run after products and, under that model only,
-        # rebuild when products regenerate.
-        conditional_deps=("products",),
-        conditional_deps_enabled=_promotions_planned,
+        # Promotions are scoped to product categories, so they run after
+        # products and rebuild when products regenerate.
+        deps=("products",),
         date_dependent=True,
         inject_global_dates=True,
         outputs_all=("promotions.parquet",),
@@ -329,7 +309,7 @@ def _stable_toposort(specs: Sequence[DimensionSpec]) -> List[DimensionSpec]:
 
     # Build graph
     for s in specs:
-        for d in s.deps + s.conditional_deps:
+        for d in s.deps:
             if d not in by_name:
                 raise DimensionError(f"Dimension '{s.name}' depends on unknown dimension '{d}'")
             out[d].append(s.name)
@@ -357,7 +337,7 @@ def _stable_toposort(specs: Sequence[DimensionSpec]) -> List[DimensionSpec]:
 def _dependents_map(specs: Sequence[DimensionSpec], cfg: Any = None) -> Dict[str, Set[str]]:
     deps: Dict[str, Set[str]] = {s.name: set() for s in specs}
     for s in specs:
-        for d in _active_deps(s, cfg):
+        for d in s.deps:
             deps[d].add(s.name)
     return deps
 
@@ -534,7 +514,7 @@ def generate_dimensions(
                 continue
             if not (spec.enabled(cfg) or spec.name in force_set):
                 continue
-            if not any(regenerated.get(dep) for dep in _active_deps(spec, cfg)):
+            if not any(regenerated.get(dep) for dep in spec.deps):
                 continue
             info(f"{spec.name} re-running: an upstream dependency regenerated")
             delete_version(spec.name)

@@ -1857,51 +1857,36 @@ class TestSharedStateHelpers:
         d = {"a": 5}
         assert _g(d, "a", "b", default="nope") == "nope"
 
-    def test_promo_total_from_buckets(self):
-        from web.shared_state import _promo_total
+    def test_campaign_rate_total(self):
         from src.engine.config.config_schema import PromotionsConfig
-        promos = PromotionsConfig.model_validate({"num_seasonal": 10, "num_clearance": 5, "num_limited": 3})
-        assert _promo_total(promos) == 18
+        from src.utils.promotion_rates import campaign_rate_total
+        promos = PromotionsConfig.model_validate({"annual_rates": {
+            "seasonal": 2, "clearance": 1, "limited": 0, "flash": 0, "loyalty": 0, "bundle": 0,
+            "volume": 9, "new_customer": 9}})
+        assert campaign_rate_total(promos) == 3  # programmes excluded
 
-    def test_promo_total_from_total_key(self):
-        from web.shared_state import _promo_total
-        # With Pydantic models, num_seasonal/num_clearance/num_limited are always
-        # declared fields (even if None), so _promo_total sums them. When all are
-        # None, the result is 0. Use a plain dict without bucket keys to test the
-        # total_promotions fallback path.
-        from types import SimpleNamespace
-        promos = SimpleNamespace(total_promotions=25)
-        assert _promo_total(promos) == 25
-
-    def test_set_promotions_total_distributes(self):
-        from web.shared_state import _set_promotions_total
+    def test_set_campaign_rate_total_keeps_mix(self):
         from src.engine.config.config_schema import PromotionsConfig
-        promos = PromotionsConfig.model_validate({"num_seasonal": 10, "num_clearance": 5, "num_limited": 5})
-        _set_promotions_total(promos, 40)
-        total = promos.num_seasonal + promos.num_clearance + promos.num_limited
-        assert total == 40
+        from src.utils.promotion_rates import set_campaign_rate_total
+        promos = PromotionsConfig.model_validate({"annual_rates": {
+            "seasonal": 2, "clearance": 1, "limited": 1, "flash": 0, "loyalty": 0, "bundle": 0}})
+        set_campaign_rate_total(promos, 8)
+        r = promos.annual_rates
+        assert (r.seasonal, r.clearance, r.limited, r.flash) == (4, 2, 2, 0)
+        assert r.volume == 0.8  # programme untouched
 
-    def test_set_promotions_total_zero(self):
-        from web.shared_state import _set_promotions_total
+    def test_set_campaign_rate_total_from_zero_splits_evenly(self):
         from src.engine.config.config_schema import PromotionsConfig
-        promos = PromotionsConfig.model_validate({"num_seasonal": 10, "num_clearance": 5, "num_limited": 5})
-        _set_promotions_total(promos, 0)
-        total = promos.num_seasonal + promos.num_clearance + promos.num_limited
-        assert total == 0
+        from src.utils.promotion_rates import campaign_rate_total, set_campaign_rate_total
+        zero = {k: 0 for k in ("seasonal", "clearance", "limited", "flash", "loyalty", "bundle")}
+        promos = PromotionsConfig.model_validate({"annual_rates": zero})
+        set_campaign_rate_total(promos, 6)
+        assert promos.annual_rates.flash == 1
+        assert campaign_rate_total(promos) == 6
 
-    def test_set_promotions_total_negative_clamped(self):
-        from web.shared_state import _set_promotions_total
+    def test_set_campaign_rate_total_negative_clamped(self):
         from src.engine.config.config_schema import PromotionsConfig
-        promos = PromotionsConfig.model_validate({"num_seasonal": 10, "num_clearance": 5, "num_limited": 5})
-        _set_promotions_total(promos, -10)
-        total = promos.num_seasonal + promos.num_clearance + promos.num_limited
-        assert total == 0  # clamped to 0
-
-    def test_set_promotions_total_without_buckets(self):
-        from web.shared_state import _set_promotions_total
-        # Use a SimpleNamespace without bucket fields to test the
-        # total_promotions fallback path.
-        from types import SimpleNamespace
-        promos = SimpleNamespace()
-        _set_promotions_total(promos, 50)
-        assert promos.total_promotions == 50
+        from src.utils.promotion_rates import campaign_rate_total, set_campaign_rate_total
+        promos = PromotionsConfig()
+        set_campaign_rate_total(promos, -10)
+        assert campaign_rate_total(promos) == 0

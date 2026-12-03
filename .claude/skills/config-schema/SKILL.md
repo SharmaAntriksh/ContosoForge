@@ -80,8 +80,9 @@ you must add it to the schema:
 
 `src/engine/config/config.py` holds the strict normalizer registry that canonicalizes
 raw YAML before Pydantic validation (coercing legacy key shapes, applying defaults,
-cross-section rules). `apply_cross_section_rules()` is where, e.g., returns/complaints
-get auto-disabled when they'd have no OrderNumber to link to (gotcha #4). If a config
+cross-section rules). `apply_cross_section_rules()` is where, e.g., `skip_order_cols=true`
+with `sales_output='sales'` is rejected, since promotions, returns and complaints
+need OrderNumber. If a config
 value needs massaging before it's valid, that belongs in the normalizer, not scattered
 through consumers.
 

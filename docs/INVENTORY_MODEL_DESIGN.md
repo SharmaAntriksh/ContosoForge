@@ -7,6 +7,16 @@ written (Phase 3b). The legacy model is unchanged and stays the default.
 Status: approved 2026-12-03. Every recommendation (marked **Recommended**) was
 accepted, including all the decisions listed at the end; Phase 3b implements them.
 
+> **Update (Phase 6 follow-up): the legacy model was removed.** The
+> demand-driven model is now the only InventorySnapshot model. There is no
+> `inventory.model` switch; its settings sit directly under `inventory:`
+> (see [CONFIG_GUIDE](CONFIG_GUIDE.md#replenishment)), and the legacy-only keys
+> (`min_demand_months`, `reorder_compliance`, `abc_stock_multiplier`, the
+> supply-chain simulation) are gone. This document is kept as the design
+> record: "legacy" below means the retired engine, whose code, prototype
+> scripts and fingerprints are in the git history up to commit `0335a17`; the
+> prototype results are archived in `docs/realism/results/legacy/`.
+
 ## Summary
 
 The prototype changes one expectation in the roadmap. Holding stockouts near 5%
@@ -46,7 +56,7 @@ published snapshot turned back into product, warehouse and month demand, as in
 the Phase 1 ablation) through candidate policies. It shares the legacy pair set
 and activation months, so every variant covers the same products, warehouses
 and periods. `L0` is the unmodified legacy engine on the same demand. Results
-are in `docs/realism/results/inventory_policy_prototype_<dataset>.csv`; the
+are in `docs/realism/results/legacy/inventory_policy_prototype_<dataset>.csv`; the
 unit tests for its building blocks are in `tests/test_realism_tools.py`.
 
 Stockout rate is the share of active pair-months with unmet demand. Coverage

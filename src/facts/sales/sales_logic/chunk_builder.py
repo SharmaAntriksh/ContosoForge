@@ -12,7 +12,7 @@ from __future__ import annotations
 import numpy as np
 import pyarrow as pa
 
-from src.defaults import PHYSICAL_CHANNELS, DIGITAL_CHANNELS, SEASONALITY_SALES_BOOST
+from src.defaults import SEASONALITY_SALES_BOOST
 from src.exceptions import SalesError
 from src.utils.hashing import hash_u01
 from src.utils.logging_utils import warn
@@ -23,7 +23,6 @@ from .core import (
     assign_orders_to_customers,
     build_month_customer_pool,
     effective_customer_weights_for_month,
-    apply_promotions,
     assign_planned_promotions,
     build_orders,
     compute_dates,
@@ -1494,77 +1493,6 @@ def _enforce_channel_product_eligibility(
     return prod_idx
 
 
-def _apply_new_customer_promo(
-    promo_keys, order_dates, customer_keys_out,
-    sales_channel_key_arr,
-    ckey_to_start_day, ckey_to_deadline_day,
-    nc_keys, nc_starts, nc_ends,
-    nc_promo_set,
-    no_discount_key,
-    promo_channel_group, promo_keys_all,
-):
-    """Strip invalid NC assignments and use exact calendar-date eligibility."""
-    if (
-        ckey_to_start_day is None
-        or ckey_to_deadline_day is None
-        or nc_keys is None
-        or nc_keys.size == 0
-    ):
-        return promo_keys
-
-    order_dates_D = order_dates.astype("datetime64[D]", copy=False)
-    order_day = order_dates_D.astype(np.int64)
-    cust_start_day = ckey_to_start_day[customer_keys_out]
-    cust_deadline_day = ckey_to_deadline_day[customer_keys_out]
-    known_start = cust_start_day != np.iinfo(np.int64).min
-    is_new = (
-        known_start
-        & (order_day >= cust_start_day)
-        & (order_day <= cust_deadline_day)
-    )
-
-    # Step 1: remove NC promo from non-new customers (invalid random assignments)
-    has_nc = np.isin(promo_keys, list(nc_promo_set))
-    invalid_nc = has_nc & ~is_new
-    if invalid_nc.any():
-        promo_keys[invalid_nc] = int(no_discount_key)
-
-    # Step 2: force-assign NC promo to new customers that have no other promo.
-    eligible = is_new & (promo_keys == int(no_discount_key))
-    if not eligible.any():
-        return promo_keys
-
-    new_indices = np.flatnonzero(eligible)
-    new_dates = order_dates_D[new_indices]
-
-    _nc_ch_group = promo_channel_group[np.isin(promo_keys_all, list(nc_promo_set))] if promo_channel_group is not None else None
-    _new_ch = sales_channel_key_arr[new_indices] if sales_channel_key_arr is not None else None
-    _PHYS = frozenset(PHYSICAL_CHANNELS.tolist())
-    _DIGI = frozenset(DIGITAL_CHANNELS.tolist())
-
-    for pi in range(len(nc_keys)):
-        active = (new_dates >= nc_starts[pi]) & (new_dates <= nc_ends[pi])
-        if not active.any():
-            continue
-        if _nc_ch_group is not None and _new_ch is not None and pi < len(_nc_ch_group):
-            _pg = int(_nc_ch_group[pi])
-            if _pg == 1:
-                _ch_ok = np.array([int(c) in _PHYS for c in _new_ch[active]], dtype=bool)
-                active_idx = np.flatnonzero(active)
-                active[active_idx[~_ch_ok]] = False
-            elif _pg == 2:
-                _ch_ok = np.array([int(c) in _DIGI for c in _new_ch[active]], dtype=bool)
-                active_idx = np.flatnonzero(active)
-                active[active_idx[~_ch_ok]] = False
-        if active.any():
-            promo_keys[new_indices[active]] = int(nc_keys[pi])
-
-    return promo_keys
-
-
-# ------------------------------------------------------------
-# Main
-# ------------------------------------------------------------
 def _compute_order_grouping(skip_cols, line_num):
     """Group lines into orders.
 
@@ -1883,26 +1811,6 @@ def build_chunk_table(
         _organization_cfg.get("enabled", False)
     )
     promo_end_all = State.promo_end_all
-
-    nc_promo_keys = State.new_customer_promo_keys
-    nc_promo_set = frozenset(nc_promo_keys.tolist()) if nc_promo_keys is not None and nc_promo_keys.size > 0 else None
-    # Exact CustomerStartDate and start+N-calendar-month deadline are derived
-    # once at worker bind and shared read-only across every chunk.
-    if nc_promo_set is not None and customer_keys.size > 0:
-        _ckey_to_start_day = getattr(
-            State, "customer_first_eff_start_by_key", None)
-        _ckey_to_deadline_day = getattr(
-            State, "customer_new_promo_end_by_key", None)
-        nc_idx = np.isin(promo_keys_all, list(nc_promo_set))
-        _nc_keys = promo_keys_all[nc_idx]
-        _nc_starts = promo_start_all[nc_idx]
-        _nc_ends = promo_end_all[nc_idx]
-    else:
-        _ckey_to_start_day = None
-        _ckey_to_deadline_day = None
-        _nc_keys = None
-        _nc_starts = None
-        _nc_ends = None
 
     st2g_arr = State.store_to_geo_arr
     g2c_arr = State.geo_to_currency_arr
@@ -2315,75 +2223,13 @@ def build_chunk_table(
         # --------------------------------------------------------
         # PROMOTIONS (CORRELATION #5: channel-filtered)
         # --------------------------------------------------------
-        # planned_calendar assigns after quantities (it needs order units) with
-        # counter-based draws only; the legacy path and its RNG draws are
-        # untouched.
-        _planned_promo = getattr(State, "promo_model", None) == "planned_calendar"
+        # Promotions are assigned per order after quantities (redemption rules
+        # need order units) with counter-based draws only.
         _pcg = getattr(State, "promo_channel_group", None)
-        promo_in_scope = None
-        if _planned_promo:
-            if skip_cols or order_starts is None or order_ids_int is None:
-                raise SalesError(
-                    "promotions.model: planned_calendar needs order columns "
-                    "(sales.skip_order_cols must be false)"
-                )
-            promo_keys = None
-        else:
-            if (not skip_cols) and (order_starts is not None):
-                # use order-level dates (first line per order)
-                order_dates_order = np.asarray(order_dates, dtype="datetime64[D]")[order_starts]
-                _order_ch = sales_channel_key_arr[order_starts] if sales_channel_key_arr is not None else None
-
-                promo_order_keys = apply_promotions(
-                    rng=rng,
-                    n=n_unique_orders,
-                    order_dates=order_dates_order,
-                    promo_keys_all=promo_keys_all,
-                    promo_start_all=promo_start_all,
-                    promo_end_all=promo_end_all,
-                    no_discount_key=no_discount_key,
-                    channel_keys=_order_ch,
-                    promo_channel_group=_pcg,
-                    promo_salience_all=promo_salience_all,
-                    customer_keys=customer_keys_out[order_starts],
-                    customer_loyalty_tier_by_key=getattr(
-                        State, "customer_loyalty_tier_by_key", None),
-                    customer_start_day_by_key=_ckey_to_start_day,
-                    customer_new_promo_end_by_key=_ckey_to_deadline_day,
-                    promo_audience_group=promo_audience_group,
-                )
-
-                promo_keys = np.asarray(promo_order_keys, dtype=np.int32)[order_idx]
-            else:
-                promo_keys = apply_promotions(
-                    rng=rng,
-                    n=n_lines,
-                    order_dates=order_dates,
-                    promo_keys_all=promo_keys_all,
-                    promo_start_all=promo_start_all,
-                    promo_end_all=promo_end_all,
-                    no_discount_key=no_discount_key,
-                    channel_keys=sales_channel_key_arr,
-                    promo_channel_group=_pcg,
-                    promo_salience_all=promo_salience_all,
-                    customer_keys=customer_keys_out,
-                    customer_loyalty_tier_by_key=getattr(
-                        State, "customer_loyalty_tier_by_key", None),
-                    customer_start_day_by_key=_ckey_to_start_day,
-                    customer_new_promo_end_by_key=_ckey_to_deadline_day,
-                    promo_audience_group=promo_audience_group,
-                )
-            promo_keys = np.asarray(promo_keys, dtype=np.int32)
-
-            # New Customer promo: strip invalid + force-assign to new customers
-            promo_keys = _apply_new_customer_promo(
-                promo_keys, order_dates, customer_keys_out,
-                sales_channel_key_arr,
-                _ckey_to_start_day, _ckey_to_deadline_day,
-                _nc_keys, _nc_starts, _nc_ends,
-                nc_promo_set,
-                no_discount_key,
-                _pcg, promo_keys_all,
+        if skip_cols or order_starts is None or order_ids_int is None:
+            raise SalesError(
+                "Promotion assignment needs order columns "
+                "(sales.skip_order_cols must be false)"
             )
 
         # --------------------------------------------------------
@@ -2422,37 +2268,36 @@ def build_chunk_table(
             ) if _organization_on else None,
         )
 
-        if _planned_promo:
-            _pcat = getattr(State, "product_category_key", None)
-            promo_keys, promo_in_scope = assign_planned_promotions(
-                order_starts=order_starts,
-                order_numbers=order_ids_int,
-                order_dates=order_dates,
-                channel_keys=sales_channel_key_arr,
-                customer_keys=customer_keys_out,
-                line_category=(_pcat[prod_idx] if _pcat is not None else None),
-                qty=qty,
-                promo_keys_all=promo_keys_all,
-                promo_start_all=promo_start_all,
-                promo_end_all=promo_end_all,
-                promo_discount_pct_all=State.promo_discount_pct_all,
-                promo_tier=State.promo_tier,
-                promo_redeem_prob=State.promo_redeem_prob,
-                promo_min_units=State.promo_min_units,
-                promo_min_lines=State.promo_min_lines,
-                promo_scope_ok=State.promo_scope_ok,
-                promo_channel_group=_pcg,
-                promo_audience_group=promo_audience_group,
-                promo_salience_all=promo_salience_all,
-                precedence=State.promo_precedence or "tiers",
-                customer_loyalty_tier_by_key=getattr(
-                    State, "customer_loyalty_tier_by_key", None),
-                customer_start_day_by_key=getattr(
-                    State, "customer_first_eff_start_by_key", None),
-                customer_new_promo_end_by_key=getattr(
-                    State, "customer_new_promo_end_by_key", None),
-                no_discount_key=no_discount_key,
-            )
+        _pcat = getattr(State, "product_category_key", None)
+        promo_keys, promo_in_scope = assign_planned_promotions(
+            order_starts=order_starts,
+            order_numbers=order_ids_int,
+            order_dates=order_dates,
+            channel_keys=sales_channel_key_arr,
+            customer_keys=customer_keys_out,
+            line_category=(_pcat[prod_idx] if _pcat is not None else None),
+            qty=qty,
+            promo_keys_all=promo_keys_all,
+            promo_start_all=promo_start_all,
+            promo_end_all=promo_end_all,
+            promo_discount_pct_all=State.promo_discount_pct_all,
+            promo_tier=State.promo_tier,
+            promo_redeem_prob=State.promo_redeem_prob,
+            promo_min_units=State.promo_min_units,
+            promo_min_lines=State.promo_min_lines,
+            promo_scope_ok=State.promo_scope_ok,
+            promo_channel_group=_pcg,
+            promo_audience_group=promo_audience_group,
+            promo_salience_all=promo_salience_all,
+            precedence=State.promo_precedence or "tiers",
+            customer_loyalty_tier_by_key=getattr(
+                State, "customer_loyalty_tier_by_key", None),
+            customer_start_day_by_key=getattr(
+                State, "customer_first_eff_start_by_key", None),
+            customer_new_promo_end_by_key=getattr(
+                State, "customer_new_promo_end_by_key", None),
+            no_discount_key=no_discount_key,
+        )
 
         price = compute_prices(
             n=len(customer_keys_out),

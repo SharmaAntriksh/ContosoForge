@@ -182,10 +182,10 @@ bands:
 weights make some promotion types more likely to be picked when several are
 active.
 
-### Planned calendar rules
+### Assignment rules
 
-`models.promotions.planned` is read only when `config.yaml` sets
-`promotions.model: planned_calendar`.
+Each order carries at most one promotion. These keys sit directly under
+`models.promotions`.
 
 | Key | Meaning | Default |
 |---|---|---|
@@ -195,7 +195,7 @@ active.
 | `order_conditions.volume_min_units` | Units an order needs for a Volume Discount. | `10` |
 | `order_conditions.bundle_min_lines` | Lines an order needs for a Bundle Deal. | `2` |
 
-With `pricing.markdown` enabled, the planned model requires
+With `pricing.markdown` enabled, promotion assignment requires
 `pricing.markdown.reconcile_promotions: true`.
 
 ---

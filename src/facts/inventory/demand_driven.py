@@ -1,7 +1,6 @@
-"""Demand-driven inventory model (roadmap Phase 3b, docs/INVENTORY_MODEL_DESIGN.md).
+"""Demand-driven inventory model (docs/INVENTORY_MODEL_DESIGN.md).
 
-Opt-in with ``inventory.model: demand_driven``; the legacy engine in
-``engine.py`` is untouched and stays the default.
+The InventorySnapshot model. Settings live directly under ``inventory:``.
 
 Two grains:
 
@@ -65,7 +64,7 @@ ABC_SHARES = (0.20, 0.50)   # cumulative family shares: top 20% A, next 30% B, r
 SALT_OUTCOME = 0x1A7E
 SALT_ARRIVAL = 0x2B8F
 
-LEGACY_COLUMNS: Tuple[str, ...] = (
+BASE_COLUMNS: Tuple[str, ...] = (
     "ProductKey", "WarehouseKey", "SnapshotDate",
     "QuantityOnHand", "QuantityOnOrder",
     "QuantitySold", "QuantityReceived", "ShrinkageQuantity",
@@ -85,7 +84,7 @@ _ABC_CODE = {"A": 0, "B": 1, "C": 2}
 
 def snapshot_columns(publish_policy_columns: bool) -> Tuple[str, ...]:
     """Published InventorySnapshot columns for the demand-driven model."""
-    return LEGACY_COLUMNS + (POLICY_COLUMNS if publish_policy_columns else ())
+    return BASE_COLUMNS + (POLICY_COLUMNS if publish_policy_columns else ())
 
 
 # ================================================================
@@ -120,7 +119,7 @@ class DemandDrivenParams:
         inv = getattr(cfg, "inventory", None)
         if inv is None:
             return cls()
-        dd = inv.demand_driven
+        dd = inv
         grain = str(inv.grain).lower()
         if grain not in {"monthly", "quarterly"}:
             raise ConfigError(f"inventory.grain must be 'monthly' or 'quarterly', got {grain!r}")
@@ -637,7 +636,7 @@ def simulate(inputs: Dict[str, Any], params: DemandDrivenParams) -> Tuple[pd.Dat
         on_hand += rec
         on_order = np.maximum(on_order - arrivals[:, t] * active, 0)
 
-        # Shrinkage (legacy rule), then sales.
+        # Shrinkage (annual rate spread over months), then sales.
         carry += on_hand * monthly_shrink * active
         shrink = np.minimum(np.floor(carry).astype(np.int64), on_hand)
         carry -= shrink
@@ -792,7 +791,7 @@ def aggregate_quarterly(df: pd.DataFrame) -> pd.DataFrame:
         agg[col] = agg[col].astype(np.int32)
     agg["ReorderFlag"] = agg["ReorderFlag"].astype(bool)
     agg["StockoutFlag"] = agg["StockoutFlag"].astype(bool)
-    return agg[list(LEGACY_COLUMNS + POLICY_COLUMNS)]
+    return agg[list(BASE_COLUMNS + POLICY_COLUMNS)]
 
 
 def _empty(params: DemandDrivenParams) -> pd.DataFrame:
@@ -818,7 +817,7 @@ def csv_int_columns(columns) -> Tuple[str, ...]:
 
 def _demand_driven_worker_task(args: Tuple) -> Dict[str, Any]:
     """Pool entry point: simulate one product partition and write its chunk."""
-    from .worker import _write_snapshot_chunk
+    from .writer import _write_snapshot_chunk
 
     chunk_idx, inputs, params, output_base, file_format, write_chunk_rows = args
     df, diag = simulate(inputs, params)

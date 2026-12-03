@@ -1,16 +1,15 @@
-"""Planned promotion calendar (``promotions.model: planned_calendar``).
+"""Promotion calendar (the Promotions dimension and its category-scope bridge).
 
 A retailer plans promotions a year ahead, so this calendar keeps each holiday's
 depth, channel and (for long events) category scope from year to year, places
 campaigns at steady annual rates and runs volume and new-customer offers as
-year-round programmes. Design and evidence: ``docs/PROMOTION_MODEL_DESIGN.md``;
-reference implementation: ``scripts/realism/promotion_calendar_prototype.py``.
+year-round programmes. Design and evidence: ``docs/PROMOTION_MODEL_DESIGN.md``.
 
-Every draw comes from a generator keyed on (seed, type, year, sequence), so on
-the annual basis a year's promotions do not depend on how many other years the
-run covers.
+Every draw comes from a generator keyed on (seed, type, year, sequence), and
+counts come from annual rates, so a year's promotions do not depend on how many
+other years the run covers.
 
-Outputs the same Promotions columns as the legacy calendar plus a bridge
+Outputs the Promotions table plus a bridge
 ``PromotionCategoryScope (PromotionKey, CategoryKey)`` with one row per scoped
 promotion and category. A promotion with no bridge rows covers all categories.
 """
@@ -45,8 +44,8 @@ TYPES: Tuple[str, ...] = (
 TYPE_ID: Dict[str, int] = {t: i + 1 for i, t in enumerate(("Holiday",) + TYPES)}
 CONFIG_KEY: Dict[str, str] = {v: k for k, v in PROMOTION_PLANNED_TYPE_GROUPS.items()}
 
-# Legacy placement shapes: (duration days lo, hi exclusive or None, depth lo, hi,
-# channel choices). Matches generate_promotions_catalog.
+# Placement shapes: (duration days lo, hi exclusive or None, depth lo, hi,
+# channel choices).
 _SHAPE: Dict[str, Tuple[Optional[int], Optional[int], float, float, str]] = {
     "Seasonal": (10, 60, 0.05, 0.30, "any"),
     "Clearance": (3, 25, 0.30, 0.70, "any"),
@@ -68,7 +67,7 @@ _NAMES = {
 # Fixed time axis for annual-rate allocation.
 EPOCH = pd.Timestamp("2000-01-01")
 DAYS_PER_YEAR = 365.2425
-# Sub-key for allocation draws (phase, largest-remainder ties).
+# Sub-key for the allocation phase draw.
 _ALLOC_KEY = 97
 
 Windows = Dict[int, Tuple[pd.Timestamp, pd.Timestamp]]
@@ -91,19 +90,6 @@ def _get(cfg: Any, key: str, default: Any = None) -> Any:
 # Counts per year
 # ---------------------------------------------------------------------------
 
-def stratify(quotas: np.ndarray, seed: int, type_id: int) -> np.ndarray:
-    """Largest-remainder rounding of per-year quotas; ties broken by keyed draws."""
-    quotas = np.asarray(quotas, dtype=np.float64)
-    base = np.floor(quotas + 1e-9).astype(np.int64)
-    extra = int(round(float(quotas.sum()))) - int(base.sum())
-    if extra > 0:
-        frac = quotas - base
-        tie = np.array([keyed_rng(seed, _ALLOC_KEY, type_id, i).random() for i in range(len(quotas))])
-        order = np.lexsort((tie, -frac))
-        base[order[:extra]] += 1
-    return base
-
-
 def annual_counts(rate: float, years: Sequence[int], windows: Windows, seed: int, type_id: int) -> Dict[int, int]:
     """Per-year counts for an annual rate that do not depend on the horizon.
 
@@ -121,17 +107,6 @@ def annual_counts(rate: float, years: Sequence[int], windows: Windows, seed: int
         y: int(np.floor(cumulative(windows[y][1] + timedelta(days=1))) - np.floor(cumulative(windows[y][0])))
         for y in years
     }
-
-
-def total_counts(total: int, years: Sequence[int], windows: Windows, seed: int, type_id: int) -> Dict[int, int]:
-    """Spread a horizon total over years in proportion to each year's days."""
-    frac = np.array([
-        ((windows[y][1] - windows[y][0]).days + 1) / (366 if y % 4 == 0 else 365) for y in years
-    ], dtype=np.float64)
-    if frac.sum() <= 0:
-        return {y: 0 for y in years}
-    quotas = float(total) * frac / frac.sum()
-    return dict(zip(years, (int(v) for v in stratify(quotas, seed, type_id))))
 
 
 # ---------------------------------------------------------------------------
@@ -190,7 +165,6 @@ def generate_planned_calendar(
     year_windows: Windows,
     seed: int,
     planned_cfg: Any,
-    total_counts_by_type: Dict[str, int],
     categories: pd.DataFrame,
 ) -> Tuple[pd.DataFrame, pd.DataFrame]:
     """Build the planned Promotions table and its category-scope bridge.
@@ -202,11 +176,6 @@ def generate_planned_calendar(
     if not years or not year_windows:
         raise DimensionError("Promotions: No years provided.")
 
-    basis = str(_get(planned_cfg, "count_basis") or "").strip().lower()
-    if basis not in ("annual", "total"):
-        raise DimensionError(
-            "Promotions: planned_calendar.count_basis must be 'annual' or 'total'"
-        )
     rates_cfg = _get(planned_cfg, "annual_rates")
     programmes = {PROMOTION_PLANNED_TYPE_GROUPS[str(p)] for p in (_get(planned_cfg, "programmes") or [])}
     hol_cfg = _get(planned_cfg, "holidays")
@@ -257,10 +226,8 @@ def generate_planned_calendar(
         tid = TYPE_ID[t]
         if t in programmes:
             per_year = {y: 1 for y in years}
-        elif basis == "annual":
-            per_year = annual_counts(float(_get(rates_cfg, CONFIG_KEY[t], 0.0)), years, year_windows, seed, tid)
         else:
-            per_year = total_counts(int(total_counts_by_type.get(t, 0)), years, year_windows, seed, tid)
+            per_year = annual_counts(float(_get(rates_cfg, CONFIG_KEY[t], 0.0)), years, year_windows, seed, tid)
 
         if t in programmes:
             # A programme keeps one channel scope and base depth per run.
@@ -336,8 +303,7 @@ def generate_planned_calendar(
 def load_category_weights(parquet_folder) -> pd.DataFrame:
     """Product categories with ``weight_slow`` = 1 / mean PopularityScore.
 
-    Reads the products dimension (generated before promotions under the
-    planned model). Categories without a popularity score get the mean weight.
+    Reads the products dimension (generated before promotions). Categories without a popularity score get the mean weight.
     """
     from pathlib import Path
 
@@ -346,7 +312,7 @@ def load_category_weights(parquet_folder) -> pd.DataFrame:
     sub_path = folder / "product_subcategory.parquet"
     if not prod_path.exists() or not sub_path.exists():
         raise DimensionError(
-            "Promotions: the planned_calendar model needs the products dimension "
+            "Promotions need the products dimension "
             "(products.parquet, product_subcategory.parquet) for category scope"
         )
     prod = pd.read_parquet(prod_path, columns=["ProductKey", "SubcategoryKey"])

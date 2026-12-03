@@ -7,6 +7,17 @@ written (Phase 4b). The legacy model is unchanged and stays the default.
 Status: approved 2026-12-03. Every recommendation (marked **Recommended**) was
 accepted, including all the decisions listed at the end; Phase 4b implements them.
 
+> **Update (Phase 6 follow-up): the legacy model was removed.** The planned
+> calendar is now the only promotion model. There is no `promotions.model`
+> switch and no `count_basis`: rates are always per year, set in
+> `promotions.annual_rates`, and the other keys sit directly under
+> `promotions:` (see [CONFIG_GUIDE](CONFIG_GUIDE.md)). `PromotionCategoryScope`
+> is always published, and `--promotions N` sets campaign promotions per year.
+> This document is kept as the design record: "legacy" below means the retired
+> bucket generator, whose code and prototype scripts are in the git history up
+> to commit `0335a17`; the prototype results are archived in
+> `docs/realism/results/legacy/`.
+
 ## Summary
 
 The roadmap expected persistent holidays to be the main fix. They are not

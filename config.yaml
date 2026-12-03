@@ -12,7 +12,6 @@ scale:
     rows: 7930                      # target product count (trims or expands to fit)
   customers: 48285
   stores: 200
-  promotions: { seasonal: 11, clearance: 4, limited: 5, flash: 6, volume: 4, loyalty: 3, bundle: 3, new_customer: 3 }
 
 # ------------------------------------------------------------------
 # GLOBAL DEFAULTS
@@ -180,15 +179,14 @@ geography: {}
 # PROMOTIONS
 # ------------------------------------------------------------------
 promotions:
-  model: legacy                    # legacy | planned_calendar (opt-in; see docs/PROMOTION_MODEL_DESIGN.md)
-  new_customer_window_months: 3    # exact calendar months after CustomerStartDate (inclusive deadline)
-  # planned_calendar:              # read only when model: planned_calendar
-  #   count_basis: annual          # required: annual (per-year rates) | total (scale.promotions over the horizon)
-  #   annual_rates: { seasonal: 2.2, clearance: 0.8, limited: 1.0, flash: 1.2, loyalty: 0.6, bundle: 0.6 }
-  #   programmes: [volume, new_customer]   # one full-year offer per year
-  #   holidays: { depth_jitter: 0.03, channel_change: 0.05, boundary_jitter_days: 3,
-  #               category_events: { Back-to-School: 4, Diwali: 4 } }
-  #   scope: { seasonal_categories: 4, clearance_categories: 2 }   # 0 = all categories
+  # Promotions per year by type (fractions accumulate across years). Holidays
+  # are generated on top of these from the holiday calendar in src/defaults.py.
+  annual_rates: { seasonal: 2.2, clearance: 0.8, limited: 1.0, flash: 1.2, loyalty: 0.6, bundle: 0.6 }
+  programmes: [volume, new_customer]   # one full-year offer per year (rate ignored)
+  holidays: { depth_jitter: 0.03, channel_change: 0.05, boundary_jitter_days: 3,
+              category_events: { Back-to-School: 4, Diwali: 4 } }
+  scope: { seasonal_categories: 4, clearance_categories: 2 }   # 0 = all categories
+  new_customer_window_months: 3        # exact calendar months after CustomerStartDate (inclusive deadline)
 
 # ------------------------------------------------------------------
 # STORES
@@ -283,37 +281,23 @@ budget:
 # INVENTORY SNAPSHOT
 # ------------------------------------------------------------------
 inventory:
-  enabled: true
-  model: legacy                        # legacy | demand_driven (opt-in; see docs/INVENTORY_MODEL_DESIGN.md)
+  enabled: true                        # demand-driven model: see docs/INVENTORY_MODEL_DESIGN.md
   seed: 42
   grain: monthly                       # monthly | quarterly
   partition_by: ["Year"]               # ["Year","Month"] for finer pruning; null or [] to disable
   abc_filter: ["A", "B"]                     # null = all classes; ["A", "B"] = skip C-class products
 
-  min_demand_months: 6                  # months of sales history needed before stocking a product
-  initial_stock_multiplier: 1.5        # starting stock = multiplier × avg monthly demand
-  reorder_compliance: 0.65             # fraction of reorders fulfilled on time (rest are late/missed)
-  lead_time_variance: 0.40             # delivery jitter as fraction of lead time (±40%)
-  overstock_bias: 1.0                  # >1 = systematic over-ordering, 1.0 = neutral
-
-  abc_stock_multiplier:                # safety stock multiplier by ABC classification
-    A: 1.20                            # high-value: keep more buffer
-    B: 1.00                            # mid-value: baseline
-    C: 0.60                            # low-value: minimal buffer
-
   shrinkage:
     enabled: true
     rate: 0.02
 
-  # demand_driven:                     # read only when model: demand_driven (legacy keys above are ignored
-  #                                    # except enabled, seed, grain, partition_by, abc_filter, shrinkage, write_chunk_rows)
-  #   forecast: { method: auto, alpha: 0.2, prior_weight_months: 3 }   # auto | ses | sba | tsb
-  #   service_level: { A: 0.97, B: 0.95, C: 0.90 }                     # chance of no stockout per month
-  #   case_pack: { rule: max_weeks, max_weeks: 8 }                     # always | max_weeks | min_order | never
-  #   lead_time: fractional                                            # fractional | whole_months
-  #   order_outcomes: { on_time: 0.90, late: 0.08 }                    # remainder missed
-  #   seasonality: shared                                              # shared (same table as Sales) | none
-  #   stocking: { pool_below_units_per_month: 1.0, pool_scope: continent, activation_demand_months: 3 }
-  #   publish_policy_columns: true     # QuantityOrdered, ShortageQuantity, ReorderPointQuantity, OrderUpToQuantity
+  forecast: { method: auto, alpha: 0.2, prior_weight_months: 3 }   # auto | ses | sba | tsb
+  service_level: { A: 0.97, B: 0.95, C: 0.90 }                     # chance of no stockout per month
+  case_pack: { rule: max_weeks, max_weeks: 8 }                     # always | max_weeks | min_order | never
+  lead_time: fractional                                            # fractional | whole_months
+  order_outcomes: { on_time: 0.90, late: 0.08 }                    # remainder missed
+  seasonality: shared                                              # shared (same table as Sales) | none
+  stocking: { pool_below_units_per_month: 1.0, pool_scope: continent, activation_demand_months: 3 }
+  publish_policy_columns: true         # QuantityOrdered, ShortageQuantity, ReorderPointQuantity, OrderUpToQuantity
 
   write_chunk_rows: 3_000_000           # rows per CSV chunk (inventory compresses well, use larger chunks)

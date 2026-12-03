@@ -1,16 +1,16 @@
-"""Phase 4b guardrails: the opt-in ``promotions.model: planned_calendar``.
+"""Guardrails for the promotion calendar and per-order promotion assignment.
 
 Design and acceptance criteria: ``docs/PROMOTION_MODEL_DESIGN.md``.
 
 * Tier 1: promotion eligibility rules hold on the generated sales fact, the
   category-scope bridge resolves, and invalid configurations are rejected.
-* Tier 2: worker-count invariance, chunk-shape invariance of row totals, and a
-  calendar year that does not depend on how many other years the run covers.
+* Tier 2: worker-count invariance, chunk-shape invariance of row totals, and
+  annual counts and a calendar year that do not depend on how many other years
+  the run covers.
 * Tier 3: provisional yearly discount-rate bands (3-12% of gross, steady across
   years).
 
-The legacy model is pinned separately by ``test_promotions_snapshot.py`` and
-``test_sales_snapshot.py``; neither may move because of this model.
+Output fingerprints are pinned by ``test_sales_snapshot.py``.
 """
 from __future__ import annotations
 
@@ -24,8 +24,8 @@ import pytest
 import yaml
 
 from src.dimensions.promotions import _build_year_windows
-from src.dimensions.promotions_planned import generate_planned_calendar
-from src.engine.config.config_schema import PlannedCalendarConfig
+from src.dimensions.promotions_planned import annual_counts, generate_planned_calendar
+from src.engine.config.config_schema import PromotionsConfig
 from src.exceptions import ConfigError
 from tests import sales_gen
 
@@ -33,12 +33,6 @@ MULTI_CHUNK_SIZE = 1_000
 SINGLE_CHUNK_SIZE = sales_gen.DEFAULT_TOTAL_ROWS
 NO_DISCOUNT_KEY = 1
 MAX_DISCOUNT_SHARE = 0.40   # pricing cap: DiscountAmount <= 40% of UnitPrice
-
-
-def _planned(cfg: dict, basis: str = "annual") -> dict:
-    cfg["promotions"]["model"] = "planned_calendar"
-    cfg["promotions"]["planned_calendar"] = {"count_basis": basis}
-    return cfg
 
 
 # ---------------------------------------------------------------------------
@@ -53,8 +47,7 @@ def _calendar(start: str, end: str, seed: int = 1234):
     })
     return generate_planned_calendar(
         years=years, year_windows=windows, seed=seed,
-        planned_cfg=PlannedCalendarConfig(count_basis="annual"),
-        total_counts_by_type={}, categories=categories,
+        planned_cfg=PromotionsConfig(), categories=categories,
     )
 
 
@@ -73,8 +66,23 @@ def _year_view(promos: pd.DataFrame, scope: pd.DataFrame, year: int) -> pd.DataF
 
 
 @pytest.mark.tier2_determinism
+def test_annual_counts_do_not_depend_on_the_horizon():
+    def windows(start, end):
+        return _build_year_windows(pd.Timestamp(start), pd.Timestamp(end))
+
+    y5, w5 = windows("2021-01-01", "2025-12-31")
+    y2, w2 = windows("2024-01-01", "2025-12-31")
+    for rate in (0.6, 0.8, 1.2, 2.2):
+        five = annual_counts(rate, y5, w5, seed=42, type_id=2)
+        two = annual_counts(rate, y2, w2, seed=42, type_id=2)
+        assert {y: five[y] for y in y2} == two
+        assert set(five.values()) <= {int(np.floor(rate)), int(np.ceil(rate))}
+        assert abs(sum(five.values()) - 5 * rate) < 1
+
+
+@pytest.mark.tier2_determinism
 def test_calendar_year_independent_of_horizon():
-    """On the annual basis, 2023 is the same whether the run covers 2 or 5 years."""
+    """2023 is the same whether the run covers 2 or 5 years."""
     short = _year_view(*_calendar("2023-01-01", "2024-12-31"), 2023)
     long = _year_view(*_calendar("2021-01-01", "2025-12-31"), 2023)
     assert len(short) > 0
@@ -111,21 +119,10 @@ def _base_cfg() -> dict:
 
 
 @pytest.mark.tier1_integrity
-def test_count_basis_is_required(tmp_path):
+def test_promotions_require_order_columns(tmp_path):
     from src.engine.config.config import load_config
 
     cfg = _base_cfg()
-    cfg["promotions"]["model"] = "planned_calendar"
-    cfg["promotions"].pop("planned_calendar", None)
-    with pytest.raises(ConfigError, match="count_basis"):
-        load_config(_write_cfg(tmp_path, cfg))
-
-
-@pytest.mark.tier1_integrity
-def test_planned_requires_order_columns(tmp_path):
-    from src.engine.config.config import load_config
-
-    cfg = _planned(_base_cfg())
     cfg["sales"]["sales_output"] = "sales"
     cfg["sales"]["skip_order_cols"] = True
     with pytest.raises(ConfigError, match="order columns"):
@@ -133,13 +130,10 @@ def test_planned_requires_order_columns(tmp_path):
 
 
 @pytest.mark.tier1_integrity
-@pytest.mark.parametrize("model, published", [("legacy", False), ("planned_calendar", True)])
-def test_scope_bridge_published_only_for_planned(model, published):
+def test_scope_bridge_is_published():
     from src.utils.output_utils import _excluded_dim_files
 
-    cfg = SimpleNamespace(promotions=SimpleNamespace(model=model))
-    excluded = _excluded_dim_files(cfg)
-    assert ("promotion_category_scope.parquet" not in excluded) is published
+    assert "promotion_category_scope.parquet" not in _excluded_dim_files(SimpleNamespace())
 
 
 # ---------------------------------------------------------------------------
@@ -152,10 +146,10 @@ def planned_run(tmp_path_factory):
     base = tmp_path_factory.mktemp("promo_planned")
     dims_dir = base / "dims"
     dims_dir.mkdir()
-    dims_cfg = _planned(sales_gen.small_config(
+    dims_cfg = sales_gen.small_config(
         dims_dir=dims_dir, scratch_dir=base / "_dims_scratch",
         final_dir=base / "_dims_final", workers=1, chunk_size=MULTI_CHUNK_SIZE,
-    ))
+    )
     sales_gen.run_pipeline_stage(base, dims_cfg, only="dimensions")
     cache: dict = {}
 
@@ -171,10 +165,10 @@ def planned_run(tmp_path_factory):
         if tweak is not None:
             run_dims = run_dir / "dims"
             shutil.copytree(dims_dir, run_dims)
-        cfg = _planned(sales_gen.small_config(
+        cfg = sales_gen.small_config(
             dims_dir=run_dims, scratch_dir=scratch, final_dir=final,
             workers=workers, chunk_size=chunk_size,
-        ))
+        )
         if tweak is not None:
             tweak(cfg)
             sales_gen.run_pipeline_stage(run_dir, cfg, only="dimensions")
@@ -270,11 +264,11 @@ def test_planned_worker_invariance(planned_run):
 def test_promotion_only_change_moves_only_promotion_columns(planned_run):
     """A promotion setting change moves only PromotionKey and the discount amounts.
 
-    The planned model never draws from the chunk random stream, so every other
+    Promotion assignment never draws from the chunk random stream, so every other
     Sales column is identical (design section 8).
     """
     def more_flash_sales(cfg: dict) -> None:
-        cfg["promotions"]["planned_calendar"]["annual_rates"] = {"flash": 3.0}
+        cfg["promotions"]["annual_rates"] = {"flash": 3.0}
 
     base, _ = planned_run("w1", workers=1, chunk_size=MULTI_CHUNK_SIZE)
     tweaked, _ = planned_run("flash", workers=1, chunk_size=MULTI_CHUNK_SIZE,
@@ -313,9 +307,8 @@ def test_planned_yearly_discount_rate_band(planned_lines):
 
 
 @pytest.mark.tier1_integrity
-@pytest.mark.parametrize("model, cascades", [("legacy", False), ("planned_calendar", True)])
-def test_products_rebuild_cascades_to_promotions_only_when_planned(tmp_path, monkeypatch, model, cascades):
-    """Category scope reads products, so only the planned model rebuilds with them."""
+def test_products_rebuild_cascades_to_promotions(tmp_path, monkeypatch):
+    """Category scope reads products, so promotions rebuild with them."""
     from dataclasses import replace
 
     from src.engine.config.config_schema import AppConfig
@@ -325,11 +318,6 @@ def test_products_rebuild_cascades_to_promotions_only_when_planned(tmp_path, mon
     specs = [replace(spec, run_fn=lambda cfg, path: None) for spec in dimensions_runner.DIM_SPECS]
     monkeypatch.setattr(dimensions_runner, "DIM_SPECS", specs)
     monkeypatch.setattr(dimensions_runner, "delete_version", invalidated.append)
-    promotions = {"model": model}
-    if model == "planned_calendar":
-        promotions["planned_calendar"] = {"count_basis": "annual"}
 
-    dimensions_runner.generate_dimensions(
-        AppConfig(promotions=promotions), tmp_path, force_regenerate={"products"},
-    )
-    assert ("promotions" in invalidated) is cascades
+    dimensions_runner.generate_dimensions(AppConfig(), tmp_path, force_regenerate={"products"})
+    assert "promotions" in invalidated

@@ -627,7 +627,7 @@ DIM_SCHEMAS: Dict[str, Schema] = {
         ("StartDate", DATE_NULL),
         ("EndDate", DATE_NULL),
     ),
-    # Category scope of each scoped promotion (planned_calendar model only):
+    # Category scope of each scoped promotion:
     # one row per (PromotionKey, CategoryKey). A promotion with no rows here
     # applies to every category.
     "PromotionCategoryScope": (
@@ -945,8 +945,8 @@ FACT_SCHEMAS: Dict[str, Schema] = {
         ("ReorderFlag", TINYINT(not_null=True)),
         ("StockoutFlag", TINYINT(not_null=True)),
         ("DaysOutOfStock", TINYINT(not_null=True)),
-        # Published only by the demand-driven model with publish_policy_columns
-        # (inventory.model: demand_driven); see get_inventory_snapshot_schema.
+        # Published only with inventory.publish_policy_columns (default true);
+        # see get_inventory_snapshot_schema.
         ("QuantityOrdered", INT_NN),
         ("ShortageQuantity", INT_NN),
         ("ReorderPointQuantity", INT_NN),
@@ -1122,8 +1122,8 @@ INVENTORY_POLICY_COLUMNS: Tuple[str, ...] = (
 
 
 def get_inventory_snapshot_schema(policy_columns: bool) -> List[SchemaCol]:
-    """InventorySnapshot as published: the superset when the run publishes
-    policy columns (demand-driven model), the legacy 11 columns otherwise."""
+    """InventorySnapshot as published: all columns when the run publishes the
+    policy columns, the base 11 columns otherwise."""
     cols = STATIC_SCHEMAS["InventorySnapshot"]
     if policy_columns:
         return list(cols)
@@ -1134,14 +1134,8 @@ def inventory_policy_columns(cfg) -> bool:
     """Whether this run's InventorySnapshot carries the policy columns."""
     inv = cfg.get("inventory") if isinstance(cfg, Mapping) else getattr(cfg, "inventory", None)
     if inv is None:
-        return False
-    get = (lambda k, d=None: inv.get(k, d)) if isinstance(inv, Mapping) else (lambda k, d=None: getattr(inv, k, d))
-    if str(get("model", "legacy") or "legacy") != "demand_driven":
-        return False
-    dd = get("demand_driven", None)
-    if dd is None:
         return True
-    publish = dd.get("publish_policy_columns", True) if isinstance(dd, Mapping) else getattr(dd, "publish_policy_columns", True)
+    publish = inv.get("publish_policy_columns", True) if isinstance(inv, Mapping) else getattr(inv, "publish_policy_columns", True)
     return bool(True if publish is None else publish)
 
 

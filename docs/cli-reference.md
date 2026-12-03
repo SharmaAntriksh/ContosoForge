@@ -18,7 +18,7 @@ python main.py [OPTIONS]
 | `--customers N` | Number of customers |
 | `--stores N` | Number of stores |
 | `--products N` | Number of products |
-| `--promotions N` | Total promotions (distributed across types) |
+| `--promotions N` | Campaign promotions per year (scales `promotions.annual_rates`) |
 | `--start-date YYYY-MM-DD` | Override global start date |
 | `--end-date YYYY-MM-DD` | Override global end date |
 | `--workers N` | Parallel worker count (default: auto-detect from CPU count) |
@@ -61,7 +61,7 @@ python main.py --format parquet --row-group-size 500000
 ```
 
 ### `--skip-order-cols`
-Omit `OrderNumber` and `OrderLineNumber` columns from the sales fact. Saves space when those columns aren't needed. Note: returns are auto-disabled when this flag is on with `sales_output='sales'`, because returns need `OrderNumber` to link back.
+Omit `OrderNumber` and `OrderLineNumber` columns from the sales fact. Saves space when those columns aren't needed. Requires `sales_output` `sales_order` or `both`: with `sales_output='sales'` the run is rejected, because promotions are assigned per order and returns and complaints link back by `OrderNumber`.
 
 > **Identifier casing is chosen at import, not here.** Generated SQL is always
 > PascalCase; you select `pascal` or `snake` when importing a CSV run (the
@@ -77,7 +77,7 @@ Omit `OrderNumber` and `OrderLineNumber` columns from the sales fact. Saves spac
 Primary driver of dataset size and run time. Overrides `scale.sales_rows`.
 
 ### `--customers N` / `--stores N` / `--products N` / `--promotions N`
-Override entity counts in `scale.*`. For products, this trims or expands the catalog selected by `scale.products.catalog`.
+Override entity counts in `scale.*`. For products, this trims or expands the catalog selected by `scale.products.catalog`. `--promotions` is different: it sets campaign promotions per year (seasonal, clearance, limited, flash, loyalty, bundle) by scaling `promotions.annual_rates` while keeping the mix between types; holiday promotions and the full-year programmes are not counted.
 
 ```bash
 python main.py --sales-rows 100000 --customers 5000 --stores 50 --products 500

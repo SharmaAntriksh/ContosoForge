@@ -192,11 +192,8 @@ class State:
     promo_discount_pct_all = None
     promo_discount_pct_by_key = None
     promo_audience_group = None
-    new_customer_promo_keys = None
     new_customer_window_months = 3
-    # promotions.model ("legacy" | "planned_calendar") and the planned rules,
-    # aligned to promo_keys_all (None under legacy).
-    promo_model = "legacy"
+    # Per-promotion assignment rules, aligned to promo_keys_all.
     promo_precedence = "tiers"
     promo_tier = None
     promo_redeem_prob = None

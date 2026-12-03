@@ -166,10 +166,10 @@ def attach_pbip_project(
     _assert_no_external_absolute_paths(pbip_dst, final_folder)
 
 
-# Columns the demand-driven inventory model publishes beyond the legacy 11
-# (inventory.model: demand_driven). Templates declare only the legacy columns,
-# so legacy projects are copied unchanged; these are added when the packaged
-# data has them. Flows sum; policy levels do not.
+# Policy columns InventorySnapshot publishes beyond the base 11 unless
+# inventory.publish_policy_columns is false. Templates declare only the base
+# columns; these are added when the packaged data has them. Flows sum; policy
+# levels do not.
 _INVENTORY_POLICY_TMDL = (
     ("QuantityOrdered", "sum"),
     ("ShortageQuantity", "sum"),
@@ -197,7 +197,7 @@ def _inventory_data_columns(final_folder: Path) -> list[str]:
 
 
 def _add_inventory_policy_columns(semantic_model: Path, final_folder: Path) -> None:
-    """Declare the demand-driven policy columns in Inventory.tmdl when the data has them."""
+    """Declare the inventory policy columns in Inventory.tmdl when the data has them."""
     import uuid
 
     present = set(_inventory_data_columns(final_folder))

@@ -122,10 +122,10 @@ def test_subcategory_enrichment_derivations():
     assert out.loc[41, "TargetAssortmentSize"] == int(np.floor(2 * (0.75 + 0.04 * 6.0) + 0.5))
     assert out.drop(index=[15, 41]).TargetAssortmentSize.eq(0).all()
 
-    # Coverage = round5(class base + 4 x median lead time); class base alone without products.
-    assert out.loc[15, "TargetStockCoverageDays"] == 165   # 140 + 4 x 6 = 164 -> 165
-    assert out.loc[41, "TargetStockCoverageDays"] == 315   # 200 + 4 x 28.5 = 314 -> 315
-    assert out.loc[60, "TargetStockCoverageDays"] == 100   # Consumables, no products
+    # Coverage = round5(class base + 1 x median lead time); class base alone without products.
+    assert out.loc[15, "TargetStockCoverageDays"] == 135   # Electronics 130 + 6 = 136 -> 135
+    assert out.loc[41, "TargetStockCoverageDays"] == 175   # Home Durables 145 + 28.5 = 173.5 -> 175
+    assert out.loc[60, "TargetStockCoverageDays"] == 105   # Consumables, no products
     assert set(out.MerchandiseClass) == set(PRODUCT_MERCHANDISE_CLASSES)
     assert out.TargetAssortmentSize.dtype == np.int64
 
@@ -175,7 +175,7 @@ def test_build_writes_once_and_invalidates_on_inputs(isolated_versions):
     # A lead-time change (same SKU count) also rebuilds the subcategory file.
     prof3 = prof2.assign(LeadTimeDays=[6, 28, 40])
     _, df_sub, regen = products_mod.build_taxonomy_dimensions(out_dir, prods2, prof3)
-    assert regen and df_sub.set_index("SubcategoryKey").loc[41, "TargetStockCoverageDays"] == 335
+    assert regen and df_sub.set_index("SubcategoryKey").loc[41, "TargetStockCoverageDays"] == 180
 
     # A policy change rebuilds both; force rebuilds even when nothing changed.
     before = cat_path.stat().st_mtime_ns

@@ -1,12 +1,12 @@
-"""Taxonomy target attainment under both reference models (roadmap Phase 6).
+"""Taxonomy target attainment of the generated data (roadmap Phase 6).
 
 Usage (from the repo root):
     python scripts/realism/taxonomy_attainment.py --build --out-dir docs/realism/results
     python scripts/realism/taxonomy_attainment.py --evaluate --out-dir docs/realism/results
 
-``--build`` runs the legacy and modern configurations at seeds 1-12 and 42
-(``T``/``M`` names as in the sensitivity matrix) in isolated work directories
-and records, per run:
+``--build`` runs the checked-in configuration at seeds 1-12 and 42 (``T``
+names as in the sensitivity matrix) in isolated work directories and records,
+per run:
 
 * ``taxonomy_attainment.jsonl``: run-level attainment of every target
 * ``taxonomy_attainment_categories.jsonl``: per category, gross margin and the
@@ -42,30 +42,32 @@ from scripts.realism.metrics import product_population_metrics  # noqa: E402
 from scripts.realism.semantics_reference import (  # noqa: E402
     subcategory_coverage, taxonomy_attainment_metrics,
 )
-from scripts.realism.sensitivity_matrix import END_DATE, MODERN_OVERRIDES  # noqa: E402
+from scripts.realism.sensitivity_matrix import END_DATE  # noqa: E402
 
 SUMMARY = "taxonomy_attainment.jsonl"
 CATEGORIES = "taxonomy_attainment_categories.jsonl"
 SUBCATEGORIES = "taxonomy_attainment_subcategories.jsonl"
 CANDIDATES = "taxonomy_coverage_candidates.csv"
 SEEDS = (*range(1, 13), 42)
-MODELS = {"legacy": ("T", {}), "modern": ("M", MODERN_OVERRIDES)}
+# Run label -> (spec prefix, overrides). One configuration since the legacy
+# inventory and promotion models were removed.
+MODELS = {"current": ("T", {})}
 
 # Candidate coverage-target tables: name -> (class base days, lead-time multiplier).
-# CUR is the published table (src/defaults.py); the others are reviewed in Phase 6.
+# CUR is the published table (src/defaults.py, adopted from K5 in Phase 6); PRE is
+# the table published before Phase 6; the others are the reviewed alternatives.
 CLASSES = ("Consumables", "Softlines", "Accessories", "Media & Games", "Electronics",
            "Leisure & Hardlines", "Home Durables")
 #           Consumables Softlines Accessories Media Electronics Leisure HomeDurables
 COVERAGE_CANDIDATES: dict[str, tuple[dict[str, int], float]] = {
-    "CUR": (dict(zip(CLASSES, (100, 130, 130, 130, 140, 140, 200))), 4),
-    # Current class ordering, bases scaled to the modern level, lead time x1.
+    "CUR": (dict(zip(CLASSES, (105, 125, 125, 125, 130, 130, 145))), 1),
+    "PRE": (dict(zip(CLASSES, (100, 130, 130, 130, 140, 140, 200))), 4),
+    # Pre-Phase 6 class ordering, bases scaled to the demand-driven level, lead time x1.
     "K1": (dict(zip(CLASSES, (95, 115, 115, 115, 120, 120, 135))), 1),
     # Same with lead time x2 (long-lead Home Durables keep a larger premium).
     "K2": (dict(zip(CLASSES, (90, 110, 110, 110, 115, 115, 115))), 2),
     # Wider class spread: tight consumables, generous leisure and durables.
     "K3": (dict(zip(CLASSES, (85, 120, 110, 100, 110, 125, 130))), 1),
-    # K1 shifted up 10 days: aims at about half over target on average.
-    "K5": (dict(zip(CLASSES, (105, 125, 125, 125, 130, 130, 145))), 1),
     # Everything one level, lead time x1: isolates the lead-time effect.
     "K4": (dict(zip(CLASSES, (115, 115, 115, 115, 115, 115, 115))), 1),
 }

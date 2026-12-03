@@ -163,8 +163,11 @@ def validate_config():
     if fmt == "csv" and rows > 5_000_000:
         warnings.append("Large CSV outputs can be slow. Consider parquet.")
 
-    if getattr(sales, "skip_order_cols", False):
-        warnings.append("Order columns skipped — Returns will not be generated.")
+    if getattr(sales, "skip_order_cols", False) and getattr(sales, "sales_output", "sales") == "sales":
+        warnings.append(
+            "Skip order columns needs Sales output 'sales_order' or 'both': "
+            "promotions are assigned per order."
+        )
 
     customers = int(_g(cfg, "customers", "total_customers", default=0))
     products = int(_g(cfg, "products", "num_products", default=0))

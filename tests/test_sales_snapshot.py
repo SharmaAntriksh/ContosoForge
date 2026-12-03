@@ -7,7 +7,7 @@ they catch plan-shape drift, not *any* byte drift. This module adds the missing
 piece: a platform-independent **absolute** fingerprint of the sales fact, pinned
 to a recorded baseline, across a fixture matrix that exercises the seams the
 refactor will move (returns + header mode, CSV writer, partitioned delta writer,
-product/customer SCD2, and the ``skip_order_cols`` schema variant).
+and product/customer SCD2).
 
 Two layers:
 
@@ -124,38 +124,18 @@ def _fx_scd2(cfg):
     cfg["customers"]["scd2"]["enabled"] = True
 
 
-def _fx_skip_order_cols(cfg):
-    # skip_order_cols with returns+complaints enabled exercises gotcha #4's
-    # auto-disable path (sales_output=sales AND skip_order_cols=True disables
-    # both, since they need OrderNumber to link back).
-    cfg["sales"]["skip_order_cols"] = True
-    cfg["sales"]["sales_output"] = "sales"
-    cfg["returns"]["enabled"] = True
-    cfg["complaints"]["enabled"] = True
-
-
-def _fx_planned_promotions(cfg):
-    # Opt-in planned promotion calendar (Phase 4b): its own promotions and
-    # PromotionCategoryScope dimensions, counter-based assignment in sales.
-    cfg["promotions"]["model"] = "planned_calendar"
-    cfg["promotions"]["planned_calendar"] = {"count_basis": "annual"}
-
-
 # name -> (mutate_fn, file_format, dimension set)
 _FIXTURES = {
     "default": (_fx_default, "parquet", "plain"),
     "returns_both_csv": (_fx_returns_both_csv, "csv", "plain"),
     "delta_partitioned": (_fx_delta_partitioned, "deltaparquet", "plain"),
     "scd2": (_fx_scd2, "parquet", "scd2"),
-    "skip_order_cols": (_fx_skip_order_cols, "parquet", "plain"),
-    "planned_promotions": (_fx_planned_promotions, "parquet", "planned_promotions"),
 }
 
 # Shared dimension sets: name -> fixture whose config builds them.
 _DIM_SETS = {
     "plain": "default",
     "scd2": "scd2",
-    "planned_promotions": "planned_promotions",
 }
 
 
@@ -277,7 +257,7 @@ def matrix(tmp_path_factory):
     """Return ``{fixture_name: {grid_label: fingerprint}}`` for all fixtures."""
     base = tmp_path_factory.mktemp("sales_snapshot")
     with _isolated_version_dir(base / "versioning"):
-        # Shared dimension sets (plain, SCD2, planned promotions).
+        # Shared dimension sets (plain, SCD2).
         dims = {}
         for set_name, fx in _DIM_SETS.items():
             ddir = base / f"dims_{set_name}"

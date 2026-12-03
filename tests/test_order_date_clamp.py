@@ -106,7 +106,7 @@ def test_calendar_month_deadline_clamps_month_end() -> None:
 
 
 def test_new_customer_promo_uses_exact_calendar_deadline() -> None:
-    from src.facts.sales.sales_logic.chunk_builder import _apply_new_customer_promo
+    from src.facts.sales.sales_logic.core.promotions import assign_planned_promotions
 
     int64_min = np.iinfo(np.int64).min
     starts = np.full(8, int64_min, dtype=np.int64)
@@ -114,21 +114,27 @@ def test_new_customer_promo_uses_exact_calendar_deadline() -> None:
     starts[7] = _d("2024-01-15").astype(np.int64)
     deadlines[7] = _d("2024-04-15").astype(np.int64)
 
-    result = _apply_new_customer_promo(
-        promo_keys=np.array([2, 2], dtype=np.int32),
-        order_dates=np.array(
-            [_d("2024-04-15"), _d("2024-04-16")], dtype="datetime64[D]"),
-        customer_keys_out=np.array([7, 7], dtype=np.int32),
-        sales_channel_key_arr=None,
-        ckey_to_start_day=starts,
-        ckey_to_deadline_day=deadlines,
-        nc_keys=np.array([2], dtype=np.int32),
-        nc_starts=np.array([_d("2024-01-01")], dtype="datetime64[D]"),
-        nc_ends=np.array([_d("2024-12-31")], dtype="datetime64[D]"),
-        nc_promo_set=frozenset({2}),
-        no_discount_key=1,
-        promo_channel_group=None,
+    # Two single-line orders from customer 7: on the deadline and a day after.
+    keys, _ = assign_planned_promotions(
+        order_starts=np.array([True, True]),
+        order_numbers=np.array([101, 102], dtype=np.int64),
+        order_dates=np.array([_d("2024-04-15"), _d("2024-04-16")], dtype="datetime64[D]"),
+        channel_keys=None,
+        customer_keys=np.array([7, 7], dtype=np.int32),
+        line_category=None,
+        qty=np.array([1, 1]),
         promo_keys_all=np.array([1, 2], dtype=np.int32),
+        promo_start_all=np.array([_d("2024-01-01"), _d("2024-01-01")], dtype="datetime64[D]"),
+        promo_end_all=np.array([_d("2024-12-31"), _d("2024-12-31")], dtype="datetime64[D]"),
+        promo_discount_pct_all=np.array([0.0, 0.1]),
+        promo_tier=np.array([0, 1], dtype=np.int16),
+        promo_redeem_prob=np.array([1.0, 1.0]),
+        promo_min_units=np.array([0.0, 0.0]),
+        promo_min_lines=np.array([0, 0]),
+        promo_audience_group=np.array([0, 2], dtype=np.int8),  # 2 = new customers
+        customer_start_day_by_key=starts,
+        customer_new_promo_end_by_key=deadlines,
+        no_discount_key=1,
     )
 
-    assert np.array_equal(result, np.array([2, 1], dtype=np.int32))
+    assert np.array_equal(keys, np.array([2, 1], dtype=np.int32))

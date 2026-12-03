@@ -5,12 +5,10 @@ preserving the existing output schemas and layouts.
 """
 from __future__ import annotations
 
-import dataclasses
 import datetime as dt
 import importlib
 from pathlib import Path
 
-import numpy as np
 import pandas as pd
 import pytest
 
@@ -98,91 +96,47 @@ class TestArrowDimensionPackaging:
 
 
 class TestInventoryWriteOptimizations:
-    def test_csv_worker_does_not_write_parquet_twin(self, tmp_path, monkeypatch):
-        from src.facts.inventory.engine import InventoryConfig
-        from src.facts.inventory import worker
+    _SNAPSHOT_COLUMNS = (
+        "ProductKey", "WarehouseKey", "SnapshotDate", "QuantityOnHand", "QuantityOnOrder",
+        "QuantitySold", "QuantityReceived", "ShrinkageQuantity", "ReorderFlag",
+        "StockoutFlag", "DaysOutOfStock",
+    )
 
-        snapshots = pd.DataFrame(
+    def _snapshots(self, n: int) -> pd.DataFrame:
+        return pd.DataFrame(
             {
-                "ProductKey": [1],
-                "WarehouseKey": [2],
-                "SnapshotDate": pd.to_datetime(["2024-01-31"]),
-                "QuantityOnHand": [10],
-                "QuantityOnOrder": [2],
-                "QuantitySold": [3],
-                "QuantityReceived": [4],
-                "ShrinkageQuantity": [0],
-                "ReorderFlag": [0],
-                "StockoutFlag": [0],
-                "DaysOutOfStock": [0],
+                "ProductKey": list(range(1, n + 1)),
+                "WarehouseKey": [2] * n,
+                "SnapshotDate": pd.to_datetime(["2024-01-31"] * n),
+                "QuantityOnHand": [10 + i for i in range(n)],
+                "QuantityOnOrder": [2] * n,
+                "QuantitySold": [3] * n,
+                "QuantityReceived": [4] * n,
+                "ShrinkageQuantity": [0] * n,
+                "ReorderFlag": [False] * n,
+                "StockoutFlag": [False] * n,
+                "DaysOutOfStock": [0] * n,
             }
         )
-        monkeypatch.setattr(worker, "compute_inventory_snapshots", lambda **kwargs: snapshots)
 
-        demand_arrays = {
-            "ProductKey": np.array([1]),
-            "WarehouseKey": np.array([2]),
-            "Year": np.array([2024]),
-            "Month": np.array([1]),
-            "QuantitySold": np.array([3]),
-        }
-        output_base = str(tmp_path / "inventory_chunk_00000")
-        result = worker._inventory_worker_task(
-            (
-                0,
-                demand_arrays,
-                str(tmp_path),
-                dataclasses.asdict(InventoryConfig()),
-                output_base,
-                "csv",
-                None,
-            )
-        )
+    def _write(self, snapshots, output_base, write_chunk_rows):
+        from src.facts.inventory.writer import _write_snapshot_chunk
 
-        assert result["rows"] == 1
+        cols = self._SNAPSHOT_COLUMNS
+        int_cols = tuple(c for c in cols if c != "SnapshotDate")
+        return _write_snapshot_chunk(snapshots, output_base, "csv", write_chunk_rows, cols, int_cols)
+
+    def test_csv_chunk_does_not_write_parquet_twin(self, tmp_path):
+        stockouts, files = self._write(self._snapshots(1), str(tmp_path / "inventory_chunk_00000"), 2_000_000)
+
+        assert stockouts == 0
         assert (tmp_path / "inventory_chunk_00000.csv").is_file()
         assert not (tmp_path / "inventory_chunk_00000.parquet").exists()
 
-    def test_csv_worker_splits_at_configured_row_ceiling(self, tmp_path, monkeypatch):
-        from src.facts.inventory.engine import InventoryConfig
-        from src.facts.inventory import worker
+    def test_csv_chunk_splits_at_configured_row_ceiling(self, tmp_path):
+        _, files = self._write(self._snapshots(3), str(tmp_path / "inventory_chunk_00000"), 2)
 
-        snapshots = pd.DataFrame(
-            {
-                "ProductKey": [1, 2, 3],
-                "WarehouseKey": [2, 2, 2],
-                "SnapshotDate": pd.to_datetime(["2024-01-31"] * 3),
-                "QuantityOnHand": [10, 11, 12],
-                "QuantityOnOrder": [2, 2, 2],
-                "QuantitySold": [3, 3, 3],
-                "QuantityReceived": [4, 4, 4],
-                "ShrinkageQuantity": [0, 0, 0],
-                "ReorderFlag": [0, 0, 0],
-                "StockoutFlag": [0, 0, 0],
-                "DaysOutOfStock": [0, 0, 0],
-            }
-        )
-        monkeypatch.setattr(worker, "compute_inventory_snapshots", lambda **kwargs: snapshots)
-
-        result = worker._inventory_worker_task(
-            (
-                0,
-                {
-                    "ProductKey": np.array([1]),
-                    "WarehouseKey": np.array([2]),
-                    "Year": np.array([2024]),
-                    "Month": np.array([1]),
-                    "QuantitySold": np.array([3]),
-                },
-                str(tmp_path),
-                dataclasses.asdict(InventoryConfig(write_chunk_rows=2)),
-                str(tmp_path / "inventory_chunk_00000"),
-                "csv",
-                None,
-            )
-        )
-
-        paths = [Path(path) for path in result["files"]]
+        paths = [Path(path) for path in files]
         assert [path.name for path in paths] == [
             "inventory_chunk_00000_part00000.csv",
             "inventory_chunk_00000_part00001.csv",

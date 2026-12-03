@@ -240,8 +240,7 @@ _DIMENSIONS: tuple[Constraint, ...] = (
         "Geography", ("GeographyKey",), guard_columns=("GeographyKey",),
     ),
     PrimaryKey("PK_Promotions", "Promotions", ("PromotionKey",), guard_columns=("PromotionKey",)),
-    # Promotion scope bridge: only created for the planned_calendar model, so
-    # every statement is table-guarded and is a no-op otherwise.
+    # Promotion scope bridge (one row per scoped promotion and category).
     PrimaryKey(
         "PK_PromotionCategoryScope", "PromotionCategoryScope",
         ("PromotionKey", "CategoryKey"), guard_columns=("PromotionKey", "CategoryKey"),

@@ -904,26 +904,19 @@ def _load_stores(parquet_folder_p, end_date, weight_cfg=None) -> StorePool:
     )
 
 
-def _load_promotions(parquet_folder_p, promo_df=None, *, model="legacy") -> PromoPool:
-    """Load promotion arrays for the sales pool.
+def _load_promotions(parquet_folder_p, promo_df=None) -> PromoPool:
+    """Load promotion arrays and the category-scope bridge for the sales pool."""
+    from src.dimensions.promotions import PROMOTION_SCOPE_FILE
 
-    ``model`` is ``promotions.model``; under ``planned_calendar`` the
-    category-scope bridge is loaded as well.
-    """
     if promo_df is None:
         promo_df = load_parquet_df(parquet_folder_p / "promotions.parquet")
-    model = str(model or "legacy").strip().lower()
-    scope_bridge = None
-    if model == "planned_calendar":
-        from src.dimensions.promotions import PROMOTION_SCOPE_FILE
-
-        scope_path = parquet_folder_p / PROMOTION_SCOPE_FILE
-        if not scope_path.exists():
-            raise SalesError(
-                f"promotions.model is planned_calendar but {PROMOTION_SCOPE_FILE} is "
-                "missing; regenerate dimensions (--regen-dimensions promotions)"
-            )
-        scope_bridge = load_parquet_df(scope_path)
+    scope_path = parquet_folder_p / PROMOTION_SCOPE_FILE
+    if not scope_path.exists():
+        raise SalesError(
+            f"{PROMOTION_SCOPE_FILE} is missing; regenerate dimensions "
+            "(--regen-dimensions promotions)"
+        )
+    scope_bridge = load_parquet_df(scope_path)
 
     if promo_df.empty:
         return PromoPool(
@@ -933,8 +926,6 @@ def _load_promotions(parquet_folder_p, promo_df=None, *, model="legacy") -> Prom
             promo_end_all=np.array([], dtype="datetime64[D]"),
             promo_discount_pct_all=np.array([], dtype=np.float64),
             promo_audience_group=np.array([], dtype=np.int8),
-            new_customer_promo_keys=np.array([], dtype=np.int32),
-            promo_model=model,
             promo_scope_bridge=scope_bridge,
         )
 
@@ -958,12 +949,6 @@ def _load_promotions(parquet_folder_p, promo_df=None, *, model="legacy") -> Prom
         promo_audience_group[_ptype == "Loyalty Exclusive"] = 1
         promo_audience_group[_ptype == "New Customer"] = 2
 
-    if "PromotionType" in promo_df.columns:
-        nc_mask = promo_df["PromotionType"].astype(str) == "New Customer"
-        new_customer_promo_keys = _as_np(promo_df.loc[nc_mask, "PromotionKey"], np.int32)
-    else:
-        new_customer_promo_keys = np.array([], dtype=np.int32)
-
     return PromoPool(
         promo_df=promo_df,
         promo_keys_all=promo_keys_all,
@@ -971,29 +956,21 @@ def _load_promotions(parquet_folder_p, promo_df=None, *, model="legacy") -> Prom
         promo_end_all=promo_end_all,
         promo_discount_pct_all=promo_discount_pct_all,
         promo_audience_group=promo_audience_group,
-        new_customer_promo_keys=new_customer_promo_keys,
-        promo_model=model,
         promo_scope_bridge=scope_bridge,
     )
 
 
-def _build_planned_promo_rules(promos, product_category_key, models_cfg) -> dict:
-    """Per-promotion arrays for the planned assignment (aligned to promo_keys_all).
+def _build_promo_rules(promos, product_category_key, models_cfg) -> dict:
+    """Per-promotion arrays for the order assignment (aligned to promo_keys_all).
 
-    Returns worker_cfg fields: ``promo_model``, ``promo_precedence``,
-    ``promo_tier``, ``promo_redeem_prob``, ``promo_min_units``,
-    ``promo_min_lines`` and ``promo_scope_ok`` (a category x promotion boolean
-    matrix; a promotion without bridge rows covers every category). Legacy
-    returns only ``promo_model``.
+    Returns worker_cfg fields: ``promo_precedence``, ``promo_tier``,
+    ``promo_redeem_prob``, ``promo_min_units``, ``promo_min_lines`` and
+    ``promo_scope_ok`` (a category x promotion boolean matrix; a promotion
+    without bridge rows covers every category).
     """
     from src.defaults import PROMOTION_PLANNED_TIERS
 
-    model = str(getattr(promos, "promo_model", "legacy") or "legacy")
-    if model != "planned_calendar":
-        return {"promo_model": "legacy"}
-
-    sal_cfg = models_cfg.get("promotions", None) if models_cfg is not None else None
-    rules = sal_cfg.get("planned", None) if sal_cfg is not None else None
+    rules = models_cfg.get("promotions", None) if models_cfg is not None else None
     precedence = str(rules.get("precedence", "tiers")) if rules is not None else "tiers"
     red = rules.get("redemption", None) if rules is not None else None
     cond = rules.get("order_conditions", None) if rules is not None else None
@@ -1008,7 +985,7 @@ def _build_planned_promo_rules(promos, product_category_key, models_cfg) -> dict
     md = pricing.get("markdown", None) if pricing is not None else None
     if md is not None and bool(md.get("enabled", True)) and not bool(md.get("reconcile_promotions", True)):
         raise ConfigError(
-            "promotions.model: planned_calendar requires "
+            "Promotion assignment requires "
             "models.pricing.markdown.reconcile_promotions: true"
         )
 
@@ -1032,7 +1009,7 @@ def _build_planned_promo_rules(promos, product_category_key, models_cfg) -> dict
     if bridge is not None and len(bridge) > 0:
         if product_category_key is None:
             raise SalesError(
-                "planned_calendar category scope needs product CategoryKey "
+                "Promotion category scope needs product CategoryKey "
                 "(products.SubcategoryKey and product_subcategory.parquet)"
             )
         b_keys = bridge["PromotionKey"].to_numpy(dtype=np.int64)
@@ -1048,7 +1025,6 @@ def _build_planned_promo_rules(promos, product_category_key, models_cfg) -> dict
         scope_ok[b_cats, cols] = True
 
     return {
-        "promo_model": "planned_calendar",
         "promo_precedence": precedence,
         "promo_tier": tier,
         "promo_redeem_prob": redeem,

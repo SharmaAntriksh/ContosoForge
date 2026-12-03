@@ -20,7 +20,6 @@ Top-level entity counts. Start here to size your dataset.
 | `scale.products` | Number of products in the product dimension. The base Contoso catalog has 5167 products; values above that expand via stratified duplication, below that trim. | `5167` |
 | `scale.customers` | Number of unique customers. Determines the customer dimension size and how many buyers are in the sales pool. | `82851` |
 | `scale.stores` | Total store count (physical + online combined). | `200` |
-| `scale.promotions` | Promotion counts by type. Under the legacy model each type creates that many promo rows per year window. Under `promotions.model: planned_calendar` they are read only with `count_basis: total`, as counts over the whole horizon. Holiday promos are always auto-generated on top of these. | `{ seasonal: 11, clearance: 4, limited: 5, flash: 6, volume: 4, loyalty: 3, bundle: 3, new_customer: 3 }` |
 
 ---
 
@@ -49,7 +48,7 @@ Controls the sales fact table: output format, structure, and performance tuning.
 |-----|-------------|---------|
 | `sales.file_format` | Output format for all fact tables. `"csv"` = chunked CSVs + auto-generated SQL scripts. `"parquet"` = merged single parquet file. `"deltaparquet"` = Delta Lake with ACID transactions. | `"csv"` |
 | `sales.sales_output` | Table structure for sales output. `"sales"` = flat denormalized table. `"sales_order"` = normalized header + detail tables. `"both"` = generates all three tables. | `"sales"` |
-| `sales.skip_order_cols` | When `true`, omits `OrderNumber` and `OrderLineNumber` columns. Reduces file size but disables returns generation (returns need order IDs to link back). | `false` |
+| `sales.skip_order_cols` | When `true`, omits `OrderNumber` and `OrderLineNumber` columns from the published Sales table. Allowed only with `sales_output: sales_order` or `both`: promotions, returns and complaints need order IDs. | `false` |
 | `sales.max_lines_per_order` | Maximum line items per sales order. Orders are randomly sized 1..N. Higher values create more multi-item baskets. | `8` |
 
 ### Merge & partitioning
@@ -86,7 +85,7 @@ Sales return fact table. Generates return events linked to original sales orders
 
 | Key | Description | Example |
 |-----|-------------|---------|
-| `returns.enabled` | Master toggle. When `false`, no returns are generated. Also auto-disabled if `skip_order_cols=true` (returns need `OrderNumber` to link back). | `true` |
+| `returns.enabled` | Master toggle. When `false`, no returns are generated. | `true` |
 | `returns.return_rate` | Fraction of sales rows that generate a return event. 0.08 = 8% of sales are returned. | `0.08` |
 | `returns.min_days_after_sale` | Minimum days between sale date and return date. | `1` |
 | `returns.max_days_after_sale` | Maximum days between sale date and return date. The Date dimension must cover the resulting event through `dates.post_sale_tail_days`. | `60` |
@@ -230,21 +229,20 @@ Promotion dimension configuration.
 
 | Key | Description | Example |
 |-----|-------------|---------|
-| `promotions.model` | `legacy` (default; output unchanged) or `planned_calendar`, an opt-in calendar planned like a retailer's: holidays repeat every year at a steady depth, campaigns run at steady annual rates, and each order carries at most one promotion. See [promotion design](PROMOTION_MODEL_DESIGN.md). | `legacy` |
-| `promotions.new_customer_window_months` | Number of calendar months after the exact customer start date during which the "New Customer" promo type applies. 0 = acquisition date only. | `3` |
-| `promotions.planned_calendar.count_basis` | **Required** with `planned_calendar`. `annual`: `annual_rates` promotions per year, so a year's promotions do not depend on how many years the run covers. `total`: `scale.promotions` counts spread over the whole horizon. | `annual` |
-| `promotions.planned_calendar.annual_rates` | Promotions per year by type (`seasonal`, `clearance`, `limited`, `flash`, `volume`, `loyalty`, `bundle`, `new_customer`). Fractions accumulate across years (0.6 gives three promotions every five years). Types listed in `programmes` ignore their rate. | `{ seasonal: 2.2, clearance: 0.8, limited: 1.0, flash: 1.2, loyalty: 0.6, bundle: 0.6 }` |
-| `promotions.planned_calendar.programmes` | Types that run as one full-year offer every year instead of separate campaigns. | `[volume, new_customer]` |
-| `promotions.planned_calendar.holidays.depth_jitter` | Each holiday keeps one base depth for the run; each year moves it by at most this much. | `0.03` |
-| `promotions.planned_calendar.holidays.channel_change` | Chance that a holiday runs in a different channel scope in a given year. | `0.05` |
-| `promotions.planned_calendar.holidays.boundary_jitter_days` | Start and end dates move by up to this many days a year (at most a quarter of the event). | `3` |
-| `promotions.planned_calendar.holidays.category_events` | Holidays limited to a number of product categories, chosen once per run. | `{ Back-to-School: 4, Diwali: 4 }` |
-| `promotions.planned_calendar.scope.seasonal_categories` | Categories each seasonal campaign covers (0 = all). | `4` |
-| `promotions.planned_calendar.scope.clearance_categories` | Categories each clearance covers, favouring slow sellers (0 = all). | `2` |
+| `promotions.annual_rates` | Promotions started per year by type (`seasonal`, `clearance`, `limited`, `flash`, `volume`, `loyalty`, `bundle`, `new_customer`). Fractions accumulate across years (0.6 gives three promotions every five years), so a year's promotions do not depend on how many years the run covers. Types listed in `programmes` ignore their rate. `--promotions N` (CLI) and the web UI's *Promotions / year* scale these rates to N campaigns per year, keeping the mix. | `{ seasonal: 2.2, clearance: 0.8, limited: 1.0, flash: 1.2, loyalty: 0.6, bundle: 0.6 }` |
+| `promotions.programmes` | Types that run as one full-year offer every year instead of separate campaigns. | `[volume, new_customer]` |
+| `promotions.holidays.depth_jitter` | Each holiday keeps one base depth for the run; each year moves it by at most this much. | `0.03` |
+| `promotions.holidays.channel_change` | Chance that a holiday runs in a different channel scope in a given year. | `0.05` |
+| `promotions.holidays.boundary_jitter_days` | Start and end dates move by up to this many days a year (at most a quarter of the event). | `3` |
+| `promotions.holidays.category_events` | Holidays limited to a number of product categories, chosen once per run. | `{ Back-to-School: 4, Diwali: 4 }` |
+| `promotions.scope.seasonal_categories` | Categories each seasonal campaign covers (0 = all). | `4` |
+| `promotions.scope.clearance_categories` | Categories each clearance covers, favouring slow sellers (0 = all). | `2` |
+| `promotions.new_customer_window_months` | Number of calendar months after the exact customer start date during which the "New Customer" offer applies. 0 = acquisition date only. | `3` |
+| `promotions.seed` | Seed for the promotion calendar (defaults to `defaults.seed`). | `42` |
 
-> Promotion counts for the legacy model are set in the [Scale](#scale) section (`scale.promotions`).
->
-> `planned_calendar` needs order columns, so it cannot be combined with `sales.skip_order_cols: true` and `sales_output: sales`. It also writes a `PromotionCategoryScope (PromotionKey, CategoryKey)` bridge table, included in the output, SQL scripts and constraints. The bundled Power BI template does not load it yet. Its redemption and order rules are in `models.yaml` under `models.promotions.planned` ([Models guide](MODELS_GUIDE.md#promotions)).
+The calendar is planned like a retailer's: holidays repeat every year at a steady depth, campaigns run at steady annual rates, and each order carries at most one promotion. See [promotion design](PROMOTION_MODEL_DESIGN.md).
+
+> Promotions are assigned per order, so `sales.skip_order_cols: true` with `sales_output: sales` is rejected. Promotions also write a `PromotionCategoryScope (PromotionKey, CategoryKey)` bridge table, included in the output, SQL scripts and constraints. The bundled Power BI template does not load it yet. Redemption and order rules are in `models.yaml` under `models.promotions` ([Models guide](MODELS_GUIDE.md#promotions)).
 
 ---
 
@@ -370,52 +368,33 @@ Inventory snapshot fact table: periodic stock levels by product and store.
 | `inventory.abc_filter` | Filter products by ABC classification. `null` = include all classes. `["A", "B"]` = exclude C-class products to reduce output size. | `["A", "B"]` |
 | `inventory.write_chunk_rows` | Rows per CSV chunk. Inventory compresses well, so larger chunks are fine. | `3_000_000` |
 
-### Supply chain simulation
-
-| Key | Description | Example |
-|-----|-------------|---------|
-| `inventory.min_demand_months` | Minimum months of sales history required before a product/store combination gets inventory snapshots. Avoids generating inventory for products with no demand signal. | `6` |
-| `inventory.initial_stock_multiplier` | Starting inventory as a multiple of average monthly demand. 1.5 = start with 1.5 months of average demand on hand. | `1.5` |
-| `inventory.reorder_compliance` | Probability that a reorder happens on time when stock drops to the reorder point. 0.65 = 35% of reorders are late or missed (realistic for most supply chains). | `0.65` |
-| `inventory.lead_time_variance` | Variance in supplier delivery times as a fraction of base lead time. 0.40 = actual delivery can be +/-40% of the expected lead time. | `0.40` |
-| `inventory.overstock_bias` | Multiplier on reorder quantities. 1.0 = order exactly what's needed. >1.0 = systematically over-order (builds buffer stock). <1.0 = under-order. | `1.0` |
-
-### ABC stock multipliers
-
-| Key | Description | Example |
-|-----|-------------|---------|
-| `inventory.abc_stock_multiplier` | Stock level multipliers by ABC classification. A-class (fast movers) get more safety stock, C-class (slow movers) get less attention. | `{ A: 1.20, B: 1.00, C: 0.60 }` |
-
 ### Shrinkage
 
 | Key | Description | Example |
 |-----|-------------|---------|
 | `inventory.shrinkage.enabled` | Enable inventory shrinkage (theft, damage, spoilage). Reduces on-hand quantities by a small percentage each period. | `true` |
-| `inventory.shrinkage.rate` | Monthly shrinkage rate as a fraction of on-hand stock. 0.02 = 2% of inventory is lost per month. | `0.02` |
+| `inventory.shrinkage.rate` | Annual shrinkage rate as a fraction of on-hand stock, spread evenly over the months. Each warehouse's own `TargetShrinkageRatePct` takes precedence; this rate applies only where a warehouse has none. Fragile products shrink 2.5 times as fast. | `0.02` |
 
-### Inventory model
+### Replenishment
 
-| Key | Description | Example |
-|-----|-------------|---------|
-| `inventory.model` | `legacy` (default; output unchanged) or `demand_driven`, an opt-in replenishment model planned like a retailer's: each month a stock point forecasts demand from the months it has already seen, orders up to a service-level target, and receives orders on time, late or not at all. See [inventory design](INVENTORY_MODEL_DESIGN.md). With `demand_driven` the "Supply chain simulation" and "ABC stock multipliers" keys above are ignored; `enabled`, `seed`, `grain`, `partition_by`, `abc_filter`, `shrinkage` and `write_chunk_rows` still apply. | `legacy` |
-
-Settings read only with `model: demand_driven` (all optional):
+Each month a stock point forecasts demand from the months it has already seen, orders up to a service-level target, and receives orders on time, late or not at all. See [inventory design](INVENTORY_MODEL_DESIGN.md). All keys are optional.
 
 | Key | Description | Default |
 |-----|-------------|---------|
-| `inventory.demand_driven.forecast.method` | `auto`: Croston-SBA for intermittent demand (a sale less than about every 1.3 months), exponential smoothing otherwise. `ses`, `sba` or `tsb` force one method (`tsb` replaces SBA for intermittent demand). | `auto` |
-| `inventory.demand_driven.forecast.alpha` | Smoothing weight of the latest month (0–1). | `0.2` |
-| `inventory.demand_driven.forecast.prior_weight_months` | How many months of history the popularity-based starting forecast is worth. A stock point with *n* months of history weighs its own forecast *n*/(*n*+3). | `3` |
-| `inventory.demand_driven.service_level` | Chance of no stockout in a month, by ABC class. Higher means more stock and fewer stockouts. | `{ A: 0.97, B: 0.95, C: 0.90 }` |
-| `inventory.demand_driven.case_pack.rule` | When orders round up to whole cases (`CasePackQty`): `max_weeks` only when a case is at most `max_weeks` of demand; `always`; `never`; `min_order` orders at least the smaller of a case and `max_weeks` of demand. | `max_weeks` |
-| `inventory.demand_driven.case_pack.max_weeks` | Weeks of demand used by `max_weeks` and `min_order`. | `8` |
-| `inventory.demand_driven.lead_time` | `fractional` uses `LeadTimeDays` exactly (an order can arrive one month or the next); `whole_months` rounds it. | `fractional` |
-| `inventory.demand_driven.order_outcomes` | Share of orders arriving on time and one month late; the rest are missed. `on_time + late` must not exceed 1. | `{ on_time: 0.90, late: 0.08 }` |
-| `inventory.demand_driven.seasonality` | `shared` plans with the same seasonality table Sales uses; `none` ignores seasonality. | `shared` |
-| `inventory.demand_driven.stocking.pool_below_units_per_month` | Product-warehouse pairs selling less than this (trailing 12 months, reviewed every January) are stocked at one hub warehouse per product and pool instead of locally. `0` stocks every pair locally. | `1.0` |
-| `inventory.demand_driven.stocking.pool_scope` | Pool for slow pairs: `continent` (hub = the continent's largest warehouse), `country`, or `product` (one hub across all physical warehouses). The online warehouse is always its own pool. | `continent` |
-| `inventory.demand_driven.stocking.activation_demand_months` | A stock point opens once it has demand in this many of the last 12 months. | `3` |
-| `inventory.demand_driven.publish_policy_columns` | Add `QuantityOrdered`, `ShortageQuantity`, `ReorderPointQuantity` and `OrderUpToQuantity` to InventorySnapshot (and to the SQL scripts and Power BI project). | `true` |
+| `inventory.forecast.method` | `auto`: Croston-SBA for intermittent demand (a sale less than about every 1.3 months), exponential smoothing otherwise. `ses`, `sba` or `tsb` force one method (`tsb` replaces SBA for intermittent demand). | `auto` |
+| `inventory.forecast.alpha` | Smoothing weight of the latest month (0–1). | `0.2` |
+| `inventory.forecast.prior_weight_months` | How many months of history the popularity-based starting forecast is worth. A stock point with *n* months of history weighs its own forecast *n*/(*n*+3). | `3` |
+| `inventory.service_level` | Chance of no stockout in a month, by ABC class. Higher means more stock and fewer stockouts. | `{ A: 0.97, B: 0.95, C: 0.90 }` |
+| `inventory.case_pack.rule` | When orders round up to whole cases (`CasePackQty`): `max_weeks` only when a case is at most `max_weeks` of demand; `always`; `never`; `min_order` orders at least the smaller of a case and `max_weeks` of demand. | `max_weeks` |
+| `inventory.case_pack.max_weeks` | Weeks of demand used by `max_weeks` and `min_order`. | `8` |
+| `inventory.lead_time` | `fractional` uses `LeadTimeDays` exactly (an order can arrive one month or the next); `whole_months` rounds it. | `fractional` |
+| `inventory.order_outcomes` | Share of orders arriving on time and one month late; the rest are missed. `on_time + late` must not exceed 1. | `{ on_time: 0.90, late: 0.08 }` |
+| `inventory.seasonality` | `shared` plans with the same seasonality table Sales uses; `none` ignores seasonality. | `shared` |
+| `inventory.stocking.pool_below_units_per_month` | Product-warehouse pairs selling less than this (trailing 12 months, reviewed every January) are stocked at one hub warehouse per product and pool instead of locally. `0` stocks every pair locally. | `1.0` |
+| `inventory.stocking.pool_scope` | Pool for slow pairs: `continent` (hub = the continent's largest warehouse), `country`, or `product` (one hub across all physical warehouses). The online warehouse is always its own pool. | `continent` |
+| `inventory.stocking.activation_demand_months` | A stock point opens once it has demand in this many of the last 12 months. | `3` |
+| `inventory.publish_policy_columns` | Add `QuantityOrdered`, `ShortageQuantity`, `ReorderPointQuantity` and `OrderUpToQuantity` to InventorySnapshot (and to the SQL scripts and Power BI project). | `true` |
+
 
 ---
 

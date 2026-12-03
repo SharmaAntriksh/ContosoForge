@@ -22,6 +22,17 @@ def str2bool(v):
     raise argparse.ArgumentTypeError("Boolean value expected.")
 
 
+def non_negative_float(v):
+    """Argparse type for floats >= 0."""
+    try:
+        x = float(v)
+    except (ValueError, TypeError):
+        raise argparse.ArgumentTypeError(f"must be a non-negative number, got {v}")
+    if not x >= 0:
+        raise argparse.ArgumentTypeError(f"must be a non-negative number, got {v}")
+    return x
+
+
 def positive_int(v):
     """Argparse type for positive integers (>= 1)."""
     try:
@@ -182,8 +193,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     parser.add_argument(
         "--promotions",
-        type=positive_int,
-        help="Override total promotions (distributed across promotion buckets when possible)",
+        type=non_negative_float,
+        help="Campaign promotions per year, excluding holidays and full-year programmes "
+        "(scales promotions.annual_rates, keeping the mix between types)",
     )
 
     # ----------------- SCD2 TOGGLES -----------------

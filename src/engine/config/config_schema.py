@@ -387,18 +387,12 @@ class GeographyConfig(_Base):
 
 # -- Inventory --
 
-class ABCStockMultiplierConfig(_Base):
-    A: float = 1.20
-    B: float = 1.00
-    C: float = 0.60
-
-
 class ShrinkageConfig(_Base):
     enabled: bool = True
     rate: float = 0.02
 
 
-class DemandDrivenForecastConfig(_Base):
+class InventoryForecastConfig(_Base):
     # auto: Croston-SBA for intermittent pairs, exponential smoothing otherwise.
     method: Literal["auto", "ses", "sba", "tsb"] = "auto"
     alpha: float = Field(0.2, gt=0.0, le=1.0)
@@ -406,33 +400,33 @@ class DemandDrivenForecastConfig(_Base):
     prior_weight_months: float = Field(3.0, ge=0.0)
 
 
-class DemandDrivenServiceLevelConfig(_Base):
+class InventoryServiceLevelConfig(_Base):
     """Cycle service level (chance of no stockout in a review period) by ABC class."""
     A: float = Field(0.97, gt=0.5, lt=1.0)
     B: float = Field(0.95, gt=0.5, lt=1.0)
     C: float = Field(0.90, gt=0.5, lt=1.0)
 
 
-class DemandDrivenCasePackConfig(_Base):
+class InventoryCasePackConfig(_Base):
     # max_weeks: whole cases only when a case is at most max_weeks of demand.
     # min_order: order at least min(case, max_weeks of demand).
     rule: Literal["always", "max_weeks", "min_order", "never"] = "max_weeks"
     max_weeks: float = Field(8.0, gt=0.0)
 
 
-class DemandDrivenOrderOutcomesConfig(_Base):
+class InventoryOrderOutcomesConfig(_Base):
     """Share of orders arriving on time and one review period late; the rest are missed."""
     on_time: float = Field(0.90, ge=0.0, le=1.0)
     late: float = Field(0.08, ge=0.0, le=1.0)
 
     @model_validator(mode="after")
-    def _check_total(self) -> "DemandDrivenOrderOutcomesConfig":
+    def _check_total(self) -> "InventoryOrderOutcomesConfig":
         if self.on_time + self.late > 1.0 + 1e-9:
-            raise ValueError("inventory.demand_driven.order_outcomes: on_time + late must be at most 1")
+            raise ValueError("inventory.order_outcomes: on_time + late must be at most 1")
         return self
 
 
-class DemandDrivenStockingConfig(_Base):
+class InventoryStockingConfig(_Base):
     # Pairs whose trailing 12-month demand averages under this many units a
     # month are stocked at one hub per product and pool. 0 disables pooling.
     pool_below_units_per_month: float = Field(1.0, ge=0.0)
@@ -441,37 +435,24 @@ class DemandDrivenStockingConfig(_Base):
     activation_demand_months: int = Field(3, ge=1, le=12)
 
 
-class DemandDrivenConfig(_Base):
-    """Demand-driven inventory model (read only when inventory.model is demand_driven)."""
-    forecast: DemandDrivenForecastConfig = Field(default_factory=DemandDrivenForecastConfig)
-    service_level: DemandDrivenServiceLevelConfig = Field(default_factory=DemandDrivenServiceLevelConfig)
-    case_pack: DemandDrivenCasePackConfig = Field(default_factory=DemandDrivenCasePackConfig)
-    lead_time: Literal["fractional", "whole_months"] = "fractional"
-    order_outcomes: DemandDrivenOrderOutcomesConfig = Field(default_factory=DemandDrivenOrderOutcomesConfig)
-    seasonality: Literal["shared", "none"] = "shared"
-    stocking: DemandDrivenStockingConfig = Field(default_factory=DemandDrivenStockingConfig)
-    # Publish QuantityOrdered, ShortageQuantity, ReorderPointQuantity, OrderUpToQuantity.
-    publish_policy_columns: bool = True
-
-
 class InventoryConfig(_Base):
-    # legacy: original engine (default, unchanged).
-    # demand_driven: causal forecast, service-level policy, regional pooling
-    # (docs/INVENTORY_MODEL_DESIGN.md).
-    model: Literal["legacy", "demand_driven"] = "legacy"
-    demand_driven: DemandDrivenConfig = Field(default_factory=DemandDrivenConfig)
+    """Demand-driven inventory: causal forecast, service-level policy and
+    regional pooling (docs/INVENTORY_MODEL_DESIGN.md)."""
     enabled: bool = True
     seed: int = 42
-    grain: str = "monthly"
+    grain: Literal["monthly", "quarterly"] = "monthly"
     partition_by: Optional[List[str]] = ["Year"]
     abc_filter: Optional[List[str]] = None
-    min_demand_months: int = 6
-    initial_stock_multiplier: float = 1.5
-    reorder_compliance: float = 0.65
-    lead_time_variance: float = 0.40
-    overstock_bias: float = 1.0
-    abc_stock_multiplier: ABCStockMultiplierConfig = ABCStockMultiplierConfig()
     shrinkage: ShrinkageConfig = ShrinkageConfig()
+    forecast: InventoryForecastConfig = Field(default_factory=InventoryForecastConfig)
+    service_level: InventoryServiceLevelConfig = Field(default_factory=InventoryServiceLevelConfig)
+    case_pack: InventoryCasePackConfig = Field(default_factory=InventoryCasePackConfig)
+    lead_time: Literal["fractional", "whole_months"] = "fractional"
+    order_outcomes: InventoryOrderOutcomesConfig = Field(default_factory=InventoryOrderOutcomesConfig)
+    seasonality: Literal["shared", "none"] = "shared"
+    stocking: InventoryStockingConfig = Field(default_factory=InventoryStockingConfig)
+    # Publish QuantityOrdered, ShortageQuantity, ReorderPointQuantity, OrderUpToQuantity.
+    publish_policy_columns: bool = True
     write_chunk_rows: int = Field(2_000_000, ge=1)
 
 
@@ -537,8 +518,8 @@ PromotionTypeKey = Literal[
 ]
 
 
-class PlannedAnnualRatesConfig(_Base):
-    """Promotions per year by type (planned_calendar with count_basis: annual)."""
+class PromotionAnnualRatesConfig(_Base):
+    """Promotions per year by type."""
     seasonal: float = Field(2.2, ge=0, le=100)
     clearance: float = Field(0.8, ge=0, le=100)
     limited: float = Field(1.0, ge=0, le=100)
@@ -549,8 +530,8 @@ class PlannedAnnualRatesConfig(_Base):
     new_customer: float = Field(0.6, ge=0, le=100)
 
 
-class PlannedHolidaysConfig(_Base):
-    """Year-to-year variation of the holiday calendar (planned_calendar)."""
+class PromotionHolidaysConfig(_Base):
+    """Year-to-year variation of the holiday calendar."""
     # +/- fraction points around each holiday's run-level base depth.
     depth_jitter: float = Field(0.03, ge=0, le=0.5)
     # Yearly probability that a holiday changes its channel scope.
@@ -563,7 +544,7 @@ class PlannedHolidaysConfig(_Base):
     )
 
     @model_validator(mode="after")
-    def _check_events(self) -> "PlannedHolidaysConfig":
+    def _check_events(self) -> "PromotionHolidaysConfig":
         from src.defaults import PROMOTION_HOLIDAYS
         known = {h[0] for h in PROMOTION_HOLIDAYS}
         for name, k in self.category_events.items():
@@ -577,43 +558,25 @@ class PlannedHolidaysConfig(_Base):
         return self
 
 
-class PlannedScopeConfig(_Base):
+class PromotionScopeConfig(_Base):
     """Product-category scope of campaign promotions (0 = all categories)."""
     seasonal_categories: int = Field(4, ge=0)
     clearance_categories: int = Field(2, ge=0)
 
 
-class PlannedCalendarConfig(_Base):
-    """Planned promotion calendar (read only when promotions.model is planned_calendar)."""
-    # annual: per-year rates; total: scale.promotions counts spread over the
-    # horizon. No default on purpose: the choice changes promotion volume.
-    count_basis: Optional[Literal["annual", "total"]] = None
-    annual_rates: PlannedAnnualRatesConfig = Field(default_factory=PlannedAnnualRatesConfig)
+class PromotionsConfig(_Base):
+    """Planned promotion calendar: persistent holidays, annual campaigns,
+    category scope, precedence tiers and redemption
+    (docs/PROMOTION_MODEL_DESIGN.md)."""
+    annual_rates: PromotionAnnualRatesConfig = Field(default_factory=PromotionAnnualRatesConfig)
     # Types run as one full-year promotion per year.
     programmes: List[PromotionTypeKey] = Field(
         default_factory=lambda: ["volume", "new_customer"],
     )
-    holidays: PlannedHolidaysConfig = Field(default_factory=PlannedHolidaysConfig)
-    scope: PlannedScopeConfig = Field(default_factory=PlannedScopeConfig)
-
-
-class PromotionsConfig(_Base):
-    # legacy: random calendar + salience pick per order (default, unchanged).
-    # planned_calendar: persistent holidays, annual campaigns, category scope,
-    # precedence tiers and redemption (docs/PROMOTION_MODEL_DESIGN.md).
-    model: Literal["legacy", "planned_calendar"] = "legacy"
-    planned_calendar: PlannedCalendarConfig = Field(default_factory=PlannedCalendarConfig)
+    holidays: PromotionHolidaysConfig = Field(default_factory=PromotionHolidaysConfig)
+    scope: PromotionScopeConfig = Field(default_factory=PromotionScopeConfig)
     # Exact calendar months after CustomerStartDate (inclusive deadline).
     new_customer_window_months: int = Field(3, ge=0, le=120)
-    num_seasonal: Optional[int] = None
-    num_clearance: Optional[int] = None
-    num_limited: Optional[int] = None
-    num_flash: Optional[int] = None
-    num_volume: Optional[int] = None
-    num_loyalty: Optional[int] = None
-    num_bundle: Optional[int] = None
-    num_new_customer: Optional[int] = None
-    total_promotions: Optional[int] = None
     seed: Optional[int] = None
     override: Optional[Dict[str, Any]] = None
     # Parquet output knobs
@@ -740,17 +703,6 @@ class SalesConfig(_Base):
 
 # -- Scale --
 
-class ScalePromotionsConfig(_Base):
-    seasonal: Optional[int] = None
-    clearance: Optional[int] = None
-    limited: Optional[int] = None
-    flash: Optional[int] = None
-    volume: Optional[int] = None
-    loyalty: Optional[int] = None
-    bundle: Optional[int] = None
-    new_customer: Optional[int] = None
-
-
 class ScaleProductsConfig(_Base):
     catalog: Literal["contoso", "synthetic", "all"] = "all"
     rows: Optional[int] = None
@@ -761,7 +713,6 @@ class ScaleConfig(_Base):
     products: Optional[Union[ScaleProductsConfig, int]] = None
     customers: Optional[int] = None
     stores: Optional[int] = None
-    promotions: Optional[Union[ScalePromotionsConfig, Dict[str, int]]] = None
 
 
 # -- Stores --
@@ -1260,9 +1211,9 @@ class CustomersDemandConfig(_Base):
 # =========================================================================
 
 class PromoSalienceConfig(_Base):
-    """Weight promotion selection by salience, so deeper / more
-    prominent promotions are redeemed more often than shallow ones (instead of a
-    uniform draw among the promotions active on a given date/channel).
+    """Per-order promotion assignment. Salience weights the pick so deeper /
+    more prominent promotions are redeemed more often than shallow ones
+    (instead of a uniform draw among the eligible promotions).
 
     salience = exp(beta * DiscountPct) * type_weights[PromotionType].
     """
@@ -1276,33 +1227,28 @@ class PromoSalienceConfig(_Base):
     # Clamp the deepest/shallowest salience spread so a deep promo can't fully
     # starve shallow ones (the shallowest keeps >= 1/max_weight_ratio share).
     max_weight_ratio: float = 12.0
-    # Assignment rules read only by promotions.model: planned_calendar.
-    planned: "PlannedPromotionRulesConfig" = Field(
-        default_factory=lambda: PlannedPromotionRulesConfig(),
+    # Per-order assignment rules.
+    # tiers: event > campaign > targeted offer, salience pick within the tier;
+    # salience: salience pick among all eligible; deepest: deepest offer wins.
+    precedence: Literal["tiers", "salience", "deepest"] = "tiers"
+    redemption: "PromotionRedemptionConfig" = Field(
+        default_factory=lambda: PromotionRedemptionConfig(),
+    )
+    order_conditions: "PromotionOrderConditionsConfig" = Field(
+        default_factory=lambda: PromotionOrderConditionsConfig(),
     )
 
 
-class PlannedRedemptionConfig(_Base):
+class PromotionRedemptionConfig(_Base):
     """Share of eligible orders that redeem a coupon-like offer."""
     loyalty: float = Field(0.5, ge=0, le=1)
     new_customer: float = Field(0.7, ge=0, le=1)
 
 
-class PlannedOrderConditionsConfig(_Base):
+class PromotionOrderConditionsConfig(_Base):
     """Order conditions for volume and bundle offers."""
     volume_min_units: int = Field(10, ge=0)
     bundle_min_lines: int = Field(2, ge=0)
-
-
-class PlannedPromotionRulesConfig(_Base):
-    """Per-order promotion assignment for the planned_calendar model."""
-    # tiers: event > campaign > targeted offer, salience pick within the tier;
-    # salience: salience pick among all eligible; deepest: deepest offer wins.
-    precedence: Literal["tiers", "salience", "deepest"] = "tiers"
-    redemption: PlannedRedemptionConfig = Field(default_factory=PlannedRedemptionConfig)
-    order_conditions: PlannedOrderConditionsConfig = Field(
-        default_factory=PlannedOrderConditionsConfig,
-    )
 
 
 class FulfillmentConfig(_Base):

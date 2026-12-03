@@ -567,7 +567,6 @@ def init_sales_worker(worker_cfg: SalesWorkerCfg) -> None:
         promo_salience_all = worker_cfg.get("promo_salience_all")
         promo_discount_pct_all = worker_cfg.get("promo_discount_pct_all")
         promo_audience_group = worker_cfg.get("promo_audience_group")
-        new_customer_promo_keys = worker_cfg.get("new_customer_promo_keys")
         new_customer_window_months = int(worker_cfg.get("new_customer_window_months", 3))
 
         customer_keys = worker_cfg["customer_keys"]
@@ -979,28 +978,22 @@ def init_sales_worker(worker_cfg: SalesWorkerCfg) -> None:
         promo_discount_pct_by_key = None
     if promo_audience_group is not None and len(promo_audience_group) != len(promo_keys_all):
         raise SalesError("promo_audience_group must align with promo_keys_all")
-    promo_model = str(worker_cfg.get("promo_model") or "legacy")
-    _planned_promo = {}
-    if promo_model == "planned_calendar":
-        for _name, _dtype in (
-            ("promo_tier", np.int16), ("promo_redeem_prob", np.float64),
-            ("promo_min_units", np.int32), ("promo_min_lines", np.int32),
-        ):
-            _arr = worker_cfg.get(_name)
-            if _arr is None or len(_arr) != len(promo_keys_all):
-                raise SalesError(f"{_name} must align with promo_keys_all (planned_calendar)")
-            _planned_promo[_name] = np.asarray(_arr, dtype=_dtype)
-        _scope = worker_cfg.get("promo_scope_ok")
-        if _scope is not None:
-            _scope = np.asarray(_scope, dtype=bool)
-            if _scope.ndim != 2 or _scope.shape[1] != len(promo_keys_all):
-                raise SalesError("promo_scope_ok must be [category, promo] aligned with promo_keys_all")
-        _planned_promo["promo_scope_ok"] = _scope
-        _planned_promo["promo_precedence"] = str(worker_cfg.get("promo_precedence") or "tiers")
-    if new_customer_promo_keys is not None and len(new_customer_promo_keys) > 0:
-        new_customer_promo_keys = as_int32(new_customer_promo_keys)
-    else:
-        new_customer_promo_keys = None
+    _promo_rules = {}
+    for _name, _dtype in (
+        ("promo_tier", np.int16), ("promo_redeem_prob", np.float64),
+        ("promo_min_units", np.int32), ("promo_min_lines", np.int32),
+    ):
+        _arr = worker_cfg.get(_name)
+        if _arr is None or len(_arr) != len(promo_keys_all):
+            raise SalesError(f"{_name} must align with promo_keys_all")
+        _promo_rules[_name] = np.asarray(_arr, dtype=_dtype)
+    _scope = worker_cfg.get("promo_scope_ok")
+    if _scope is not None:
+        _scope = np.asarray(_scope, dtype=bool)
+        if _scope.ndim != 2 or _scope.shape[1] != len(promo_keys_all):
+            raise SalesError("promo_scope_ok must be [category, promo] aligned with promo_keys_all")
+    _promo_rules["promo_scope_ok"] = _scope
+    _promo_rules["promo_precedence"] = str(worker_cfg.get("promo_precedence") or "tiers")
 
     customer_keys = as_int32(customer_keys)
 
@@ -1195,15 +1188,13 @@ def init_sales_worker(worker_cfg: SalesWorkerCfg) -> None:
             "promo_discount_pct_all": promo_discount_pct_all,
             "promo_discount_pct_by_key": promo_discount_pct_by_key,
             "promo_audience_group": promo_audience_group,
-            "new_customer_promo_keys": new_customer_promo_keys,
             "new_customer_window_months": new_customer_window_months,
-            "promo_model": promo_model,
-            "promo_precedence": _planned_promo.get("promo_precedence", "tiers"),
-            "promo_tier": _planned_promo.get("promo_tier"),
-            "promo_redeem_prob": _planned_promo.get("promo_redeem_prob"),
-            "promo_min_units": _planned_promo.get("promo_min_units"),
-            "promo_min_lines": _planned_promo.get("promo_min_lines"),
-            "promo_scope_ok": _planned_promo.get("promo_scope_ok"),
+            "promo_precedence": _promo_rules["promo_precedence"],
+            "promo_tier": _promo_rules["promo_tier"],
+            "promo_redeem_prob": _promo_rules["promo_redeem_prob"],
+            "promo_min_units": _promo_rules["promo_min_units"],
+            "promo_min_lines": _promo_rules["promo_min_lines"],
+            "promo_scope_ok": _promo_rules["promo_scope_ok"],
             "customer_keys": customer_keys,
             "customer_is_active_in_sales": customer_is_active_in_sales,
             "customer_start_month": customer_start_month,

@@ -38,13 +38,15 @@ sales_end_ov = g("sales.override.dates.end")
 eff_start = sales_start_ov or defaults_start
 eff_end = sales_end_ov or defaults_end
 
-# All eight configurable promotion buckets (mirrors
-# src.utils.promotion_buckets.PROMOTION_BUCKET_KEYS).
-_PROMO_BUCKETS = (
-    "num_seasonal", "num_clearance", "num_limited", "num_flash",
-    "num_volume", "num_loyalty", "num_bundle", "num_new_customer",
+# Campaign promotions per year: promotions.annual_rates minus the full-year
+# programmes (mirrors src.utils.promotion_rates.campaign_rate_total). None when
+# the YAML leaves annual_rates to the schema defaults.
+_rates = g("promotions.annual_rates") or {}
+_programmes = set(g("promotions.programmes", ["volume", "new_customer"]) or [])
+_promo_per_year = (
+    round(sum(float(v or 0) for k, v in _rates.items() if k not in _programmes), 2)
+    if isinstance(_rates, dict) and _rates else None
 )
-_promo_vals = [g(f"promotions.{k}", 0) or 0 for k in _PROMO_BUCKETS]
 
 summary = {
     "dates": {"start": eff_start, "end": eff_end},
@@ -63,7 +65,7 @@ summary = {
         "stores": g("stores.num_stores"),
         "products": g("products.num_products"),
     },
-    "promotions_total": sum(int(v) for v in _promo_vals if str(v).strip().lstrip('-').isdigit()),
+    "promotions_per_year": _promo_per_year,
 }
 
 print(json.dumps(summary))
