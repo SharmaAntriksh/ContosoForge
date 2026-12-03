@@ -29,7 +29,8 @@ class PromoPool:
     promo_end_all: np.ndarray
     promo_discount_pct_all: np.ndarray
     promo_audience_group: np.ndarray
-    new_customer_promo_keys: np.ndarray
+    # Category-scope bridge (PromotionKey, CategoryKey).
+    promo_scope_bridge: Any = None
 
 
 @dataclass(frozen=True)

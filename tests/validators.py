@@ -50,14 +50,6 @@ def _as_int(v: Any) -> Optional[int]:
         return None
 
 
-def _as_bool(v: Any) -> Optional[bool]:
-    if v is None:
-        return None
-    if isinstance(v, bool):
-        return v
-    return None
-
-
 def validate(cfg: Dict[str, Any]) -> Tuple[List[str], List[str]]:
     errors: List[str] = []
     warnings: List[str] = []
@@ -138,11 +130,6 @@ def validate(cfg: Dict[str, Any]) -> Tuple[List[str], List[str]]:
         errors.append("sales.parquet_folder must be set.")
     if not sales.get("out_folder"):
         errors.append("sales.out_folder must be set.")
-
-    # Minor type sanity
-    skip_order_cols = _as_bool(sales.get("skip_order_cols"))
-    if sales.get("skip_order_cols") is not None and skip_order_cols is None:
-        warnings.append("sales.skip_order_cols should be a boolean (true/false).")
 
     # Cross-field ratio checks
     _validate_dimension_ratios(cfg, total_rows, errors, warnings)

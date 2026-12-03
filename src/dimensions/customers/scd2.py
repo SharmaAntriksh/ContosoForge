@@ -462,7 +462,7 @@ def generate_scd2_versions(
     # products/scd2.py). base_df already carries EffectiveStartDate/EffectiveEndDate/
     # IsCurrent as a single current version, so it is returned as-is. Also avoids
     # rng.integers(1, max_versions) raising ValueError when max_versions == 1.
-    if max_versions <= 1:
+    if max_versions <= 1 or float(getattr(cust_cfg, "change_rate", 0.15)) <= 0:
         return base_df
 
     change_rate = float(getattr(cust_cfg, "change_rate", 0.15))

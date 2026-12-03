@@ -14977,7 +14977,7 @@ cultureInfo en-US
 			      "Definition": {
 			        "Binding": {
 			          "ConceptualEntity": "CustomerProfile",
-			          "ConceptualProperty": "DistanceToNearestStoreKm"
+			          "ConceptualProperty": "EstimatedStoreAccessDistanceKm"
 			        }
 			      },
 			      "State": "Generated",
@@ -14988,7 +14988,7 @@ cultureInfo en-US
 			          }
 			        },
 			        {
-			          "DistanceToNearestStoreKm": {
+			          "EstimatedStoreAccessDistanceKm": {
 			            "Type": "Noun",
 			            "State": "Generated",
 			            "Weight": 0.99
@@ -16565,7 +16565,7 @@ cultureInfo en-US
 			      "Definition": {
 			        "Binding": {
 			          "ConceptualEntity": "CustomerProfile",
-			          "ConceptualProperty": "AnnualSpendBucket"
+			          "ConceptualProperty": "EstimatedAnnualSpendBucket"
 			        }
 			      },
 			      "State": "Generated",
@@ -16576,7 +16576,7 @@ cultureInfo en-US
 			          }
 			        },
 			        {
-			          "AnnualSpendBucket": {
+			          "EstimatedAnnualSpendBucket": {
 			            "Type": "Noun",
 			            "State": "Generated",
 			            "Weight": 0.99
@@ -16731,7 +16731,7 @@ cultureInfo en-US
 			      "Definition": {
 			        "Binding": {
 			          "ConceptualEntity": "CustomerProfile",
-			          "ConceptualProperty": "RewardPointsBalance"
+			          "ConceptualProperty": "SimulatedRewardPointsBalance"
 			        }
 			      },
 			      "State": "Generated",
@@ -16749,7 +16749,7 @@ cultureInfo en-US
 			          }
 			        },
 			        {
-			          "RewardPointsBalance": {
+			          "SimulatedRewardPointsBalance": {
 			            "Type": "Noun",
 			            "State": "Generated",
 			            "Weight": 0.99
@@ -16880,7 +16880,7 @@ cultureInfo en-US
 			      "Definition": {
 			        "Binding": {
 			          "ConceptualEntity": "CustomerProfile",
-			          "ConceptualProperty": "AvgOrderFrequencyDays"
+			          "ConceptualProperty": "EstimatedOrderFrequencyDays"
 			        }
 			      },
 			      "State": "Generated",
@@ -16891,7 +16891,7 @@ cultureInfo en-US
 			          }
 			        },
 			        {
-			          "AvgOrderFrequencyDays": {
+			          "EstimatedOrderFrequencyDays": {
 			            "Type": "Noun",
 			            "State": "Generated",
 			            "Weight": 0.99
@@ -17048,7 +17048,7 @@ cultureInfo en-US
 			      "Definition": {
 			        "Binding": {
 			          "ConceptualEntity": "CustomerProfile",
-			          "ConceptualProperty": "NPS"
+			          "ConceptualProperty": "RecommendationScore"
 			        }
 			      },
 			      "State": "Generated",
@@ -17064,7 +17064,7 @@ cultureInfo en-US
 			      "Definition": {
 			        "Binding": {
 			          "ConceptualEntity": "CustomerProfile",
-			          "ConceptualProperty": "CustomerLifetimeValue"
+			          "ConceptualProperty": "EstimatedCustomerValueUSD"
 			        }
 			      },
 			      "State": "Generated",
@@ -17075,7 +17075,7 @@ cultureInfo en-US
 			          }
 			        },
 			        {
-			          "CustomerLifetimeValue": {
+			          "EstimatedCustomerValueUSD": {
 			            "Type": "Noun",
 			            "State": "Generated",
 			            "Weight": 0.99
@@ -19509,7 +19509,7 @@ cultureInfo en-US
 			      "Definition": {
 			        "Binding": {
 			          "ConceptualEntity": "OrganizationProfile",
-			          "ConceptualProperty": "AvgOrderValueUSD"
+			          "ConceptualProperty": "EstimatedAvgOrderValueUSD"
 			        }
 			      },
 			      "State": "Generated",
@@ -19520,7 +19520,7 @@ cultureInfo en-US
 			          }
 			        },
 			        {
-			          "AvgOrderValueUSD": {
+			          "EstimatedAvgOrderValueUSD": {
 			            "Type": "Noun",
 			            "State": "Generated",
 			            "Weight": 0.99

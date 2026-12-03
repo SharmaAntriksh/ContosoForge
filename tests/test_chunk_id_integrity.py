@@ -12,6 +12,9 @@ from __future__ import annotations
 import numpy as np
 
 from src.facts.sales.sales_logic.chunk_builder import _within_day_cursor
+import pytest
+
+pytestmark = pytest.mark.tier1_integrity
 
 
 def _naive_cursor(d_off: np.ndarray) -> np.ndarray:

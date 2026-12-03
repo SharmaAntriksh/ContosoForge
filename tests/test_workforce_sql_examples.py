@@ -236,7 +236,6 @@ def test_default_workforce_views_respect_home_manager_and_actual_placement(
     sql = render_views_sql(
         REGISTRY[dialect],
         mode="sales",
-        skip_order_cols=False,
         view_schema=schema,
         name_map=build_name_map(case),
     )

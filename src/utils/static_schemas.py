@@ -351,11 +351,6 @@ _SALES_SCHEMA: Schema = (
 )
 
 
-_SALES_SCHEMA_NO_ORDER: Schema = tuple(
-    (name, dtype) for (name, dtype) in _SALES_SCHEMA
-    if name not in ("OrderNumber", "OrderLineNumber")
-)
-
 # Derived fact tables (PascalCase table names for SQL)
 _SALES_ORDER_HEADER_COLS: Tuple[str, ...] = (
     "OrderNumber",
@@ -436,16 +431,18 @@ DIM_SCHEMAS: Dict[str, Schema] = {
     ),
     "CustomerProfile": (
         ("CustomerKey", INT_NN),
+        ("CustomerID", INT_NN),
+        ("ProfileAsOfDate", DATE_NN),
         ("AgeGroup", VARCHAR(10, not_null=False)),
         ("Education", VARCHAR(20, not_null=False)),
         ("Occupation", VARCHAR(20, not_null=False)),
         ("NumberOfCars", INT(not_null=False)),
         ("CreditScore", INT(not_null=False)),
         ("UrbanRural", VARCHAR(10, not_null=False)),
-        ("TimeZone", VARCHAR(30, not_null=False)),
+        ("TimeZone", VARCHAR(50, not_null=False)),
         ("BirthCity", VARCHAR(100, not_null=False)),
         ("CurrentCity", VARCHAR(100, not_null=False)),
-        ("DistanceToNearestStoreKm", FLOAT(not_null=False)),
+        ("EstimatedStoreAccessDistanceKm", FLOAT(not_null=False)),
         ("PreferredLanguage", VARCHAR(20, not_null=False)),
         ("HasOnlineAccount", BIT(not_null=True)),
         ("ConsentEmail", BIT(not_null=True)),
@@ -461,17 +458,19 @@ DIM_SCHEMAS: Dict[str, Schema] = {
         ("ReferralSource", VARCHAR(20, not_null=True)),
         ("MemberSinceDate", DATE_NULL),
         ("IsEmployee", BIT(not_null=True)),
-        ("AnnualSpendBucket", VARCHAR(10, not_null=True)),
+        ("EstimatedAnnualSpendBucket", VARCHAR(10, not_null=True)),
         ("HasGiftCardBalance", BIT(not_null=True)),
-        ("RewardPointsBalance", INT(not_null=False)),
-        ("AvgOrderFrequencyDays", INT(not_null=False)),
+        ("SimulatedRewardPointsBalance", INT(not_null=False)),
+        ("EstimatedOrderFrequencyDays", INT(not_null=False)),
         ("CustomerSatisfactionScore", INT(not_null=False)),
-        ("NPS", INT(not_null=False)),
-        ("CustomerLifetimeValue", FLOAT(not_null=False)),
+        ("RecommendationScore", INT(not_null=False)),
+        ("EstimatedCustomerValueUSD", FLOAT(not_null=False)),
         ("ChurnRisk", VARCHAR(10, not_null=True)),
     ),
     "OrganizationProfile": (
         ("CustomerKey", INT_NN),
+        ("CustomerID", INT_NN),
+        ("ProfileAsOfDate", DATE_NN),
         ("Industry", VARCHAR(30, not_null=True)),
         ("CompanySize", VARCHAR(20, not_null=True)),
         ("AnnualRevenue", FLOAT(not_null=True)),
@@ -491,7 +490,7 @@ DIM_SCHEMAS: Dict[str, Schema] = {
         ("PaymentTerms", VARCHAR(20, not_null=True)),
         ("PreferredShippingMethod", VARCHAR(20, not_null=True)),
         ("HasDedicatedAccountTeam", BIT(not_null=True)),
-        ("AvgOrderValueUSD", FLOAT(not_null=True)),
+        ("EstimatedAvgOrderValueUSD", FLOAT(not_null=True)),
         ("IsStrategicAccount", BIT(not_null=True)),
         ("YearsAsCustomer", FLOAT(not_null=True)),
         ("SatisfactionTier", VARCHAR(10, not_null=True)),
@@ -585,16 +584,30 @@ DIM_SCHEMAS: Dict[str, Schema] = {
         ("TargetGender", VARCHAR(10, not_null=True)),
         ("SupplierKey", INT_NN),
     ),
+    # Policy columns (CategoryRole onward / MerchandiseClass onward) are
+    # appended after the original source columns; see
+    # src/dimensions/products/taxonomy_policy.py.
     "ProductCategory": (
         ("CategoryKey", INT_NN),
         ("Category", VARCHAR(100, not_null=True)),
         ("CategoryLabel", VARCHAR(10, not_null=True)),
+        ("CategoryRole", VARCHAR(20, not_null=True)),
+        ("TargetGrossMarginPct", DECIMAL(5, 4)),
+        ("MaxDiscountPct", DECIMAL(5, 4)),
+        ("InvestmentPoints", SMALLINT(not_null=True)),
+        ("ReviewCycleDays", SMALLINT(not_null=True)),
     ),
     "ProductSubcategory": (
         ("SubcategoryKey", INT_NN),
         ("SubcategoryLabel", VARCHAR(10, not_null=True)),
         ("Subcategory", VARCHAR(100, not_null=True)),
         ("CategoryKey", INT(not_null=False)),
+        ("MerchandiseClass", VARCHAR(30, not_null=True)),
+        ("StrategicPriorityScore", DECIMAL(3, 1)),
+        ("TargetAssortmentSize", INT_NN),
+        ("ReturnRateThresholdPct", DECIMAL(5, 4)),
+        ("TargetStockCoverageDays", SMALLINT(not_null=True)),
+        ("NoSaleClearanceDays", SMALLINT(not_null=True)),
     ),
     "Promotions": (
         ("PromotionKey", INT_NN),
@@ -608,6 +621,13 @@ DIM_SCHEMAS: Dict[str, Schema] = {
         ("PromotionSequence", INT_NN),
         ("StartDate", DATE_NULL),
         ("EndDate", DATE_NULL),
+    ),
+    # Category scope of each scoped promotion:
+    # one row per (PromotionKey, CategoryKey). A promotion with no rows here
+    # applies to every category.
+    "PromotionCategoryScope": (
+        ("PromotionKey", INT_NN),
+        ("CategoryKey", INT_NN),
     ),
     "Warehouses": (
         ("WarehouseKey", INT_NN),
@@ -920,6 +940,12 @@ FACT_SCHEMAS: Dict[str, Schema] = {
         ("ReorderFlag", TINYINT(not_null=True)),
         ("StockoutFlag", TINYINT(not_null=True)),
         ("DaysOutOfStock", TINYINT(not_null=True)),
+        # Published only with inventory.publish_policy_columns (default true);
+        # see get_inventory_snapshot_schema.
+        ("QuantityOrdered", INT_NN),
+        ("ShortageQuantity", INT_NN),
+        ("ReorderPointQuantity", INT_NN),
+        ("OrderUpToQuantity", INT_NN),
     ),
 }
 
@@ -1070,19 +1096,41 @@ def promote_order_number(
 
 
 def get_sales_schema(
-    skip_order_cols: bool,
     total_rows: int = 0,
     *,
     force_int64: Optional[bool] = None,
 ) -> List[SchemaCol]:
-    """Return the Sales schema with or without order number columns.
+    """Return the Sales schema (always includes the order number columns).
 
     ``OrderNumber`` is promoted to BIGINT per the run's ``force_int64`` decision
     when supplied, otherwise per the raw *total_rows* threshold. See
     ``promote_order_number``.
     """
-    cols = list(_SALES_SCHEMA_NO_ORDER if skip_order_cols else _SALES_SCHEMA)
+    cols = list(_SALES_SCHEMA)
     return promote_order_number(cols, total_rows, force_int64=force_int64)
+
+
+INVENTORY_POLICY_COLUMNS: Tuple[str, ...] = (
+    "QuantityOrdered", "ShortageQuantity", "ReorderPointQuantity", "OrderUpToQuantity",
+)
+
+
+def get_inventory_snapshot_schema(policy_columns: bool) -> List[SchemaCol]:
+    """InventorySnapshot as published: all columns when the run publishes the
+    policy columns, the base 11 columns otherwise."""
+    cols = STATIC_SCHEMAS["InventorySnapshot"]
+    if policy_columns:
+        return list(cols)
+    return [c for c in cols if c[0] not in INVENTORY_POLICY_COLUMNS]
+
+
+def inventory_policy_columns(cfg) -> bool:
+    """Whether this run's InventorySnapshot carries the policy columns."""
+    inv = cfg.get("inventory") if isinstance(cfg, Mapping) else getattr(cfg, "inventory", None)
+    if inv is None:
+        return True
+    publish = inv.get("publish_policy_columns", True) if isinstance(inv, Mapping) else getattr(inv, "publish_policy_columns", True)
+    return bool(True if publish is None else publish)
 
 
 def get_sales_order_header_schema() -> List[SchemaCol]:

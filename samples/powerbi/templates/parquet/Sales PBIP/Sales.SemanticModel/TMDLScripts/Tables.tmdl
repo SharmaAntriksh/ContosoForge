@@ -859,7 +859,32 @@ createOrReplace
 		annotation PBI_ResultType = Table
 
 	table CustomerProfile
+		description: End-of-window customer snapshot, repeated by CustomerKey for all historical versions. Use CustomerID for entity counts; ProfileAsOfDate is the reference date.
 		lineageTag: 00546f24-7f2c-4a6d-b27d-c93ce630fd0c
+
+		column CustomerID
+			dataType: int64
+			lineageTag: dbbd9bc2-618c-5abd-a861-7a8f04569c6a
+			summarizeBy: none
+			sourceColumn: CustomerID
+
+		column ProfileAsOfDate
+			dataType: dateTime
+			lineageTag: dfbc538e-803a-5930-b6a1-6684c20a7840
+			summarizeBy: none
+			sourceColumn: ProfileAsOfDate
+
+		column ConsentSMS
+			dataType: boolean
+			lineageTag: 63a7d953-db9f-57cc-8fc6-a79cd51c3a83
+			summarizeBy: none
+			sourceColumn: ConsentSMS
+
+		column ConsentCall
+			dataType: boolean
+			lineageTag: 8484d3d3-70b9-5301-901b-401041bccf11
+			summarizeBy: none
+			sourceColumn: ConsentCall
 
 		column CustomerKey
 			dataType: int64
@@ -897,7 +922,7 @@ createOrReplace
 		column NumberOfCars
 			dataType: int64
 			lineageTag: 54ca78f8-b5c1-4fe2-8de4-2f0a13362008
-			summarizeBy: sum
+			summarizeBy: none
 			sourceColumn: NumberOfCars
 
 			annotation SummarizationSetBy = Automatic
@@ -907,7 +932,7 @@ createOrReplace
 		column CreditScore
 			dataType: int64
 			lineageTag: 3ffe5202-0ae9-41d6-97fa-5bbbd22fb597
-			summarizeBy: sum
+			summarizeBy: none
 			sourceColumn: CreditScore
 
 			annotation SummarizationSetBy = Automatic
@@ -946,11 +971,11 @@ createOrReplace
 
 			annotation SummarizationSetBy = Automatic
 
-		column DistanceToNearestStoreKm
+		column EstimatedStoreAccessDistanceKm
 			dataType: double
 			lineageTag: 67e3d1e3-57d5-4abe-9235-32281f3fe1ed
-			summarizeBy: sum
-			sourceColumn: DistanceToNearestStoreKm
+			summarizeBy: none
+			sourceColumn: EstimatedStoreAccessDistanceKm
 
 			annotation SummarizationSetBy = Automatic
 
@@ -973,12 +998,12 @@ createOrReplace
 
 			annotation SummarizationSetBy = Automatic
 
-		column OptInMarketing
+		column ConsentEmail
 			dataType: boolean
 			formatString: """TRUE"";""TRUE"";""FALSE"""
 			lineageTag: 39d773ba-d435-4497-af5d-a9bbc0a4b866
 			summarizeBy: none
-			sourceColumn: OptInMarketing
+			sourceColumn: ConsentEmail
 
 			annotation SummarizationSetBy = Automatic
 
@@ -1075,11 +1100,11 @@ createOrReplace
 
 			annotation SummarizationSetBy = Automatic
 
-		column AnnualSpendBucket
+		column EstimatedAnnualSpendBucket
 			dataType: string
 			lineageTag: d20ebd8c-1d1c-41d6-9da7-17baa677a26b
 			summarizeBy: none
-			sourceColumn: AnnualSpendBucket
+			sourceColumn: EstimatedAnnualSpendBucket
 
 			annotation SummarizationSetBy = Automatic
 
@@ -1092,21 +1117,21 @@ createOrReplace
 
 			annotation SummarizationSetBy = Automatic
 
-		column RewardPointsBalance
+		column SimulatedRewardPointsBalance
 			dataType: int64
 			formatString: 0
 			lineageTag: be0d7671-4a76-4e7c-a482-d24ef116c7fc
-			summarizeBy: sum
-			sourceColumn: RewardPointsBalance
+			summarizeBy: none
+			sourceColumn: SimulatedRewardPointsBalance
 
 			annotation SummarizationSetBy = Automatic
 
-		column AvgOrderFrequencyDays
+		column EstimatedOrderFrequencyDays
 			dataType: int64
 			formatString: 0
 			lineageTag: e8f94867-e263-4599-897b-8a3a635f76f0
-			summarizeBy: sum
-			sourceColumn: AvgOrderFrequencyDays
+			summarizeBy: none
+			sourceColumn: EstimatedOrderFrequencyDays
 
 			annotation SummarizationSetBy = Automatic
 
@@ -1114,25 +1139,25 @@ createOrReplace
 			dataType: int64
 			formatString: 0
 			lineageTag: babd7a2e-0d27-424a-a0f2-b741e74da4e5
-			summarizeBy: sum
+			summarizeBy: none
 			sourceColumn: CustomerSatisfactionScore
 
 			annotation SummarizationSetBy = Automatic
 
-		column NPS
+		column RecommendationScore
 			dataType: int64
 			formatString: 0
 			lineageTag: 0fe73d7b-bb49-4fa1-be43-a58fecfa5f76
-			summarizeBy: sum
-			sourceColumn: NPS
+			summarizeBy: none
+			sourceColumn: RecommendationScore
 
 			annotation SummarizationSetBy = Automatic
 
-		column CustomerLifetimeValue
+		column EstimatedCustomerValueUSD
 			dataType: double
 			lineageTag: 75968636-de22-4868-90e9-7951169d661b
-			summarizeBy: sum
-			sourceColumn: CustomerLifetimeValue
+			summarizeBy: none
+			sourceColumn: EstimatedCustomerValueUSD
 
 			annotation SummarizationSetBy = Automatic
 
@@ -2304,6 +2329,7 @@ createOrReplace
 
 			annotation SummarizationSetBy = Automatic
 
+		/// First day of the snapshot period (month, or quarter at quarterly grain); a period label, not an as-of date. QuantityOnHand is the balance at the period end; QuantitySold, QuantityReceived and ShrinkageQuantity are period totals.
 		column SnapshotDate
 			dataType: dateTime
 			formatString: yyyy-mm-dd
@@ -2317,6 +2343,7 @@ createOrReplace
 
 			annotation PBI_FormatHint = {"isCustom":true}
 
+		/// Units on hand at the end of the snapshot period. A balance: across dates take the last period in the filter, never the sum.
 		column QuantityOnHand
 			dataType: int64
 			formatString: 0
@@ -2353,6 +2380,7 @@ createOrReplace
 
 			annotation SummarizationSetBy = Automatic
 
+		/// Replenishment requirement: on hand + on order was at or below the reorder threshold. Not an order placed (orders can be skipped by reorder compliance or round to zero). The legacy threshold includes ProductProfile ReorderPointUnits, so the flag is true in practically every row.
 		column ReorderFlag
 			dataType: boolean
 			formatString: """TRUE"";""TRUE"";""FALSE"""
@@ -2446,7 +2474,20 @@ createOrReplace
 		annotation PBI_ResultType = Table
 
 	table OrganizationProfile
+		description: End-of-window customer snapshot, repeated by CustomerKey for all historical versions. Use CustomerID for entity counts; ProfileAsOfDate is the reference date.
 		lineageTag: ada48175-67bb-4857-a514-cc70000146e5
+
+		column CustomerID
+			dataType: int64
+			lineageTag: eb9070cf-625c-57f4-a378-1161eda580e2
+			summarizeBy: none
+			sourceColumn: CustomerID
+
+		column ProfileAsOfDate
+			dataType: dateTime
+			lineageTag: bcc878fb-be40-5aea-acc6-eba9fc7277e2
+			summarizeBy: none
+			sourceColumn: ProfileAsOfDate
 
 		column CustomerKey
 			dataType: int64
@@ -2476,7 +2517,7 @@ createOrReplace
 		column AnnualRevenue
 			dataType: double
 			lineageTag: 47e3b921-dd49-4b84-bc20-c705f95c1177
-			summarizeBy: sum
+			summarizeBy: none
 			sourceColumn: AnnualRevenue
 
 			annotation SummarizationSetBy = Automatic
@@ -2487,7 +2528,7 @@ createOrReplace
 			dataType: int64
 			formatString: 0
 			lineageTag: 1077db0a-c9f2-47a4-bedc-f1ae186d57cd
-			summarizeBy: sum
+			summarizeBy: none
 			sourceColumn: FoundedYear
 
 			annotation SummarizationSetBy = Automatic
@@ -2553,7 +2594,7 @@ createOrReplace
 			dataType: int64
 			formatString: 0
 			lineageTag: a64f7935-e740-4c67-b83f-978582b7ac40
-			summarizeBy: sum
+			summarizeBy: none
 			sourceColumn: NumberOfEmployees
 
 			annotation SummarizationSetBy = Automatic
@@ -2562,7 +2603,7 @@ createOrReplace
 			dataType: int64
 			formatString: 0
 			lineageTag: 262f0862-4774-4e36-9e12-17fef4f9e9cb
-			summarizeBy: sum
+			summarizeBy: none
 			sourceColumn: NumberOfLocations
 
 			annotation SummarizationSetBy = Automatic
@@ -2616,11 +2657,11 @@ createOrReplace
 
 			annotation SummarizationSetBy = Automatic
 
-		column AvgOrderValueUSD
+		column EstimatedAvgOrderValueUSD
 			dataType: double
 			lineageTag: 1fbb295f-2579-47ea-a7cc-7e736ccce97c
-			summarizeBy: sum
-			sourceColumn: AvgOrderValueUSD
+			summarizeBy: none
+			sourceColumn: EstimatedAvgOrderValueUSD
 
 			annotation SummarizationSetBy = Automatic
 
@@ -2638,7 +2679,7 @@ createOrReplace
 		column YearsAsCustomer
 			dataType: double
 			lineageTag: d4ec34b5-c839-4fd3-85c5-599a8b354ba3
-			summarizeBy: sum
+			summarizeBy: none
 			sourceColumn: YearsAsCustomer
 
 			annotation SummarizationSetBy = Automatic
@@ -2980,14 +3021,72 @@ createOrReplace
 
 			annotation SummarizationSetBy = Automatic
 
+		/// Category-management role: Destination, Routine, Occasional or Convenience.
+		column CategoryRole
+			dataType: string
+			lineageTag: 0d1d5b4c-0c4f-5f98-885c-6f19fa37fb66
+			summarizeBy: none
+			sourceColumn: CategoryRole
+			displayFolder: Strategy
+
+			annotation SummarizationSetBy = User
+
+		/// Planned gross margin, (net sales - cost) / net sales. A rate: weight by sales; never sum.
+		column TargetGrossMarginPct
+			dataType: decimal
+			formatString: 0.0%
+			lineageTag: 188eb68d-6d20-578a-bff6-f1e201778491
+			summarizeBy: none
+			sourceColumn: TargetGrossMarginPct
+			displayFolder: Pricing & Profitability
+
+			annotation SummarizationSetBy = User
+
+		/// Deepest discount allowed, DiscountAmount / UnitPrice. Not enforced by the generator; lines above it are policy exceptions.
+		column MaxDiscountPct
+			dataType: decimal
+			formatString: 0.0%
+			lineageTag: ebf5e103-c1c5-5e8d-9b4d-e75209126ae3
+			summarizeBy: none
+			sourceColumn: MaxDiscountPct
+			displayFolder: Pricing & Profitability
+
+			annotation SummarizationSetBy = User
+
+		/// Share of the merchandising investment budget in points; all categories sum to 1,000. Additive across categories only.
+		column InvestmentPoints
+			dataType: int64
+			formatString: #,0
+			lineageTag: 46f1c7b8-c007-55a1-897d-66b0746f778f
+			summarizeBy: sum
+			sourceColumn: InvestmentPoints
+			displayFolder: Strategy
+
+			annotation SummarizationSetBy = User
+
+		/// Days between formal range reviews of the category.
+		column ReviewCycleDays
+			dataType: int64
+			formatString: 0
+			lineageTag: 8ac7ce5b-9af2-5bf8-b0bc-e3eb201c6402
+			summarizeBy: none
+			sourceColumn: ReviewCycleDays
+			displayFolder: Strategy
+
+			annotation SummarizationSetBy = User
+
 		partition ProductCategory = m
 			mode: import
 			queryGroup: Dimensions\Products
 			source =
 					let
-					    Source = FxReadParquetFile ( "dimensions\product_category" )
+					    Source = FxReadParquetFile ( "dimensions\product_category" ),
+					    ChangedType = Table.TransformColumnTypes (
+					        Source,
+					        { { "TargetGrossMarginPct", Currency.Type }, { "MaxDiscountPct", Currency.Type } }
+					    )
 					in
-					    Source
+					    ChangedType
 
 		annotation PBI_NavigationStepName = Navigation
 
@@ -3642,14 +3741,83 @@ createOrReplace
 
 			annotation SummarizationSetBy = Automatic
 
+		/// Cross-category grouping by product nature (Electronics, Home Durables, Consumables, Leisure & Hardlines, Accessories, Softlines, Media & Games).
+		column MerchandiseClass
+			dataType: string
+			lineageTag: abfc748c-fb83-537e-ab4e-bfa39ddf3029
+			summarizeBy: none
+			sourceColumn: MerchandiseClass
+			displayFolder: Strategy
+
+			annotation SummarizationSetBy = User
+
+		/// Leadership priority on a 1.0-10.0 scale (intent, not performance). Ties are intentional.
+		column StrategicPriorityScore
+			dataType: decimal
+			formatString: 0.0
+			lineageTag: 701c0697-d41c-51bc-9739-321bb7f6dd8a
+			summarizeBy: none
+			sourceColumn: StrategicPriorityScore
+			displayFolder: Strategy
+
+			annotation SummarizationSetBy = User
+
+		/// Planned distinct products (ProductID) with recorded sales in a trailing 12 months; derived from the catalog SKU count and priority. Chain-wide; additive across subcategories.
+		column TargetAssortmentSize
+			dataType: int64
+			formatString: #,0
+			lineageTag: cc20ea15-e3d6-5a26-bfb4-fd3e950765f2
+			summarizeBy: sum
+			sourceColumn: TargetAssortmentSize
+			displayFolder: Assortment & Inventory
+
+			annotation SummarizationSetBy = User
+
+		/// Highest acceptable unit return rate (returned units / sold units, by sale-date cohort).
+		column ReturnRateThresholdPct
+			dataType: decimal
+			formatString: 0.0%
+			lineageTag: 32d7a6ef-441b-540d-92de-ba80d8ae0ad4
+			summarizeBy: none
+			sourceColumn: ReturnRateThresholdPct
+			displayFolder: Quality
+
+			annotation SummarizationSetBy = User
+
+		/// Planned days of supply: Inventory units on hand / average daily Inventory units sold (stocked products, warehouse scope).
+		column TargetStockCoverageDays
+			dataType: int64
+			formatString: 0
+			lineageTag: 579a464a-aafe-5e27-8f06-95a55a01a123
+			summarizeBy: none
+			sourceColumn: TargetStockCoverageDays
+			displayFolder: Assortment & Inventory
+
+			annotation SummarizationSetBy = User
+
+		/// Days without a sale (across all SCD2 versions of a product) after which the product is flagged for clearance review.
+		column NoSaleClearanceDays
+			dataType: int64
+			formatString: 0
+			lineageTag: 2dcd1a84-0b85-58d4-bb15-9c4977a904e4
+			summarizeBy: none
+			sourceColumn: NoSaleClearanceDays
+			displayFolder: Assortment & Inventory
+
+			annotation SummarizationSetBy = User
+
 		partition ProductSubcategory = m
 			mode: import
 			queryGroup: Dimensions\Products
 			source =
 					let
-					    Source = FxReadParquetFile ( "dimensions\product_subcategory" )
+					    Source = FxReadParquetFile ( "dimensions\product_subcategory" ),
+					    ChangedType = Table.TransformColumnTypes (
+					        Source,
+					        { { "StrategicPriorityScore", Currency.Type }, { "ReturnRateThresholdPct", Currency.Type } }
+					    )
 					in
-					    Source
+					    ChangedType
 
 		annotation PBI_NavigationStepName = Navigation
 

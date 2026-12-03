@@ -32,6 +32,22 @@ from src.defaults import (
 # ---------------------------------------------------------
 # Helper: timeline month index space
 # ---------------------------------------------------------
+def age_years_at(birth_dates, as_of) -> np.ndarray:
+    """Completed calendar years at a snapshot; Feb 29 birthdays use Feb 28.
+
+    Missing DOBs (organizations) return zero for internal demographic masking.
+    """
+    birth = pd.DatetimeIndex(pd.to_datetime(birth_dates))
+    reference = pd.Timestamp(as_of)
+    anniversary_day = np.asarray(birth.day).copy()
+    if not reference.is_leap_year:
+        anniversary_day[(birth.month == 2) & (birth.day == 29)] = 28
+    before_birthday = ((reference.month < birth.month) |
+                       ((reference.month == birth.month) & (reference.day < anniversary_day)))
+    completed = reference.year - birth.year - before_birthday.astype(int)
+    return np.where(birth.notna(), completed, 0).astype("int64")
+
+
 def parse_cfg_dates(cfg: Dict) -> Tuple[pd.Timestamp, pd.Timestamp]:
     """
     Resolve timeline dates from (priority order):
@@ -362,7 +378,10 @@ def generate_correlated_income(
             reg_mult[reg_vals == label] = mult
         raw *= reg_mult
 
-    raw = np.clip(raw, INCOME_MIN, INCOME_MAX)
+    # Non-employment income includes part-time work, pensions and benefits;
+    # a universal full-time salary floor would erase their conditional model.
+    floor = np.where(np.isin(occ_vals, ["Student", "Retired", "Unemployed"]), 0, INCOME_MIN)
+    raw = np.clip(raw, floor, INCOME_MAX)
     income[person_mask] = np.round(raw / INCOME_ROUND_TO) * INCOME_ROUND_TO
     return income.astype("int64")
 

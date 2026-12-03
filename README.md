@@ -582,6 +582,8 @@ rebuild automatically while working; see the
 | Full CLI flag reference | [CLI reference](docs/cli-reference.md) |
 | Every `config.yaml` setting | [Configuration guide](docs/CONFIG_GUIDE.md) |
 | Business models and trend presets | [Models guide](docs/MODELS_GUIDE.md) |
+| Product category/subcategory targets and DAX teaching examples | [Product taxonomy DAX examples](docs/PRODUCT_TAXONOMY_DAX_EXAMPLES.md) |
+| Generator realism experiments and modernization plan | [Realism results](docs/realism/README.md), [roadmap](docs/GENERATOR_REALISM_ROADMAP.md) |
 | Pipeline architecture | [Pipeline flowchart](docs/PIPELINE_FLOWCHART.md) |
 | Parquet, Delta, and database operations | [Operations guides](docs/operations/) |
 

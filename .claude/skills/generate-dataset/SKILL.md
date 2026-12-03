@@ -60,13 +60,12 @@ python main.py --refresh-fx-master       # top up FX master to today, then exit
 | `--workers N` | `sales.workers` (defaults to CPU count; don't exceed it) |
 | `--chunk-size N` | `sales.chunk_size` (perf knob only — never changes data shape) |
 | `--row-group-size N` | `sales.row_group_size` (parquet/deltaparquet only) |
-| `--skip-order-cols {true,false}` | `sales.skip_order_cols` |
 | `--start-date YYYY-MM-DD` | global start date |
 | `--end-date YYYY-MM-DD` | global end date |
 | `--customers N` | `customers.total_customers` |
 | `--stores N` | store count (`stores.num_stores`; legacy `stores.total_stores`) |
 | `--products N` | `products.num_products` |
-| `--promotions N` | total promotions (distributed across buckets) |
+| `--promotions N` | campaign promotions per year (scales `promotions.annual_rates`, keeping the mix) |
 | `--products-scd2 {true,false}` | `products.scd2.enabled` |
 | `--customers-scd2 {true,false}` | `customers.scd2.enabled` |
 | `--config PATH` / `--models-config PATH` | config file locations |
@@ -219,9 +218,6 @@ Post-generation compaction: `python scripts/optimize_delta.py <path>` /
   `--regen-dimensions products`** to resync the dimension.
 - **FX dates are coupled:** `exchange_rates` date range is overridden at runtime to
   match `defaults.dates.start/end`. You can't set FX dates independently.
-- **Returns/complaints auto-disable:** both are silently disabled at config load if
-  `enabled=true` AND `sales_output='sales'` AND `skip_order_cols=true` (both need
-  OrderNumber to link back). Watch for the warning in the log.
 - **Interrupted runs** may leave scratch behind in `data/`; final output is only the
   packaged `generated_datasets/` folder.
 

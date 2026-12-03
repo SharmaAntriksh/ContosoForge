@@ -10,15 +10,37 @@ verification present).
 from __future__ import annotations
 
 import json
+import re
 import shutil
 from pathlib import Path
 
 import pytest
 
 from src.engine.packaging.reemit_sql import reemit_run_sql
+from src.tools.sql.identifier_case import IdentifierCase, to_case
+from src.utils.static_schemas import STATIC_SCHEMAS
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 _REPO_CONFIG = REPO_ROOT / "config.yaml"
+
+_LEGACY_PROFILES = {
+    "CustomerProfile": """
+        CustomerKey AgeGroup Education Occupation NumberOfCars CreditScore UrbanRural
+        TimeZone BirthCity CurrentCity DistanceToNearestStoreKm PreferredLanguage
+        HasOnlineAccount ConsentEmail ConsentSMS ConsentCall SocialMediaFollower
+        AppInstalled NewsletterFrequency DevicePreference LastWebVisitDate
+        PreferredPaymentMethod PreferredContactMethod ReferralSource MemberSinceDate
+        IsEmployee AnnualSpendBucket HasGiftCardBalance RewardPointsBalance
+        AvgOrderFrequencyDays CustomerSatisfactionScore NPS CustomerLifetimeValue ChurnRisk
+    """.split(),
+    "OrganizationProfile": """
+        CustomerKey Industry CompanySize AnnualRevenue FoundedYear IsPubliclyTraded
+        HeadquarterCountry Website OrgDomain OrgAddress PrimaryContactName PrimaryContactRole
+        NumberOfEmployees NumberOfLocations ProcurementCycle ContractType CreditRating
+        PaymentTerms PreferredShippingMethod HasDedicatedAccountTeam AvgOrderValueUSD
+        IsStrategicAccount YearsAsCustomer SatisfactionTier HasExclusiveDeal ESGRating
+    """.split(),
+}
 
 
 def _make_run(tmp_path: Path) -> Path:
@@ -42,7 +64,6 @@ def _write_manifest(run: Path, **overrides) -> None:
         "schema_version": 1,
         "order_id_int64": None,
         "total_rows": 1000,
-        "skip_order_cols": False,
         "sales_output": "sales",
     }
     manifest.update(overrides)
@@ -61,6 +82,36 @@ def _ss_verify(sql_root: Path) -> Path:
 
 @pytest.mark.skipif(not _REPO_CONFIG.is_file(), reason="repo config.yaml not present")
 class TestReemitSnake:
+    @pytest.mark.parametrize("legacy", [False, True])
+    def test_profile_ddl_matches_packaged_csv_columns_for_both_dialects(self, tmp_path, legacy):
+        run = _make_run(tmp_path)
+        _write_manifest(run)
+        headers = {
+            table: columns if legacy else [column for column, _ in STATIC_SCHEMAS[table]]
+            for table, columns in _LEGACY_PROFILES.items()
+        }
+        sources = {}
+        for table, columns in headers.items():
+            path = run / "dimensions" / f"{to_case(table, IdentifierCase.SNAKE)}.csv"
+            # Empty profiles are valid and still carry the complete header.
+            data = (",".join(columns) + "\n").encode("utf-8-sig")
+            path.write_bytes(data)
+            sources[path] = data
+
+        out = tmp_path / "out"
+        reemit_run_sql(run_dir=run, out_sql_root=out, case="snake")
+
+        for dialect, opening, closing in [("sqlserver", "[", "]"), ("postgres", '"', '"')]:
+            ddl = (out / dialect / "schema" / "01_create_dimensions.sql").read_text(encoding="utf-8")
+            load = next((out / dialect / "load").glob("01_*_dims.sql")).read_text(encoding="utf-8")
+            for table, columns in headers.items():
+                ident = f"{opening}{to_case(table, IdentifierCase.SNAKE)}{closing}"
+                body = ddl.split(f"{ident} (\n", 1)[1].split("\n);", 1)[0]
+                names = re.findall(rf"^\s+{re.escape(opening)}(\w+){re.escape(closing)}", body, re.M)
+                assert names == [to_case(column, IdentifierCase.SNAKE) for column in columns]
+                assert ident in load
+        assert all(path.read_bytes() == data for path, data in sources.items())
+
     def test_snake_casts_identifiers(self, tmp_path: Path) -> None:
         run = _make_run(tmp_path)
         out = tmp_path / "out"
@@ -121,17 +172,16 @@ class TestReemitManifest:
         ddl = _ss_facts_ddl(out)
         assert re.search(r"order_number\W+BIGINT", ddl, re.IGNORECASE), ddl
 
-    def test_manifest_skip_order_cols_shapes_sales_and_disables_returns(self, tmp_path: Path) -> None:
+    def test_manifest_sales_output_keeps_sales_order_columns(self, tmp_path: Path) -> None:
         import re
 
         run = _make_run(tmp_path)
-        _write_manifest(run, skip_order_cols=True, sales_output="sales")
+        _write_manifest(run, sales_output="sales")
         out = tmp_path / "out"
         reemit_run_sql(run_dir=run, out_sql_root=out, case="snake")
         ddl = _ss_facts_ddl(out)
-        # Scope the OrderNumber check to the Sales table block. Other facts (e.g.
-        # complaints) legitimately carry their own OrderNumber column regardless
-        # of sales.skip_order_cols.
+        # Scope the OrderNumber check to the Sales table block; other facts (e.g.
+        # complaints) carry their own OrderNumber column.
         blocks = re.split(r"(CREATE TABLE \[dbo\]\.\[[^\]]+\])", ddl)
         sales_body = ""
         for i in range(1, len(blocks), 2):
@@ -139,9 +189,8 @@ class TestReemitManifest:
                 sales_body = blocks[i + 1] if i + 1 < len(blocks) else ""
                 break
         assert sales_body, "sales CREATE TABLE not found"
-        assert "order_number" not in sales_body.lower()
-        # returns auto-disable (skip_order_cols + sales_output=sales) drops the table.
-        assert "sales_returns" not in ddl.lower()
+        assert "order_number" in sales_body.lower()
+        assert "order_line_number" in sales_body.lower()
 
     def test_missing_manifest_warns_and_still_renders(self, tmp_path: Path, capsys) -> None:
         run = _make_run(tmp_path)  # no sql_generation.json

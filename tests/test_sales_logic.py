@@ -8,7 +8,7 @@ Covers:
   - Allocation (allocation.py)
   - Customer sampling (customer_sampling.py)
   - Budget micro-aggregation, accumulator, engine
-  - Inventory micro-aggregation, accumulator, engine
+  - Inventory micro-aggregation, accumulator, ABC reclassification
   - Returns builder
   - Worker schemas
 """
@@ -30,7 +30,6 @@ from src.facts.sales.sales_logic.core.orders import (
     build_orders,
 )
 from src.facts.sales.sales_logic.core.pricing import compute_prices
-from src.facts.sales.sales_logic.core.promotions import apply_promotions
 from src.facts.sales.sales_logic.core.delivery import (
     _yyyymmdd_from_days,
     compute_dates,
@@ -82,18 +81,12 @@ from src.facts.budget.micro_agg import (
     micro_aggregate_sales,
 )
 from src.facts.inventory.accumulator import InventoryAccumulator
-from src.facts.inventory.engine import (
-    InventoryConfig,
-    compute_inventory_snapshots,
-    load_inventory_config,
-)
 from src.facts.inventory.micro_agg import micro_aggregate_inventory
 from src.facts.inventory.runner import _recompute_abc_from_demand
 from src.facts.sales.sales_worker.returns_builder import (
     RETURNS_SCHEMA,
     ReturnsConfig,
     _empty_returns_table,
-    _ontime_reason_probs,
     build_sales_returns_from_detail,
 )
 from src.facts.sales.sales_worker.schemas import (
@@ -286,7 +279,7 @@ class TestBuildOrders:
     def test_zero_n_returns_empty(self):
         rng = _rng()
         result = build_orders(
-            rng, 0, False, _date_pool(), None,
+            rng, 0, _date_pool(), None,
             np.array([1], dtype=np.int32), 31, 1,
             order_id_start=0,
         )
@@ -299,20 +292,20 @@ class TestBuildOrders:
         customers = np.arange(1, 21, dtype=np.int32)
         dp = _date_pool()
         result = build_orders(
-            rng, n, False, dp, None,
+            rng, n, dp, None,
             customers, len(dp), len(customers),
             order_id_start=0,
         )
         assert result["customer_keys"].shape == (n,)
         assert result["order_dates"].shape == (n,)
 
-    def test_order_ids_unique_when_not_skip(self):
+    def test_order_ids_unique(self):
         rng = _rng()
         n = 30
         customers = np.arange(1, 16, dtype=np.int32)
         dp = _date_pool()
         result = build_orders(
-            rng, n, False, dp, None,
+            rng, n, dp, None,
             customers, len(dp), len(customers),
             order_id_start=0,
         )
@@ -326,7 +319,7 @@ class TestBuildOrders:
         customers = np.arange(1, 6, dtype=np.int32)
         dp = _date_pool()
         result = build_orders(
-            rng, 10, False, dp, None,
+            rng, 10, dp, None,
             customers, len(dp), len(customers),
             order_id_start=0,
         )
@@ -338,28 +331,16 @@ class TestBuildOrders:
         dp = _date_pool()
         with pytest.raises(OverflowError, match="overflow int32"):
             build_orders(
-                rng, 10, False, dp, None,
+                rng, 10, dp, None,
                 customers, len(dp), len(customers),
                 order_id_start=np.iinfo(np.int32).max - 1,
             )
-
-    def test_skip_cols_omits_order_fields(self):
-        rng = _rng()
-        customers = np.arange(1, 11, dtype=np.int32)
-        dp = _date_pool()
-        result = build_orders(
-            rng, 20, True, dp, None,
-            customers, len(dp), len(customers),
-            order_id_start=0,
-        )
-        assert "order_ids_int" not in result
-        assert "line_num" not in result
 
     def test_empty_date_pool_raises(self):
         rng = _rng()
         with pytest.raises(SalesError, match="date_pool is empty"):
             build_orders(
-                rng, 10, False,
+                rng, 10,
                 np.array([], dtype="datetime64[D]"), None,
                 np.array([1], dtype=np.int32), 0, 1,
                 order_id_start=0,
@@ -370,7 +351,7 @@ class TestBuildOrders:
         dp = _date_pool()
         with pytest.raises(SalesError, match="customers array is empty"):
             build_orders(
-                rng, 10, False, dp, None,
+                rng, 10, dp, None,
                 np.array([], dtype=np.int32), len(dp), 0,
                 order_id_start=0,
             )
@@ -381,7 +362,7 @@ class TestBuildOrders:
         customers = np.array([1, 2, 3], dtype=np.int32)
         with pytest.raises(SalesError, match="order_id_start is required"):
             build_orders(
-                rng, 10, False, dp, None,
+                rng, 10, dp, None,
                 customers, len(dp), len(customers),
             )
 
@@ -391,7 +372,7 @@ class TestBuildOrders:
         customers = np.arange(1, 11, dtype=np.int32)
         dp = _date_pool()
         result = build_orders(
-            rng, 20, False, dp, None,
+            rng, 20, dp, None,
             customers, len(dp), len(customers),
             order_id_start=100,
         )
@@ -456,165 +437,6 @@ class TestComputePrices:
         result = compute_prices(1, [99.99], [49.99])
         assert result["final_unit_price"].shape == (1,)
         assert result["final_unit_price"][0] == pytest.approx(99.99)
-
-
-# ===================================================================
-# 3. Promotions
-# ===================================================================
-
-class TestApplyPromotions:
-    def test_zero_n(self):
-        result = apply_promotions(_rng(), 0, [], None, None, None)
-        assert result.shape == (0,)
-
-    def test_no_promos_returns_no_discount_key(self):
-        dates = _date_pool(days=10)
-        result = apply_promotions(_rng(), 10, dates, None, None, None, no_discount_key=1)
-        np.testing.assert_array_equal(result, np.ones(10, dtype=np.int32))
-
-    def test_empty_promo_keys_returns_no_discount(self):
-        dates = _date_pool(days=5)
-        result = apply_promotions(
-            _rng(), 5, dates,
-            np.array([], dtype=np.int32),
-            np.array([], dtype="datetime64[D]"),
-            np.array([], dtype="datetime64[D]"),
-        )
-        np.testing.assert_array_equal(result, np.ones(5, dtype=np.int32))
-
-    def test_active_promo_assigned(self):
-        dates = np.array(["2023-01-15"] * 20, dtype="datetime64[D]")
-        promo_keys = np.array([1, 10, 20], dtype=np.int32)
-        promo_start = np.array(["2023-01-01", "2023-01-10", "2023-02-01"], dtype="datetime64[D]")
-        promo_end = np.array(["2023-01-31", "2023-01-20", "2023-02-28"], dtype="datetime64[D]")
-
-        result = apply_promotions(
-            _rng(), 20, dates, promo_keys, promo_start, promo_end,
-            no_discount_key=1,
-        )
-        # Promo 10 and promo 1 (no_discount_key) are both active;
-        # since no_discount_key is excluded from valid, only promo 10 should appear
-        # where there's an active promo
-        assert np.any(result == 10)
-
-    def test_no_active_promo_gets_default(self):
-        dates = np.array(["2023-06-15"] * 10, dtype="datetime64[D]")
-        promo_keys = np.array([1, 10], dtype=np.int32)
-        promo_start = np.array(["2023-01-01", "2023-01-01"], dtype="datetime64[D]")
-        promo_end = np.array(["2023-01-31", "2023-01-31"], dtype="datetime64[D]")
-
-        result = apply_promotions(
-            _rng(), 10, dates, promo_keys, promo_start, promo_end,
-            no_discount_key=1,
-        )
-        np.testing.assert_array_equal(result, np.ones(10, dtype=np.int32))
-
-    def test_length_mismatch_raises(self):
-        dates = _date_pool(days=5)
-        promo_keys = np.array([1, 10], dtype=np.int32)
-        promo_start = np.array(["2023-01-01"], dtype="datetime64[D]")  # wrong length
-        promo_end = np.array(["2023-01-31", "2023-01-31"], dtype="datetime64[D]")
-
-        with pytest.raises(SalesError, match="must align"):
-            apply_promotions(_rng(), 5, dates, promo_keys, promo_start, promo_end)
-
-    def test_channel_group_length_mismatch_warns(self):
-        """CORE-4: requesting channel filtering with a mis-sized promo_channel_group
-        must warn, not silently drop the channel correlation."""
-        import src.facts.sales.sales_logic.core.promotions as promo_mod
-        promo_mod._warned_ch_len_mismatch = False
-        dates = np.array(["2023-01-15"] * 6, dtype="datetime64[D]")
-        promo_keys = np.array([1, 10], dtype=np.int32)  # P = 2
-        promo_start = np.array(["2023-01-01", "2023-01-10"], dtype="datetime64[D]")
-        promo_end = np.array(["2023-01-31", "2023-01-31"], dtype="datetime64[D]")
-        apply_promotions(
-            _rng(), 6, dates, promo_keys, promo_start, promo_end, no_discount_key=1,
-            channel_keys=np.ones(6, dtype=np.int32),
-            promo_channel_group=np.array([0], dtype=np.int8),  # len 1 != P=2
-        )
-        assert promo_mod._warned_ch_len_mismatch is True
-
-    def test_salience_biases_selection(self):
-        """A high-salience active promo is redeemed far more often
-        than a low-salience one (vs ~50/50 under the uniform draw)."""
-        dates = np.array(["2023-01-15"] * 4000, dtype="datetime64[D]")
-        promo_keys = np.array([1, 10, 20], dtype=np.int32)  # 1 = no_discount_key
-        promo_start = np.array(["2023-01-01"] * 3, dtype="datetime64[D]")
-        promo_end = np.array(["2023-01-31"] * 3, dtype="datetime64[D]")
-        # promo 20 hugely more salient than promo 10 (index-aligned to promo_keys)
-        salience = np.array([1.0, 1.0, 20.0], dtype=np.float64)
-
-        result = apply_promotions(
-            _rng(), 4000, dates, promo_keys, promo_start, promo_end,
-            no_discount_key=1, promo_salience_all=salience,
-        )
-        n20 = int((result == 20).sum())
-        n10 = int((result == 10).sum())
-        assert n20 > n10 * 5, f"salience ignored: promo20={n20}, promo10={n10}"
-
-    def test_salience_none_is_uniform_control(self):
-        """Same two promos, no salience -> roughly balanced (uniform draw)."""
-        dates = np.array(["2023-01-15"] * 4000, dtype="datetime64[D]")
-        promo_keys = np.array([1, 10, 20], dtype=np.int32)
-        promo_start = np.array(["2023-01-01"] * 3, dtype="datetime64[D]")
-        promo_end = np.array(["2023-01-31"] * 3, dtype="datetime64[D]")
-
-        result = apply_promotions(
-            _rng(), 4000, dates, promo_keys, promo_start, promo_end,
-            no_discount_key=1, promo_salience_all=None,
-        )
-        n20 = int((result == 20).sum())
-        n10 = int((result == 10).sum())
-        # Uniform: neither should dominate by the 5x margin the salient case shows.
-        assert 0.5 < n20 / max(1, n10) < 2.0
-
-    def test_customer_audience_restrictions_are_candidate_filters(self):
-        n = 1200
-        dates = np.array(["2023-01-15"] * n, dtype="datetime64[D]")
-        promo_keys = np.array([1, 10, 20, 30], dtype=np.int32)
-        starts = np.array(["2023-01-01"] * 4, dtype="datetime64[D]")
-        ends = np.array(["2023-01-31"] * 4, dtype="datetime64[D]")
-        audience = np.array([0, 0, 1, 2], dtype=np.int8)
-        customer_keys = np.tile(np.array([1, 2, 3], dtype=np.int32), n // 3)
-        loyalty = np.array([0, 0, 2, 0], dtype=np.int32)
-        epoch = np.iinfo(np.int64).min
-        customer_start = np.array(
-            [epoch, epoch, epoch, np.datetime64("2023-01-01", "D").astype(np.int64)],
-            dtype=np.int64,
-        )
-        customer_deadline = np.array(
-            [epoch, epoch, epoch, np.datetime64("2023-03-31", "D").astype(np.int64)],
-            dtype=np.int64,
-        )
-
-        result = apply_promotions(
-            _rng(), n, dates, promo_keys, starts, ends,
-            promo_audience_group=audience,
-            customer_keys=customer_keys,
-            customer_loyalty_tier_by_key=loyalty,
-            customer_start_day_by_key=customer_start,
-            customer_new_promo_end_by_key=customer_deadline,
-        )
-
-        assert not np.any(result[customer_keys == 1] == 20)
-        assert not np.any(result[customer_keys == 1] == 30)
-        assert not np.any(result[customer_keys == 2] == 30)
-        assert not np.any(result[customer_keys == 3] == 20)
-        assert np.any(result[customer_keys == 2] == 20)
-        assert np.any(result[customer_keys == 3] == 30)
-
-    def test_assisted_channel_does_not_receive_store_or_online_promo(self):
-        n = 200
-        result = apply_promotions(
-            _rng(), n,
-            np.array(["2023-01-15"] * n, dtype="datetime64[D]"),
-            np.array([1, 10, 20, 30], dtype=np.int32),
-            np.array(["2023-01-01"] * 4, dtype="datetime64[D]"),
-            np.array(["2023-01-31"] * 4, dtype="datetime64[D]"),
-            channel_keys=np.full(n, 5, dtype=np.int32),  # CallCenter/Assisted
-            promo_channel_group=np.array([0, 1, 2, 0], dtype=np.int8),
-        )
-        assert set(np.unique(result)).issubset({30})
 
 
 # ===================================================================
@@ -914,6 +736,29 @@ class TestBuildRowsPerMonth:
             macro_cfg=None,
         )
         assert result[0] == 42
+
+    @pytest.mark.parametrize("macro_cfg", [None, {"base_level": 1.0}])
+    def test_partial_month_gets_its_share_of_days(self, macro_cfg):
+        """A range starting on Jan 31 gives January 1/31 of a full month's
+        volume, not a full month squeezed into one day."""
+        from src.facts.sales.sales_logic.plan_math import month_day_share
+
+        days = np.arange(np.datetime64("2022-01-31"), np.datetime64("2022-03-31") + 1)
+        share = month_day_share(days)
+        np.testing.assert_allclose(share, [1 / 31, 1.0, 1.0])
+        result = build_rows_per_month(
+            rng=_rng(), total_rows=6_100,
+            eligible_counts=np.array([100, 100, 100], dtype=np.int64),
+            macro_cfg=macro_cfg, month_day_share=share,
+        )
+        assert result.sum() == 6_100
+        assert result[0] < result[1] / 10
+
+    def test_full_months_have_no_day_share(self):
+        from src.facts.sales.sales_logic.plan_math import month_day_share
+
+        days = np.arange(np.datetime64("2022-01-01"), np.datetime64("2022-12-31") + 1)
+        assert month_day_share(days) is None
 
 
 # ===================================================================
@@ -1571,12 +1416,12 @@ def _make_detail_table(n: int = 50) -> pa.Table:
     return pa.table({
         "OrderNumber": pa.array(np.arange(1, n + 1, dtype=np.int32), type=pa.int32()),
         "OrderLineNumber": pa.array(np.ones(n, dtype=np.int32), type=pa.int32()),
+        "DueDate": pa.array(np.full(n, np.datetime64("2023-06-15", "D")), type=pa.date32()),
         "DeliveryDate": pa.array(
             np.array(["2023-06-15"] * n, dtype="datetime64[D]"), type=pa.date32()
         ),
         "Quantity": pa.array(rng.integers(1, 10, size=n, dtype=np.int32), type=pa.int32()),
         "NetPrice": pa.array(rng.uniform(10.0, 100.0, size=n), type=pa.float64()),
-        "IsOrderDelayed": pa.array(rng.integers(0, 2, size=n, dtype=np.int32), type=pa.int32()),
         **dim_keys(n),
     })
 
@@ -1602,12 +1447,12 @@ class TestBuildReturns:
         return pa.table({
             "OrderNumber": pa.array(so, type=pa.int64()),
             "OrderLineNumber": pa.array(np.ones(n, dtype=np.int32), type=pa.int32()),
+            "DueDate": pa.array(np.full(n, np.datetime64("2023-06-15", "D")), type=pa.date32()),
             "DeliveryDate": pa.array(
                 np.array(["2023-06-15"] * n, dtype="datetime64[D]"), type=pa.date32()
             ),
             "Quantity": pa.array(rng.integers(1, 10, size=n, dtype=np.int32), type=pa.int32()),
             "NetPrice": pa.array(rng.uniform(10.0, 100.0, size=n), type=pa.float64()),
-            "IsOrderDelayed": pa.array(np.zeros(n, dtype=np.int32), type=pa.int32()),
             **dim_keys(n),
         })
 
@@ -1746,24 +1591,14 @@ class TestBuildWorkerSchemas:
     def test_parquet_with_order_cols(self):
         bundle = build_worker_schemas(
             file_format="parquet",
-            skip_order_cols_requested=False,
             returns_enabled=False,
         )
         assert "OrderNumber" in bundle.sales_schema.names
         assert "OrderLineNumber" in bundle.sales_schema.names
 
-    def test_parquet_skip_order_cols(self):
-        bundle = build_worker_schemas(
-            file_format="parquet",
-            skip_order_cols_requested=True,
-            returns_enabled=False,
-        )
-        assert "OrderNumber" not in bundle.sales_schema.names
-
     def test_delta_format_has_year_month(self):
         bundle = build_worker_schemas(
             file_format="deltaparquet",
-            skip_order_cols_requested=False,
             returns_enabled=False,
         )
         assert "Year" in bundle.sales_schema.names
@@ -1772,7 +1607,6 @@ class TestBuildWorkerSchemas:
     def test_returns_schema_present_when_enabled(self):
         bundle = build_worker_schemas(
             file_format="parquet",
-            skip_order_cols_requested=False,
             returns_enabled=True,
         )
         assert "Returns" in bundle.schema_by_table
@@ -1780,7 +1614,6 @@ class TestBuildWorkerSchemas:
     def test_date_cols_present(self):
         bundle = build_worker_schemas(
             file_format="parquet",
-            skip_order_cols_requested=False,
             returns_enabled=False,
         )
         assert len(bundle.date_cols_by_table) > 0
@@ -1790,7 +1623,6 @@ class TestBuildWorkerSchemas:
         includes ChannelKey/TimeKey (no GEN/OUT split, no task.py injection)."""
         bundle = build_worker_schemas(
             file_format="parquet",
-            skip_order_cols_requested=False,
             returns_enabled=False,
         )
         assert "ChannelKey" in bundle.sales_schema.names
@@ -1800,7 +1632,6 @@ class TestBuildWorkerSchemas:
         """SCHEMA-1: small runs keep OrderNumber as int32."""
         bundle = build_worker_schemas(
             file_format="parquet",
-            skip_order_cols_requested=False,
             returns_enabled=True,
         )
         for tbl in ("OrderDetail", "OrderHeader", "Returns"):
@@ -1811,7 +1642,6 @@ class TestBuildWorkerSchemas:
         """SCHEMA-1: order_id_int64=True promotes OrderNumber everywhere."""
         bundle = build_worker_schemas(
             file_format="parquet",
-            skip_order_cols_requested=False,
             returns_enabled=True,
             order_id_int64=True,
         )
@@ -1854,13 +1684,13 @@ class TestOrderIdInt64PathsAgree:
     def _arrow_is_int64(self, flag: bool) -> bool:
         bundle = build_worker_schemas(
             file_format="parquet",
-            skip_order_cols_requested=False, returns_enabled=True,
+            returns_enabled=True,
             order_id_int64=flag,
         )
         return bundle.sales_schema.field("OrderNumber").type == pa.int64()
 
     def _sql_is_bigint(self, flag: bool) -> bool:
-        cols = dict(get_sales_schema(False, force_int64=flag))
+        cols = dict(get_sales_schema(force_int64=flag))
         return cols["OrderNumber"].sql_type == SqlType.BIGINT
 
     def test_paths_agree_when_fed_same_flag(self):
@@ -1997,141 +1827,6 @@ class TestComputeBudget:
 
 
 # ===================================================================
-# Inventory engine
-# ===================================================================
-
-class TestInventoryConfig:
-    def test_defaults(self):
-        cfg = InventoryConfig()
-        assert cfg.enabled is False
-        assert cfg.seed == 42
-        assert cfg.shrinkage_rate == 0.02
-
-    def test_load_from_dict(self):
-        from src.engine.config.config_schema import AppConfig
-        raw = AppConfig.model_validate({
-            "inventory": {
-                "enabled": True,
-                "seed": 99,
-                "shrinkage": {"enabled": True, "rate": 0.05},
-                "initial_stock_multiplier": 5.0,
-            }
-        })
-        cfg = load_inventory_config(raw)
-        assert cfg.enabled is True
-        assert cfg.seed == 99
-        assert cfg.shrinkage_rate == 0.05
-        assert cfg.initial_stock_multiplier == 5.0
-
-    def test_load_empty_dict(self):
-        cfg = load_inventory_config({})
-        assert cfg.enabled is False
-
-
-class TestComputeInventorySnapshots:
-    def _make_demand(self) -> pd.DataFrame:
-        """Create minimal demand data for inventory simulation."""
-        rows = []
-        for pk in [1, 2]:
-            for wk in [1, 2]:
-                for month in range(1, 7):
-                    rows.append({
-                        "ProductKey": pk,
-                        "WarehouseKey": wk,
-                        "Year": 2023,
-                        "Month": month,
-                        "QuantitySold": 10 + month,
-                    })
-        return pd.DataFrame(rows)
-
-    def _make_product_attrs(self) -> dict:
-        return {
-            "ProductKey": np.array([1, 2], dtype=np.int32),
-            "SafetyStockUnits": np.array([20, 15], dtype=np.int32),
-            "ReorderPointUnits": np.array([10, 8], dtype=np.int32),
-            "LeadTimeDays": np.array([14, 7], dtype=np.int32),
-            "ABCClassification": np.array(["A", "B"]),
-            "SeasonalityProfile": np.array(["None", "None"]),
-            "IsFragile": np.array([0, 0], dtype=np.int32),
-            "CasePackQty": np.array([1, 1], dtype=np.int32),
-        }
-
-    def test_produces_snapshots(self):
-        demand = self._make_demand()
-        icfg = InventoryConfig(enabled=True, min_demand_months=1)
-        result = compute_inventory_snapshots(
-            demand, ".", icfg,
-            product_attrs_arrays=self._make_product_attrs(),
-        )
-        assert not result.empty
-        assert "QuantityOnHand" in result.columns
-        assert "StockoutFlag" in result.columns
-
-    def test_empty_demand_returns_empty(self):
-        demand = pd.DataFrame(columns=["ProductKey", "WarehouseKey", "Year", "Month", "QuantitySold"])
-        icfg = InventoryConfig(enabled=True)
-        result = compute_inventory_snapshots(demand, ".", icfg)
-        assert result.empty
-
-    def test_quantity_on_hand_non_negative(self):
-        demand = self._make_demand()
-        icfg = InventoryConfig(enabled=True, min_demand_months=1)
-        result = compute_inventory_snapshots(
-            demand, ".", icfg,
-            product_attrs_arrays=self._make_product_attrs(),
-        )
-        assert (result["QuantityOnHand"] >= 0).all()
-
-    def test_stockout_flag_binary(self):
-        demand = self._make_demand()
-        icfg = InventoryConfig(enabled=True, min_demand_months=1)
-        result = compute_inventory_snapshots(
-            demand, ".", icfg,
-            product_attrs_arrays=self._make_product_attrs(),
-        )
-        assert set(result["StockoutFlag"].unique()).issubset({0, 1})
-
-    def test_reorder_flag_binary(self):
-        demand = self._make_demand()
-        icfg = InventoryConfig(enabled=True, min_demand_months=1)
-        result = compute_inventory_snapshots(
-            demand, ".", icfg,
-            product_attrs_arrays=self._make_product_attrs(),
-        )
-        assert set(result["ReorderFlag"].unique()).issubset({0, 1})
-
-    def test_deterministic(self):
-        demand = self._make_demand()
-        icfg = InventoryConfig(enabled=True, seed=42, min_demand_months=1)
-        attrs = self._make_product_attrs()
-        r1 = compute_inventory_snapshots(demand, ".", icfg, product_attrs_arrays=attrs)
-        r2 = compute_inventory_snapshots(demand, ".", icfg, product_attrs_arrays=attrs)
-        pd.testing.assert_frame_equal(r1, r2)
-
-    def test_min_demand_months_filters(self):
-        """Pairs with fewer demand months than threshold are excluded."""
-        rows = [
-            {"ProductKey": 1, "WarehouseKey": 1, "Year": 2023, "Month": 1, "QuantitySold": 10},
-        ]
-        demand = pd.DataFrame(rows)
-        icfg = InventoryConfig(enabled=True, min_demand_months=3)
-        result = compute_inventory_snapshots(
-            demand, ".", icfg,
-            product_attrs_arrays={
-                "ProductKey": np.array([1], dtype=np.int32),
-                "SafetyStockUnits": np.array([20], dtype=np.int32),
-                "ReorderPointUnits": np.array([10], dtype=np.int32),
-                "LeadTimeDays": np.array([14], dtype=np.int32),
-                "ABCClassification": np.array(["B"]),
-                "SeasonalityProfile": np.array(["None"]),
-                "IsFragile": np.array([0], dtype=np.int32),
-                "CasePackQty": np.array([1], dtype=np.int32),
-            },
-        )
-        assert result.empty
-
-
-# ===================================================================
 # Chunk assembly — CHUNK-3 (null-month padding)
 # ===================================================================
 
@@ -2197,37 +1892,8 @@ class TestRecomputeABC:
 
 
 # ===================================================================
-# RETURNS-2 (on-time reason probabilities) + CORE-3 (exact row removal)
+# CORE-3 (exact row removal)
 # ===================================================================
-
-class TestOntimeReasonProbs:
-    """RETURNS-2: logistics reasons must stay at exactly 0 for on-time orders,
-    and the distribution must be valid (non-negative, sums to 1)."""
-
-    def test_logistics_stays_zero_and_valid(self):
-        reason_probs = np.array([0.1, 0.2, 0.3, 0.4])
-        # Last reason is logistics — the old boundary guard forced mass onto it.
-        logistics_mask = np.array([False, False, False, True])
-        p = _ontime_reason_probs(reason_probs, logistics_mask)
-        assert p[3] == 0.0                      # logistics slot never revived
-        assert np.all(p >= 0.0)                 # never negative -> rng.choice safe
-        assert abs(float(p.sum()) - 1.0) < 1e-12
-
-    def test_multiple_logistics_including_last(self):
-        reason_probs = np.array([0.25, 0.25, 0.25, 0.25])
-        logistics_mask = np.array([False, True, False, True])
-        p = _ontime_reason_probs(reason_probs, logistics_mask)
-        assert p[1] == 0.0 and p[3] == 0.0
-        assert np.all(p >= 0.0)
-        assert abs(float(p.sum()) - 1.0) < 1e-12
-
-    def test_all_logistics_falls_back_to_uniform(self):
-        reason_probs = np.array([0.5, 0.5])
-        logistics_mask = np.array([True, True])
-        p = _ontime_reason_probs(reason_probs, logistics_mask)
-        assert np.all(p >= 0.0)
-        assert abs(float(p.sum()) - 1.0) < 1e-12
-
 
 class TestRemoveRowsStochastic:
     """CORE-3: must remove exactly `need` rows (loop to completion), not stop

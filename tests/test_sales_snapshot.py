@@ -7,7 +7,7 @@ they catch plan-shape drift, not *any* byte drift. This module adds the missing
 piece: a platform-independent **absolute** fingerprint of the sales fact, pinned
 to a recorded baseline, across a fixture matrix that exercises the seams the
 refactor will move (returns + header mode, CSV writer, partitioned delta writer,
-product/customer SCD2, and the ``skip_order_cols`` schema variant).
+and product/customer SCD2).
 
 Two layers:
 
@@ -53,6 +53,9 @@ pytest.importorskip("pyarrow.parquet")
 import pyarrow.parquet as pq  # noqa: E402
 
 from tests import sales_gen  # noqa: E402
+from src.defaults import RETURN_REASON_LATE_DELIVERY_KEY  # noqa: E402
+
+pytestmark = pytest.mark.tier2_determinism
 
 _SNAPSHOT_FILE = Path(__file__).parent / "_snapshots" / "sales_fact_fingerprints.json"
 
@@ -60,9 +63,9 @@ _SNAPSHOT_FILE = Path(__file__).parent / "_snapshots" / "sales_fact_fingerprints
 # packaged outputs (dimensions and the order header never carry all three).
 _MARKER = {"UnitPrice", "CustomerKey", "ProductKey"}
 
-# Natural per-line key; absent under skip_order_cols, where we fall back to
-# sorting by the full column set (the row multiset is chunk-invariant, so a
-# whole-row sort is still a stable canonical order).
+# Natural per-line key; tables without it fall back to sorting by the full
+# column set (the row multiset is chunk-invariant, so a whole-row sort is still
+# a stable canonical order).
 _SORT_KEYS = ["OrderNumber", "OrderLineNumber"]
 
 # Grid: three cells covering both worker counts and both chunk regimes.
@@ -96,9 +99,9 @@ def _isolated_version_dir(path: Path):
 
 
 # ---------------------------------------------------------------------------
-# Fixture configs. Each returns (mutate_fn, file_format, scd2) where mutate_fn
-# patches a base small_config in place. ``scd2`` selects which shared dimension
-# set the sales run reads from.
+# Fixture configs. Each returns (mutate_fn, file_format, dims) where mutate_fn
+# patches a base small_config in place. ``dims`` names the shared dimension set
+# the sales run reads from (see _DIM_SETS).
 # ---------------------------------------------------------------------------
 def _fx_default(cfg):
     pass  # base small_config is already: parquet, sales_output=sales, returns off
@@ -107,7 +110,6 @@ def _fx_default(cfg):
 def _fx_returns_both_csv(cfg):
     cfg["sales"]["file_format"] = "csv"
     cfg["sales"]["sales_output"] = "both"
-    cfg["sales"]["skip_order_cols"] = False  # both mode needs OrderNumber
     cfg["returns"]["enabled"] = True
 
 
@@ -121,30 +123,25 @@ def _fx_scd2(cfg):
     cfg["customers"]["scd2"]["enabled"] = True
 
 
-def _fx_skip_order_cols(cfg):
-    # skip_order_cols with returns+complaints enabled exercises gotcha #4's
-    # auto-disable path (sales_output=sales AND skip_order_cols=True disables
-    # both, since they need OrderNumber to link back).
-    cfg["sales"]["skip_order_cols"] = True
-    cfg["sales"]["sales_output"] = "sales"
-    cfg["returns"]["enabled"] = True
-    cfg["complaints"]["enabled"] = True
-
-
-# name -> (mutate_fn, file_format, needs_scd2_dims)
+# name -> (mutate_fn, file_format, dimension set)
 _FIXTURES = {
-    "default": (_fx_default, "parquet", False),
-    "returns_both_csv": (_fx_returns_both_csv, "csv", False),
-    "delta_partitioned": (_fx_delta_partitioned, "deltaparquet", False),
-    "scd2": (_fx_scd2, "parquet", True),
-    "skip_order_cols": (_fx_skip_order_cols, "parquet", False),
+    "default": (_fx_default, "parquet", "plain"),
+    "returns_both_csv": (_fx_returns_both_csv, "csv", "plain"),
+    "delta_partitioned": (_fx_delta_partitioned, "deltaparquet", "plain"),
+    "scd2": (_fx_scd2, "parquet", "scd2"),
+}
+
+# Shared dimension sets: name -> fixture whose config builds them.
+_DIM_SETS = {
+    "plain": "default",
+    "scd2": "scd2",
 }
 
 
 def _build_cfg(name, *, dims_dir, scratch, final, workers, chunk_size):
     """A small_config patched for fixture *name* (used for both the dim build
     and the sales run, so SCD2 toggles stay consistent)."""
-    mutate, _fmt, _scd2 = _FIXTURES[name]
+    mutate, _fmt, _dims = _FIXTURES[name]
     cfg = sales_gen.small_config(
         dims_dir=dims_dir, scratch_dir=scratch, final_dir=final,
         workers=workers, chunk_size=chunk_size,
@@ -204,6 +201,20 @@ def _load_csv(*roots: Path) -> pd.DataFrame:
     return pd.concat(frames, ignore_index=True)
 
 
+def _check_packaged_returns(final: Path, sales: pd.DataFrame) -> str:
+    paths = sorted(final.rglob("returns_chunk*.csv"))
+    assert paths, "no packaged return events"
+    returns = pd.concat([pd.read_csv(path, dtype=str) for path in paths], ignore_index=True)
+    sold_lines = sales[_SORT_KEYS + ["DueDate", "DeliveryDate"]]
+    matched = returns.merge(sold_lines, on=_SORT_KEYS, how="left", validate="many_to_one")
+    assert matched["DeliveryDate"].notna().all()
+    late_reason = matched["ReturnReasonKey"] == str(RETURN_REASON_LATE_DELIVERY_KEY)
+    assert late_reason.any()
+    assert (matched.loc[late_reason, "DeliveryDate"] > matched.loc[late_reason, "DueDate"]).all()
+    # Canonical event order within a line before computing its fingerprint.
+    return _fingerprint(returns.sort_values("ReturnSequence", kind="stable"))
+
+
 def _load_delta(*roots: Path) -> pd.DataFrame:
     from deltalake import DeltaTable
     for root in roots:
@@ -245,26 +256,25 @@ def matrix(tmp_path_factory):
     """Return ``{fixture_name: {grid_label: fingerprint}}`` for all fixtures."""
     base = tmp_path_factory.mktemp("sales_snapshot")
     with _isolated_version_dir(base / "versioning"):
-        # Two shared dimension sets: SCD2 off and SCD2 on.
+        # Shared dimension sets (plain, SCD2).
         dims = {}
-        for scd2 in (False, True):
-            ddir = base / ("dims_scd2" if scd2 else "dims_plain")
+        for set_name, fx in _DIM_SETS.items():
+            ddir = base / f"dims_{set_name}"
             ddir.mkdir()
-            # Any fixture with this scd2 flag builds identical dims; pick one.
-            fx = "scd2" if scd2 else "default"
             dcfg = _build_cfg(
-                fx, dims_dir=ddir, scratch=base / f"_ds_{scd2}",
-                final=base / f"_df_{scd2}", workers=1, chunk_size=_BIG,
+                fx, dims_dir=ddir, scratch=base / f"_ds_{set_name}",
+                final=base / f"_df_{set_name}", workers=1, chunk_size=_BIG,
             )
-            dimrun = base / f"_dimrun_{scd2}"
+            dimrun = base / f"_dimrun_{set_name}"
             dimrun.mkdir(parents=True, exist_ok=True)
             sales_gen.run_pipeline_stage(dimrun, dcfg, only="dimensions")
-            dims[scd2] = ddir
+            dims[set_name] = ddir
 
         results: dict[str, dict[str, str]] = {}
-        for name, (_mutate, fmt, needs_scd2) in _FIXTURES.items():
-            ddir = dims[needs_scd2]
+        for name, (_mutate, fmt, dim_set) in _FIXTURES.items():
+            ddir = dims[dim_set]
             per_grid: dict[str, str] = {}
+            return_fingerprints: dict[str, str] = {}
             for label, workers, chunk in _GRID:
                 run = base / f"{name}__{label}"
                 scratch, final = run / "s", run / "f"
@@ -277,6 +287,11 @@ def matrix(tmp_path_factory):
                 sales_gen.run_pipeline_stage(run, cfg, only="sales")
                 df = _load_sales_fact(final, scratch, fmt)
                 per_grid[label] = _fingerprint(df)
+                if name == "returns_both_csv":
+                    return_fingerprints[label] = _check_packaged_returns(final, _load_csv(final))
+            if return_fingerprints:
+                a, b = _WORKER_INVARIANT_PAIR
+                assert return_fingerprints[a] == return_fingerprints[b], "Returns depend on worker count"
             results[name] = per_grid
     return results
 

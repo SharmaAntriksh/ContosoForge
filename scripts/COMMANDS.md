@@ -56,9 +56,6 @@ python main.py --clean --format parquet --sales-rows 1000000
 
 # Override chunk size and row group size
 python main.py --chunk-size 500000 --row-group-size 500000
-
-# Skip order-level columns (line-level only)
-python main.py --skip-order-cols true
 ```
 
 ### All main.py flags
@@ -70,7 +67,7 @@ python main.py --skip-order-cols true
 | `--customers` | int | config | Customer count |
 | `--stores` | int | config | Store count |
 | `--products` | int | config | Product count |
-| `--promotions` | int | config | Total promotions |
+| `--promotions` | float | config | Campaign promotions per year |
 | `--workers` | int | config | Parallel worker count |
 | `--chunk-size` | int | config | Rows per sales chunk |
 | `--row-group-size` | int | config | Parquet row group size |
@@ -78,7 +75,6 @@ python main.py --skip-order-cols true
 | `--end-date` | YYYY-MM-DD | config | Global end date |
 | `--products-scd2` | bool | config | Enable product SCD2 versioning |
 | `--customers-scd2` | bool | config | Enable customer SCD2 versioning |
-| `--skip-order-cols` | bool | config | Omit order-level columns |
 | `--only` | str | - | Run only `dimensions` or `sales` |
 | `--regen-dimensions` | list | - | Force rebuild (csv list or `all`) |
 | `--config` | path | config.yaml | Config file path |

@@ -905,9 +905,18 @@ def _load_stores(parquet_folder_p, end_date, weight_cfg=None) -> StorePool:
 
 
 def _load_promotions(parquet_folder_p, promo_df=None) -> PromoPool:
-    """Load promotion arrays for the sales pool."""
+    """Load promotion arrays and the category-scope bridge for the sales pool."""
+    from src.dimensions.promotions import PROMOTION_SCOPE_FILE
+
     if promo_df is None:
         promo_df = load_parquet_df(parquet_folder_p / "promotions.parquet")
+    scope_path = parquet_folder_p / PROMOTION_SCOPE_FILE
+    if not scope_path.exists():
+        raise SalesError(
+            f"{PROMOTION_SCOPE_FILE} is missing; regenerate dimensions "
+            "(--regen-dimensions promotions)"
+        )
+    scope_bridge = load_parquet_df(scope_path)
 
     if promo_df.empty:
         return PromoPool(
@@ -917,7 +926,7 @@ def _load_promotions(parquet_folder_p, promo_df=None) -> PromoPool:
             promo_end_all=np.array([], dtype="datetime64[D]"),
             promo_discount_pct_all=np.array([], dtype=np.float64),
             promo_audience_group=np.array([], dtype=np.int8),
-            new_customer_promo_keys=np.array([], dtype=np.int32),
+            promo_scope_bridge=scope_bridge,
         )
 
     promo_start = _normalize_dt_any(promo_df["StartDate"])
@@ -940,12 +949,6 @@ def _load_promotions(parquet_folder_p, promo_df=None) -> PromoPool:
         promo_audience_group[_ptype == "Loyalty Exclusive"] = 1
         promo_audience_group[_ptype == "New Customer"] = 2
 
-    if "PromotionType" in promo_df.columns:
-        nc_mask = promo_df["PromotionType"].astype(str) == "New Customer"
-        new_customer_promo_keys = _as_np(promo_df.loc[nc_mask, "PromotionKey"], np.int32)
-    else:
-        new_customer_promo_keys = np.array([], dtype=np.int32)
-
     return PromoPool(
         promo_df=promo_df,
         promo_keys_all=promo_keys_all,
@@ -953,8 +956,72 @@ def _load_promotions(parquet_folder_p, promo_df=None) -> PromoPool:
         promo_end_all=promo_end_all,
         promo_discount_pct_all=promo_discount_pct_all,
         promo_audience_group=promo_audience_group,
-        new_customer_promo_keys=new_customer_promo_keys,
+        promo_scope_bridge=scope_bridge,
     )
+
+
+def _build_promo_rules(promos, product_category_key, models_cfg) -> dict:
+    """Per-promotion arrays for the order assignment (aligned to promo_keys_all).
+
+    Returns worker_cfg fields: ``promo_precedence``, ``promo_tier``,
+    ``promo_redeem_prob``, ``promo_min_units``, ``promo_min_lines`` and
+    ``promo_scope_ok`` (a category x promotion boolean matrix; a promotion
+    without bridge rows covers every category).
+    """
+    from src.defaults import PROMOTION_PLANNED_TIERS
+
+    rules = models_cfg.get("promotions", None) if models_cfg is not None else None
+    precedence = str(rules.get("precedence", "tiers")) if rules is not None else "tiers"
+    red = rules.get("redemption", None) if rules is not None else None
+    cond = rules.get("order_conditions", None) if rules is not None else None
+    red_loyalty = float(red.get("loyalty", 0.5)) if red is not None else 0.5
+    red_new = float(red.get("new_customer", 0.7)) if red is not None else 0.7
+    vol_units = int(cond.get("volume_min_units", 10)) if cond is not None else 10
+    bundle_lines = int(cond.get("bundle_min_lines", 2)) if cond is not None else 2
+
+    promo_df = promos.promo_df
+    n = int(len(promos.promo_keys_all))
+    ptype = (
+        promo_df["PromotionType"].astype(str).to_numpy()
+        if n and "PromotionType" in promo_df.columns else np.array([""] * n, dtype=object)
+    )
+    tier = np.array([PROMOTION_PLANNED_TIERS.get(t, 1) for t in ptype], dtype=np.int16)
+    redeem = np.ones(n, dtype=np.float64)
+    redeem[ptype == "Loyalty Exclusive"] = red_loyalty
+    redeem[ptype == "New Customer"] = red_new
+    min_units = np.zeros(n, dtype=np.int32)
+    min_units[ptype == "Volume Discount"] = vol_units
+    min_lines = np.zeros(n, dtype=np.int32)
+    min_lines[ptype == "Bundle Deal"] = bundle_lines
+
+    scope_ok = None
+    bridge = promos.promo_scope_bridge
+    if bridge is not None and len(bridge) > 0:
+        if product_category_key is None:
+            raise SalesError(
+                "Promotion category scope needs product CategoryKey "
+                "(products.SubcategoryKey and product_subcategory.parquet)"
+            )
+        b_keys = bridge["PromotionKey"].to_numpy(dtype=np.int64)
+        b_cats = bridge["CategoryKey"].to_numpy(dtype=np.int64)
+        n_cat = int(max(int(np.max(product_category_key)), int(b_cats.max()))) + 1
+        scope_ok = np.ones((n_cat, n), dtype=bool)
+        col_by_key = {int(k): i for i, k in enumerate(np.asarray(promos.promo_keys_all))}
+        cols = np.array([col_by_key.get(int(k), -1) for k in b_keys], dtype=np.int64)
+        if (cols < 0).any():
+            raise SalesError("promotion_category_scope has PromotionKeys missing from promotions")
+        scoped = np.unique(cols)
+        scope_ok[:, scoped] = False
+        scope_ok[b_cats, cols] = True
+
+    return {
+        "promo_precedence": precedence,
+        "promo_tier": tier,
+        "promo_redeem_prob": redeem,
+        "promo_min_units": min_units,
+        "promo_min_lines": min_lines,
+        "promo_scope_ok": scope_ok,
+    }
 
 
 def _compute_promo_salience(promo_df, promo_keys_all, models_cfg):

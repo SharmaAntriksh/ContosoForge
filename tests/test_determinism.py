@@ -12,6 +12,8 @@ import pytest
 from src.dimensions.geography import FALLBACK_ROWS, build_dim_geography
 from src.engine.config.config_schema import AppConfig
 
+pytestmark = pytest.mark.tier2_determinism
+
 
 # ===================================================================
 # Geography determinism

@@ -240,12 +240,12 @@ def generate_org_profile(
 
     HasDedicatedAccountTeam = (is_large & (rng.random(M) < 0.45)) | (~is_large & (rng.random(M) < 0.08))
 
-    AvgOrderValueUSD = np.round(
+    EstimatedAvgOrderValueUSD = np.round(
         AnnualRevenue * 0.001 * rng.uniform(0.5, 2.0, size=M)
         + rng.exponential(500, size=M),
         2,
     )
-    AvgOrderValueUSD = np.clip(AvgOrderValueUSD, 100, 500_000)
+    EstimatedAvgOrderValueUSD = np.clip(EstimatedAvgOrderValueUSD, 100, 500_000)
 
     revenue_rank = np.argsort(np.argsort(-AnnualRevenue, kind="stable"), kind="stable")
     top_10_pct = int(max(M * 0.10, 1))
@@ -303,7 +303,7 @@ def generate_org_profile(
         "PaymentTerms": PaymentTerms,
         "PreferredShippingMethod": PreferredShippingMethod,
         "HasDedicatedAccountTeam": HasDedicatedAccountTeam,
-        "AvgOrderValueUSD": AvgOrderValueUSD,
+        "EstimatedAvgOrderValueUSD": EstimatedAvgOrderValueUSD,
         "IsStrategicAccount": IsStrategicAccount,
         "YearsAsCustomer": YearsAsCustomer,
         "SatisfactionTier": SatisfactionTier,

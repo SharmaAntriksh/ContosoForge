@@ -567,7 +567,6 @@ def init_sales_worker(worker_cfg: SalesWorkerCfg) -> None:
         promo_salience_all = worker_cfg.get("promo_salience_all")
         promo_discount_pct_all = worker_cfg.get("promo_discount_pct_all")
         promo_audience_group = worker_cfg.get("promo_audience_group")
-        new_customer_promo_keys = worker_cfg.get("new_customer_promo_keys")
         new_customer_window_months = int(worker_cfg.get("new_customer_window_months", 3))
 
         customer_keys = worker_cfg["customer_keys"]
@@ -655,19 +654,13 @@ def init_sales_worker(worker_cfg: SalesWorkerCfg) -> None:
         delta_output_folder = worker_cfg.get("delta_output_folder") or op.get("delta_output_folder")
         merged_file = worker_cfg.get("merged_file") or op.get("merged_file")
 
-        skip_order_cols = worker_cfg["skip_order_cols"]
         sales_output = str_or(worker_cfg.get("sales_output"), "sales").lower()
         if sales_output not in {"sales", "sales_order", "both"}:
             raise ConfigError(f"Invalid sales_output: {sales_output}")
 
-        skip_order_cols_requested = bool(worker_cfg.get("skip_order_cols_requested", skip_order_cols))
-
         # The returns policy is built once in the coordinator and flows as a
         # single object (None when disabled).
         returns_policy = worker_cfg.get("returns_policy")
-
-        if sales_output in {"sales_order", "both"}:
-            skip_order_cols = False
 
         partition_enabled = bool(worker_cfg.get("partition_enabled", False))
         partition_cols = worker_cfg.get("partition_cols") or []
@@ -979,10 +972,22 @@ def init_sales_worker(worker_cfg: SalesWorkerCfg) -> None:
         promo_discount_pct_by_key = None
     if promo_audience_group is not None and len(promo_audience_group) != len(promo_keys_all):
         raise SalesError("promo_audience_group must align with promo_keys_all")
-    if new_customer_promo_keys is not None and len(new_customer_promo_keys) > 0:
-        new_customer_promo_keys = as_int32(new_customer_promo_keys)
-    else:
-        new_customer_promo_keys = None
+    _promo_rules = {}
+    for _name, _dtype in (
+        ("promo_tier", np.int16), ("promo_redeem_prob", np.float64),
+        ("promo_min_units", np.int32), ("promo_min_lines", np.int32),
+    ):
+        _arr = worker_cfg.get(_name)
+        if _arr is None or len(_arr) != len(promo_keys_all):
+            raise SalesError(f"{_name} must align with promo_keys_all")
+        _promo_rules[_name] = np.asarray(_arr, dtype=_dtype)
+    _scope = worker_cfg.get("promo_scope_ok")
+    if _scope is not None:
+        _scope = np.asarray(_scope, dtype=bool)
+        if _scope.ndim != 2 or _scope.shape[1] != len(promo_keys_all):
+            raise SalesError("promo_scope_ok must be [category, promo] aligned with promo_keys_all")
+    _promo_rules["promo_scope_ok"] = _scope
+    _promo_rules["promo_precedence"] = str(worker_cfg.get("promo_precedence") or "tiers")
 
     customer_keys = as_int32(customer_keys)
 
@@ -1177,8 +1182,13 @@ def init_sales_worker(worker_cfg: SalesWorkerCfg) -> None:
             "promo_discount_pct_all": promo_discount_pct_all,
             "promo_discount_pct_by_key": promo_discount_pct_by_key,
             "promo_audience_group": promo_audience_group,
-            "new_customer_promo_keys": new_customer_promo_keys,
             "new_customer_window_months": new_customer_window_months,
+            "promo_precedence": _promo_rules["promo_precedence"],
+            "promo_tier": _promo_rules["promo_tier"],
+            "promo_redeem_prob": _promo_rules["promo_redeem_prob"],
+            "promo_min_units": _promo_rules["promo_min_units"],
+            "promo_min_lines": _promo_rules["promo_min_lines"],
+            "promo_scope_ok": _promo_rules["promo_scope_ok"],
             "customer_keys": customer_keys,
             "customer_is_active_in_sales": customer_is_active_in_sales,
             "customer_start_month": customer_start_month,
@@ -1228,17 +1238,13 @@ def init_sales_worker(worker_cfg: SalesWorkerCfg) -> None:
             "compression": compression,
             "output_paths": output_paths,
             "sales_output": sales_output,
-            "skip_order_cols_requested": bool(skip_order_cols_requested),
-            "skip_order_cols": bool(skip_order_cols),
             "delta_output_folder": os.path.normpath(delta_output_folder) if delta_output_folder else None,
             "no_discount_key": no_discount_key,
             "partition_enabled": bool(partition_enabled),
             "partition_cols": list(partition_cols),
             "models_cfg": models_cfg,
             "date_cols_by_table": bundle.date_cols_by_table,
-            "schema_no_order": bundle.schema_no_order,
             "schema_with_order": bundle.schema_with_order,
-            "schema_no_order_delta": bundle.schema_no_order_delta,
             "schema_with_order_delta": bundle.schema_with_order_delta,
             "sales_schema": bundle.sales_schema,
             "schema_by_table": bundle.schema_by_table,

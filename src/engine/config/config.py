@@ -263,26 +263,6 @@ def _distribute_scale(cfg: Dict[str, Any]) -> Dict[str, Any]:
             else:
                 sec.setdefault("num_products", prod_scale)
 
-    # Promotions: { seasonal: N, clearance: N, limited: N }
-    promos = scale.get("promotions")
-    if isinstance(promos, Mapping):
-        sec = cfg.setdefault("promotions", {})
-        if isinstance(sec, Mapping):
-            _promo_map = {
-                "seasonal": "num_seasonal",
-                "clearance": "num_clearance",
-                "limited": "num_limited",
-                "flash": "num_flash",
-                "volume": "num_volume",
-                "loyalty": "num_loyalty",
-                "bundle": "num_bundle",
-                "new_customer": "num_new_customer",
-            }
-            for scale_key, cfg_key in _promo_map.items():
-                v = promos.get(scale_key)
-                if v is not None:
-                    sec.setdefault(cfg_key, v)
-
     return cfg
 
 
@@ -766,13 +746,12 @@ def normalize_sales_config(sales_cfg: Dict[str, Any]) -> Dict[str, Any]:
 
     # --- required scalar keys ---
     _validate_required_keys(
-        sales_cfg, section="sales", required=("total_rows", "skip_order_cols"),
+        sales_cfg, section="sales", required=("total_rows",),
     )
     total_rows = int(sales_cfg["total_rows"])
     if total_rows <= 0:
         raise ConfigError(f"sales.total_rows must be a positive integer, got {total_rows}")
     sales_cfg["total_rows"] = total_rows
-    sales_cfg["skip_order_cols"] = bool(sales_cfg["skip_order_cols"])
 
     # --- optional numeric keys ---
     _coerce_optional_positive_int(sales_cfg, "chunk_size", "sales")
@@ -895,6 +874,7 @@ def normalize_customers_config(cfg: Dict[str, Any]) -> Dict[str, Any]:
                 raise ConfigError(f"customers.{pct_key} must be >= 0, got {v}")
             cfg[pct_key] = v
     _coerce_optional_ratio(cfg, "active_ratio", "customers")
+    _coerce_optional_ratio(cfg, "household_pct", "customers")
     return cfg
 
 
@@ -907,21 +887,6 @@ def normalize_stores_config(cfg: Dict[str, Any]) -> Dict[str, Any]:
     return cfg
 
 
-def normalize_promotions_config(cfg: Dict[str, Any]) -> Dict[str, Any]:
-    """Validate and coerce promotions section."""
-    cfg = dict(cfg)
-    bucket_keys = (
-        "num_seasonal", "num_clearance", "num_limited", "num_flash",
-        "num_volume", "num_loyalty", "num_bundle", "num_new_customer",
-    )
-    for k in bucket_keys:
-        _coerce_optional_int(cfg, k, "promotions")
-        v = cfg.get(k)
-        if v is not None and v < 0:
-            raise ConfigError(f"promotions.{k} must be non-negative, got {v}")
-    return cfg
-
-
 _SECTION_NORMALIZERS.update(
     {
         "sales": normalize_sales_config,
@@ -929,7 +894,6 @@ _SECTION_NORMALIZERS.update(
         "products": normalize_products_config,
         "customers": normalize_customers_config,
         "stores": normalize_stores_config,
-        "promotions": normalize_promotions_config,
     }
 )
 
@@ -938,22 +902,6 @@ _SECTION_NORMALIZERS.update(
 # Cross-section business-rule validation
 # ---------------------------------------------------------------------------
 
-def skip_order_blocks_feature(cfg) -> bool:
-    """Return True when skip_order_cols + sales_output='sales' removes order IDs.
-
-    Shared predicate used by cross-section rules and dimension runners to
-    decide whether returns/complaints should be disabled.  Works with both
-    raw dicts and Pydantic config objects.
-    """
-    # .get() works on both plain dicts and Pydantic models (via _MutationMixin)
-    sales_cfg = cfg.get("sales") if isinstance(cfg, dict) else getattr(cfg, "sales", None)
-    if not sales_cfg or not isinstance(sales_cfg, Mapping):
-        return False
-    skip = bool(sales_cfg.get("skip_order_cols", False))
-    output = str(sales_cfg.get("sales_output", "sales")).strip().lower()
-    return skip and output == "sales"
-
-
 def apply_cross_section_rules(cfg: Dict[str, Any]) -> Dict[str, Any]:
     """Validate business rules that span multiple config sections.
 
@@ -961,28 +909,14 @@ def apply_cross_section_rules(cfg: Dict[str, Any]) -> Dict[str, Any]:
     enforce consistency and returns it.
 
     Rules applied:
-    1. Returns are silently disabled when ``skip_order_cols=true`` with
-       ``sales_output='sales'`` because returns need ``OrderNumber``.
-    2. Exchange-rate date range is always overridden to match
+    1. Exchange-rate date range is always overridden to match
        ``defaults.dates`` (FX dates cannot be set independently).
-    3. Physical store staffing is floored so every store keeps at least one
+    2. Physical store staffing is floored so every store keeps at least one
        salesperson (otherwise Sales emits ``EmployeeKey=-1`` orphan FKs).
     """
     from src.utils.logging_utils import warn as _warn
 
-    sales_cfg = cfg.get("sales")
-
-    # Returns and complaints require order columns
-    if skip_order_blocks_feature(cfg):
-        for section in ("returns", "complaints"):
-            sec_cfg = cfg.get(section)
-            if isinstance(sec_cfg, Mapping) and bool(sec_cfg.get("enabled", False)):
-                _warn(f"Disabling {section}: skip_order_cols removes order IDs needed by {section}")
-                sec_cfg = dict(sec_cfg)
-                sec_cfg["enabled"] = False
-                cfg[section] = sec_cfg
-
-    # Rule 3: FX dates always follow global dates.
+    # Rule 1: FX dates always follow global dates.
     # Also migrate old ``currencies`` key → ``to_currencies`` at raw-dict level
     # (before Pydantic sees it) for backward compat with existing config files.
     fx_cfg = cfg.get("exchange_rates")
@@ -995,7 +929,7 @@ def apply_cross_section_rules(cfg: Dict[str, Any]) -> Dict[str, Any]:
             fx_cfg["to_currencies"] = fx_cfg.pop("currencies")
         cfg["exchange_rates"] = fx_cfg
 
-    # Rule 4: physical store staffing must leave room for >= 1 salesperson.
+    # Rule 2: physical store staffing must leave room for >= 1 salesperson.
     # EmployeeCount includes the store manager, so a per-type minimum below 2
     # produces stores with a manager and zero Sales Associates. Sales then has
     # no eligible salesperson for those (store, date) rows and emits

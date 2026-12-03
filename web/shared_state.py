@@ -18,7 +18,7 @@ from typing import Any, Dict, Optional
 import yaml
 from pydantic import BaseModel
 
-from src.utils.promotion_buckets import PROMOTION_BUCKET_KEYS, distribute_total
+from src.utils.promotion_rates import campaign_rate_total, set_campaign_rate_total
 
 
 class ConfigUpdate(BaseModel):
@@ -142,39 +142,14 @@ def _g(d, *keys, default=None):
     return cur if cur is not None else default
 
 
-_PROMO_KEYS = PROMOTION_BUCKET_KEYS
+def _promo_total(promos) -> float:
+    """Campaign promotions per year (excluding holidays and programmes)."""
+    return campaign_rate_total(promos)
 
 
-def _promo_total(promos) -> int:
-    if isinstance(promos, dict):
-        if any(k in promos for k in _PROMO_KEYS):
-            return sum(int(promos.get(k, 0) or 0) for k in _PROMO_KEYS)
-        return int(promos.get("total_promotions", 0) or 0)
-    # Pydantic model path
-    if any(hasattr(promos, k) for k in _PROMO_KEYS):
-        return sum(int(getattr(promos, k, 0) or 0) for k in _PROMO_KEYS)
-    return int(getattr(promos, "total_promotions", 0) or 0)
-
-
-def _set_promotions_total(promos, total: int):
-    """Distribute total across all promo buckets proportionally."""
-    total = max(0, int(total))
-    keys = _PROMO_KEYS
-    if isinstance(promos, dict):
-        if any(k in promos for k in keys):
-            weights = [int(promos.get(k, 0) or 0) for k in keys]
-            for k, c in zip(keys, distribute_total(weights, total)):
-                promos[k] = c
-        else:
-            promos["total_promotions"] = total
-    else:
-        # Pydantic model path
-        if any(hasattr(promos, k) for k in keys):
-            weights = [int(getattr(promos, k, 0) or 0) for k in keys]
-            for k, c in zip(keys, distribute_total(weights, total)):
-                setattr(promos, k, c)
-        else:
-            setattr(promos, "total_promotions", total)
+def _set_promotions_total(promos, total: float) -> None:
+    """Scale the campaign annual rates to ``total`` per year, keeping the mix."""
+    set_campaign_rate_total(promos, total)
 
 
 def write_yaml_secure(path: Path, data: dict) -> None:

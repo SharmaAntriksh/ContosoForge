@@ -159,7 +159,6 @@ One line per tripwire. Where a skill owns the detail, it's tagged `→ skill`; l
 - **Dimension versioning:** a SHA-256 of each dim's config section gates regen. If an edit "did nothing," the hash didn't change — force with `--regen-dimensions`. → generate-dataset
 - **Pricing injection:** editing `models.yaml` pricing bands requires `--regen-dimensions products` to resync the product dim. → generate-dataset
 - **FX dates are coupled:** `exchange_rates` range is overridden to `defaults.dates.start/end`; can't be set independently. → generate-dataset
-- **Returns/complaints auto-disable** when `enabled=true` AND `sales_output='sales'` AND `skip_order_cols=true` (both need OrderNumber). → generate-dataset
 - **Scratch vs final:** workers write scratch (`data/`), packaging copies to `generated_datasets/`; interrupted runs may leave scratch behind. → generate-dataset
 
 ### Web — load **web-layer** before editing `web/`

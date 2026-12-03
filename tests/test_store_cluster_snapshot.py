@@ -46,6 +46,8 @@ from src.dimensions.warehouses.generator import run_warehouses
 from src.dimensions.employees import run_employees, run_employee_store_assignments
 from src.dimensions.employees.assignment_core import check_coverage_invariant
 
+pytestmark = pytest.mark.tier2_determinism
+
 
 # ---------------------------------------------------------------------------
 # Fixture parameters — pinned so the fixture exercises every lifecycle path

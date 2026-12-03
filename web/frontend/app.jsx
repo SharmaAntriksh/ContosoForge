@@ -13,7 +13,6 @@ function validate(config) {
   if (regionalSum <= 0) warnings.push("Customer regional % sum to 0.");
   if (config.chunkSize > config.salesRows) warnings.push("Chunk size exceeds total rows.");
   if (config.format === "csv" && config.salesRows > 5000000) warnings.push("Large CSV outputs can be slow. Consider parquet.");
-  if (config.skipOrderCols) warnings.push("Order columns skipped \u2014 Returns will not be generated.");
   if (config.customers > config.salesRows && config.salesRows > 0) warnings.push(`Customers (${config.customers.toLocaleString()}) exceed sales rows.`);
   if (config.products > config.salesRows && config.salesRows > 0) warnings.push(`Products (${config.products.toLocaleString()}) exceed sales rows.`);
   if (config.customers > 0 && config.salesRows / config.customers < 1.5) warnings.push(`Low rows-per-customer ratio (${(config.salesRows / config.customers).toFixed(1)}).`);
@@ -583,7 +582,7 @@ function App() {
           <R3>
             <F label="Max lines per order"><N value={cfg.maxLinesPerOrder} onChange={v => s("maxLinesPerOrder", v)} min={1} max={20} step={1} /></F>
             <F label="Seed" help="Global random seed for reproducibility."><N value={cfg.seed} onChange={v => s("seed", v)} min={0} step={1} /></F>
-            <F label=" "><div style={{display: "flex", flexDirection: "column", gap: 8, paddingTop: 16}}><Check checked={cfg.skipOrderCols} onChange={v => s("skipOrderCols", v)} label="Skip order columns" /><Check checked={cfg.salesOptimize} onChange={v => s("salesOptimize", v)} label="Optimize merged files" /><Check checked={cfg.qualityReport} onChange={v => s("qualityReport", v)} label="Quality report" /></div></F>
+            <F label=" "><div style={{display: "flex", flexDirection: "column", gap: 8, paddingTop: 16}}><Check checked={cfg.salesOptimize} onChange={v => s("salesOptimize", v)} label="Optimize merged files" /><Check checked={cfg.qualityReport} onChange={v => s("qualityReport", v)} label="Quality report" /></div></F>
           </R3>
         </Section>
 
@@ -616,7 +615,7 @@ function App() {
             <F label="Customers"><N value={cfg.customers} onChange={v => s("customers", v)} min={1} step={1000} /></F>
             <F label="Products"><N value={cfg.products} onChange={v => s("products", v)} min={1} step={500} /></F>
             <F label="Stores"><N value={cfg.stores} onChange={v => s("stores", v)} min={1} step={10} /></F>
-            <F label="Promotions"><N value={cfg.promotions} onChange={v => s("promotions", v)} min={0} step={5} /></F>
+            <F label="Promotions / year" help="Campaign promotions started per year (holidays and the full-year Volume and New Customer programmes come on top). Keeps the mix between types."><N value={cfg.promotions} onChange={v => s("promotions", v)} min={0} step={1} /></F>
           </R4>
         </Section>
 
@@ -771,20 +770,18 @@ function App() {
 
           {/* ── Promotions ── */}
           {dimTab === "promotions" && <div style={{marginTop: 8}}>
-            <Box title="Promotion counts by type">
+            <Box title="Promotions per year by type">
               <R4>
-                <F label="Seasonal" help="Seasonal discount promos per year window."><N value={cfg.promoSeasonal} onChange={v => s("promoSeasonal", v)} min={0} max={100} step={1} /></F>
-                <F label="Clearance" help="Clearance sale promos (steep discounts)."><N value={cfg.promoClearance} onChange={v => s("promoClearance", v)} min={0} max={100} step={1} /></F>
-                <F label="Limited Time" help="Limited-time offer promos."><N value={cfg.promoLimited} onChange={v => s("promoLimited", v)} min={0} max={100} step={1} /></F>
-                <F label="Flash Sale" help="Short 1–2 day flash sales."><N value={cfg.promoFlash} onChange={v => s("promoFlash", v)} min={0} max={100} step={1} /></F>
+                <F label="Seasonal" help="Seasonal campaigns started per year, scoped to a few categories."><N value={cfg.promoSeasonal} onChange={v => s("promoSeasonal", v)} min={0} max={100} step={0.1} /></F>
+                <F label="Clearance" help="Clearance sales per year (steep discounts aimed at slow-selling categories)."><N value={cfg.promoClearance} onChange={v => s("promoClearance", v)} min={0} max={100} step={0.1} /></F>
+                <F label="Limited Time" help="Limited-time offers per year."><N value={cfg.promoLimited} onChange={v => s("promoLimited", v)} min={0} max={100} step={0.1} /></F>
               </R4>
               <R4>
-                <F label="Volume" help="Volume/bulk discount promos."><N value={cfg.promoVolume} onChange={v => s("promoVolume", v)} min={0} max={100} step={1} /></F>
-                <F label="Loyalty" help="Loyalty-exclusive promos."><N value={cfg.promoLoyalty} onChange={v => s("promoLoyalty", v)} min={0} max={100} step={1} /></F>
-                <F label="Bundle" help="Bundle deal promos."><N value={cfg.promoBundle} onChange={v => s("promoBundle", v)} min={0} max={100} step={1} /></F>
-                <F label="New Customer" help="New customer welcome promos."><N value={cfg.promoNewCustomer} onChange={v => s("promoNewCustomer", v)} min={0} max={100} step={1} /></F>
+                <F label="Flash Sale" help="Short 1–2 day flash sales per year."><N value={cfg.promoFlash} onChange={v => s("promoFlash", v)} min={0} max={100} step={0.1} /></F>
+                <F label="Loyalty" help="Loyalty-exclusive offers per year."><N value={cfg.promoLoyalty} onChange={v => s("promoLoyalty", v)} min={0} max={100} step={0.1} /></F>
+                <F label="Bundle" help="Bundle deals per year."><N value={cfg.promoBundle} onChange={v => s("promoBundle", v)} min={0} max={100} step={0.1} /></F>
               </R4>
-              <Hint>Total: {(cfg.promoSeasonal || 0) + (cfg.promoClearance || 0) + (cfg.promoLimited || 0) + (cfg.promoFlash || 0) + (cfg.promoVolume || 0) + (cfg.promoLoyalty || 0) + (cfg.promoBundle || 0) + (cfg.promoNewCustomer || 0)} promos (+ holidays auto-generated per year)</Hint>
+              <Hint>Total: {Math.round(((cfg.promoSeasonal || 0) + (cfg.promoClearance || 0) + (cfg.promoLimited || 0) + (cfg.promoFlash || 0) + (cfg.promoLoyalty || 0) + (cfg.promoBundle || 0)) * 100) / 100} per year. Fractions add up across years. Holidays, and the full-year Volume and New Customer programmes, are added automatically.</Hint>
             </Box>
             <F label="New customer window (months)" help="Months after CustomerStartDate where New Customer promo applies. 0 = same month only."><N value={cfg.promoNewCustWindow} onChange={v => s("promoNewCustWindow", v)} min={0} max={24} step={1} /></F>
           </div>}
@@ -839,7 +836,7 @@ function App() {
             <div style={{marginTop: 4}}><Check checked={cfg.inventoryEnabled} onChange={v => s("inventoryEnabled", v)} label="Generate Inventory Snapshot fact table" /></div>
             {cfg.inventoryEnabled && <>
               <R2>
-                <F label="Grain"><Sel value={cfg.inventoryGrain} onChange={v => s("inventoryGrain", v)} options={["monthly", "daily"]} /></F>
+                <F label="Grain"><Sel value={cfg.inventoryGrain} onChange={v => s("inventoryGrain", v)} options={["monthly", "quarterly"]} /></F>
                 <F label=" "><div style={{paddingTop: 16}}><Check checked={cfg.inventoryShrinkageEnabled} onChange={v => s("inventoryShrinkageEnabled", v)} label="Enable shrinkage" /></div></F>
               </R2>
               {cfg.inventoryShrinkageEnabled && <F label="Shrinkage rate" help="Annual shrinkage as a fraction (e.g. 0.02 = 2%)."><N value={cfg.inventoryShrinkageRate} onChange={v => s("inventoryShrinkageRate", v)} min={0} max={.1} step={.005} /></F>}

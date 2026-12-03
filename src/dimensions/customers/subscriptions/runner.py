@@ -42,7 +42,7 @@ def run_subscriptions(cfg: Any, parquet_folder: Path) -> Dict[str, Any]:
     from src.utils.config_helpers import as_dict
     st = os.stat(customers_fp)
     version_cfg = as_dict(cfg.subscriptions)
-    version_cfg["_schema_version"] = 6
+    version_cfg["_schema_version"] = 7  # Explicit current-attribute lifetime attribution
     version_cfg["_upstream_customers_sig"] = {
         "path": str(customers_fp),
         "size": int(st.st_size),
@@ -70,6 +70,10 @@ def run_subscriptions(cfg: Any, parquet_folder: Path) -> Dict[str, Any]:
             # Dedup SCD2 history: subscriptions are entity-level (one customer ->
             # 1..N plans over their lifetime), not per-version, so collapse to the
             # current row when SCD2 is active.
+            # This is lifetime entity activity attributed to CURRENT attributes,
+            # not period-appropriate historical geography/income. The packaged
+            # CustomerSubscriptionsByCurrentAttributes view names this policy;
+            # periods and amounts are not split or duplicated across versions.
             if "IsCurrent" in customers.columns:
                 _n_before = len(customers)
                 customers = customers[customers["IsCurrent"] == 1].reset_index(drop=True)

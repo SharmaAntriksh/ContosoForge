@@ -9,7 +9,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
 
-from src.engine.config.config import skip_order_blocks_feature
 from src.exceptions import DimensionError
 from src.utils.config_precedence import _is_random_mode
 from src.utils.logging_utils import info, stage
@@ -69,9 +68,7 @@ def _returns_enabled(cfg) -> bool:
     returns_cfg = cfg.returns if hasattr(cfg, "returns") else None
     if not returns_cfg or not isinstance(returns_cfg, Mapping):
         return False
-    if not bool(getattr(returns_cfg, "enabled", False)):
-        return False
-    return not skip_order_blocks_feature(cfg)
+    return bool(getattr(returns_cfg, "enabled", False))
 
 
 def _subscriptions_enabled(cfg) -> bool:
@@ -214,6 +211,9 @@ DIM_SPECS: List[DimensionSpec] = [
         name="promotions",
         cfg_key="promotions",
         run_fn=run_promotions,
+        # Promotions are scoped to product categories, so they run after
+        # products and rebuild when products regenerate.
+        deps=("products",),
         date_dependent=True,
         inject_global_dates=True,
         outputs_all=("promotions.parquet",),
@@ -244,6 +244,8 @@ DIM_SPECS: List[DimensionSpec] = [
         run_fn=run_products,
         deps=("suppliers",),
         force_also=("suppliers",),
+        # The product cache keys on resolved dates. Explicit product rebuilds
+        # only need to force Suppliers alongside Products.
         regenerated_from_return_key="_regenerated",
         outputs_all=("products.parquet", "product_profile.parquet"),
     ),
@@ -329,7 +331,7 @@ def _stable_toposort(specs: Sequence[DimensionSpec]) -> List[DimensionSpec]:
     return [by_name[n] for n in result]
 
 
-def _dependents_map(specs: Sequence[DimensionSpec]) -> Dict[str, Set[str]]:
+def _dependents_map(specs: Sequence[DimensionSpec], cfg: Any = None) -> Dict[str, Set[str]]:
     deps: Dict[str, Set[str]] = {s.name: set() for s in specs}
     for s in specs:
         for d in s.deps:
@@ -444,7 +446,7 @@ def generate_dimensions(
     # stores co-produces warehouses.parquet in a single write, so forcing stores
     # keeps warehouses fresh too: run_stores re-stamps the warehouse version and
     # the warehouses guard then skips.
-    dependents = _dependents_map(DIM_SPECS)
+    dependents = _dependents_map(DIM_SPECS, cfg)
     queue = list(force_set)
     while queue:
         n = queue.pop()

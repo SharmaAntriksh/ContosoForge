@@ -120,8 +120,6 @@ class State:
     # --------------------------------------------------------------
     # Core runtime flags / data
     # --------------------------------------------------------------
-    skip_order_cols = None
-
     product_np = None
     active_product_np = None
 
@@ -192,8 +190,14 @@ class State:
     promo_discount_pct_all = None
     promo_discount_pct_by_key = None
     promo_audience_group = None
-    new_customer_promo_keys = None
     new_customer_window_months = 3
+    # Per-promotion assignment rules, aligned to promo_keys_all.
+    promo_precedence = "tiers"
+    promo_tier = None
+    promo_redeem_prob = None
+    promo_min_units = None
+    promo_min_lines = None
+    promo_scope_ok = None           # bool [CategoryKey, promo]: line in scope
 
     # --------------------------------------------------------------
     # Mappings
@@ -269,9 +273,6 @@ class State:
     per_chunk_alloc = None             # ID slots each chunk owns within a day
     order_id_int64 = False             # emit OrderNumber as int64 (large runs)
 
-    # used by task.py when deciding to drop order cols in Sales output
-    skip_order_cols_requested = None
-    
     max_lines_per_order = 6
 
     # parquet tuning
@@ -295,9 +296,7 @@ class State:
     sales_schema = None
 
     # These may be injected by worker init for debugging/inspection.
-    schema_no_order = None
     schema_with_order = None
-    schema_no_order_delta = None
     schema_with_order_delta = None
 
     # --------------------------------------------------------------
@@ -430,14 +429,11 @@ def bind_globals(gdict: dict):
             )
 
     # --------------------------------------------------------------
-    # Bind Sales schema ONCE, respecting skip_order_cols
+    # Bind Sales schema ONCE
     # (worker may pass an explicit sales_schema; if so, don't override)
     # --------------------------------------------------------------
     if PA_AVAILABLE and State.sales_schema is None:
-        if State.skip_order_cols is None:
-            raise SalesError("skip_order_cols must be bound before Sales schema initialization")
-
-        logical_schema = get_sales_schema(bool(State.skip_order_cols))
+        logical_schema = get_sales_schema()
         State.sales_schema = _logical_to_arrow_schema(logical_schema)
 
 

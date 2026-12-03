@@ -60,6 +60,45 @@ BEGIN
             CASE WHEN @days_no_flag = 0 THEN 'PASS' ELSE 'FAIL' END,
             CAST(@days_no_flag AS VARCHAR) + ' inconsistent');
 
+        -- Demand-driven model only (inventory.model: demand_driven): its policy
+        -- columns exist and the balance identity holds row by row. Dynamic SQL
+        -- because the legacy table does not have these columns.
+        IF COL_LENGTH(N'dbo.InventorySnapshot', N'ShortageQuantity') IS NOT NULL
+        BEGIN
+            DECLARE @identity_bad INT, @ordered_no_flag INT;
+            EXEC sp_executesql N'
+                WITH x AS (
+                    SELECT SnapshotDate, QuantityOnHand, QuantityReceived, ShrinkageQuantity,
+                           QuantitySold, ShortageQuantity,
+                           LAG(QuantityOnHand) OVER (PARTITION BY ProductKey, WarehouseKey ORDER BY SnapshotDate) AS PrevQOH,
+                           LAG(SnapshotDate) OVER (PARTITION BY ProductKey, WarehouseKey ORDER BY SnapshotDate) AS PrevDate
+                    FROM dbo.InventorySnapshot
+                ), step AS (
+                    SELECT COALESCE(MIN(DATEDIFF(MONTH, PrevDate, SnapshotDate)), 1) AS Months FROM x
+                )
+                SELECT @bad = COUNT(*)
+                FROM x CROSS JOIN step
+                WHERE CASE WHEN DATEDIFF(MONTH, x.PrevDate, x.SnapshotDate) = step.Months THEN x.PrevQOH ELSE 0 END
+                      + x.QuantityReceived - x.ShrinkageQuantity - x.QuantitySold + x.ShortageQuantity
+                      <> x.QuantityOnHand;',
+                N'@bad INT OUTPUT', @bad = @identity_bad OUTPUT;
+            INSERT INTO #R VALUES ('Inventory', 'Balance identity',
+                'Previous QOH + Received - Shrinkage - Sold + Shortage = QOH (previous is 0 after a gap)',
+                CASE WHEN @identity_bad = 0 THEN 'PASS' ELSE 'FAIL' END,
+                CAST(@identity_bad AS VARCHAR) + ' rows');
+
+            EXEC sp_executesql N'
+                SELECT @bad = COUNT(*) FROM dbo.InventorySnapshot
+                WHERE (QuantityOrdered > 0 AND ReorderFlag = 0)
+                   OR (ShortageQuantity > 0 AND StockoutFlag = 0)
+                   OR (ShortageQuantity = 0 AND StockoutFlag = 1);',
+                N'@bad INT OUTPUT', @bad = @ordered_no_flag OUTPUT;
+            INSERT INTO #R VALUES ('Inventory', 'Order and stockout flags',
+                'QuantityOrdered > 0 implies ReorderFlag; StockoutFlag iff ShortageQuantity > 0',
+                CASE WHEN @ordered_no_flag = 0 THEN 'PASS' ELSE 'FAIL' END,
+                CAST(@ordered_no_flag AS VARCHAR) + ' inconsistent');
+        END
+
         DECLARE @inv_rows INT;
         SELECT @inv_rows = COUNT(*) FROM dbo.InventorySnapshot;
         INSERT INTO #R VALUES ('Inventory', 'Inventory row count',

@@ -16,8 +16,9 @@ from src.dimensions.exchange_rates.monthly_rates import build_monthly_rates
 from src.dimensions.geography import FALLBACK_ROWS, _load_master
 from src.engine.powerbi_packaging import attach_pbip_project, resolve_pbip_template_root
 from src.exceptions import PackagingError, SalesError
-from src.facts.inventory.engine import InventoryConfig, compute_inventory_snapshots
 from src.facts.sales.prep.dimension_loaders import _load_stores
+
+pytestmark = pytest.mark.tier1_integrity
 
 
 LOCAL_CURRENCIES = {
@@ -125,42 +126,6 @@ def test_sales_store_loader_preserves_local_currency_keys(tmp_path):
 
     pool = _load_stores(tmp_path, pd.Timestamp("2025-12-31"))
     assert pool.geo_to_currency == {1: 10, 2: 11, 3: 12, 4: 13}
-
-
-def test_inventory_stockout_always_has_at_least_one_day_out():
-    demand = pd.DataFrame({
-        "ProductKey": [1],
-        "WarehouseKey": [1],
-        "Year": [2024],
-        "Month": [1],
-        "QuantitySold": [31],
-    })
-    attrs = {
-        "ProductKey": np.array([1], dtype=np.int32),
-        "SafetyStockUnits": np.array([0], dtype=np.int32),
-        "ReorderPointUnits": np.array([0], dtype=np.int32),
-        "LeadTimeDays": np.array([30], dtype=np.int32),
-        "ABCClassification": np.array(["B"]),
-        "SeasonalityProfile": np.array(["None"]),
-        "IsFragile": np.array([0], dtype=np.int32),
-        "CasePackQty": np.array([1], dtype=np.int32),
-    }
-    result = compute_inventory_snapshots(
-        demand,
-        ".",
-        InventoryConfig(
-            enabled=True,
-            min_demand_months=1,
-            initial_stock_multiplier=0.99,
-            overstock_bias=1.0,
-            shrinkage_enabled=False,
-        ),
-        product_attrs_arrays=attrs,
-    )
-    stockouts = result.loc[result["StockoutFlag"]]
-    assert not stockouts.empty
-    assert (stockouts["DaysOutOfStock"] >= 1).all()
-    assert (result.loc[~result["StockoutFlag"], "DaysOutOfStock"] == 0).all()
 
 
 def _make_pbip_template(root: Path, *, extra_expression: str = "") -> Path:

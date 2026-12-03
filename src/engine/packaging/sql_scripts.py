@@ -3,7 +3,7 @@ from __future__ import annotations
 import re
 import shutil
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Mapping
 
 from src.exceptions import ConfigError, PackagingError
 from src.tools.sql.dialect import DEFAULT_DIALECT, REGISTRY
@@ -15,6 +15,7 @@ from src.tools.sql.generate_create_table_scripts import generate_all_create_tabl
 from src.utils.logging_utils import stage, skip, done
 
 if TYPE_CHECKING:
+    from src.tools.sql.generate_create_table_scripts import Schema
     from src.tools.sql.name_map import NameMap
 
 
@@ -123,11 +124,9 @@ def _write_generated_views(
     from src.tools.sql.view_sql import render_views_sql
 
     mode = _sales_mode(sales_cfg)
-    skip_order_cols = bool(getattr(sales_cfg, "skip_order_cols", False))
     text = render_views_sql(
         dialect,
         mode=mode,
-        skip_order_cols=skip_order_cols,
         view_schema=view_schema,
         name_map=name_map,
     )
@@ -355,6 +354,7 @@ def write_create_table_scripts(
     *, dims_out: Path, facts_out: Path, sql_root: Path, cfg: dict,
     order_id_int64: bool | None = None,
     name_map: "NameMap | None" = None,
+    dimension_schemas: Mapping[str, Schema] | None = None,
 ) -> None:
     """Emit CREATE TABLE scripts for every registered SQL dialect.
 
@@ -383,6 +383,7 @@ def write_create_table_scripts(
                 dialect=dialect,
                 order_id_int64=order_id_int64,
                 name_map=name_map,
+                dimension_schemas=dimension_schemas,
             )
 
 

@@ -42,7 +42,6 @@ def _write_sql_generation_manifest(final_folder: Path, sales_cfg, order_id_int64
         "schema_version": 1,
         "order_id_int64": None if order_id_int64 is None else bool(order_id_int64),
         "total_rows": int(getattr(sales_cfg, "total_rows", 0) or 0),
-        "skip_order_cols": bool(getattr(sales_cfg, "skip_order_cols", False)),
         "sales_output": str(getattr(sales_cfg, "sales_output", "sales") or "sales").strip().lower(),
     }
     out = final_folder / "config" / "sql_generation.json"
@@ -289,7 +288,7 @@ def package_output(
 
         # Effective SQL-shape inputs for import-time re-rendering. The packaged
         # config.yaml predates CLI overrides, so the re-emit path cannot trust it
-        # for values the generators read (OrderNumber width, skip_order_cols, ...).
+        # for values the generators read (OrderNumber width, total_rows, ...).
         _write_sql_generation_manifest(final_folder, sales_cfg, order_id_int64)
 
         # CREATE TABLE — emits one script set per registered dialect under the

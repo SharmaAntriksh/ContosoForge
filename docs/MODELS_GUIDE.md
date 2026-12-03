@@ -1,5 +1,8 @@
 # Models Reference (`models.yaml`)
 
+For customer snapshots, historical attributes, estimated versus realized values,
+and currency/observation-window rules, see [Customer dimensions](CUSTOMER_DIMENSIONS.md).
+
 This file controls product-level sales behavior: basket sizes, pricing dynamics, brand popularity, and return patterns. Unlike `config.yaml` (which controls shape and scale), `models.yaml` controls *how* sales behave at the transaction level.
 
 Business shape (revenue trajectory, customer lifecycle, demand curves) is controlled by the `macro_demand.trend` preset — see [Macro Demand](#macro-demand) below.
@@ -102,7 +105,7 @@ Simulates gradual price increases over time. Each product's `UnitPrice` drifts u
 
 ### Markdown
 
-Controls discount amounts applied to individual sales transactions. Not all sales get a discount — the ladder defines the probability distribution.
+Controls discount amounts applied to individual sales transactions. Only lines with a promotion get a discount: the promotion's `DiscountPct` sets the depth, capped by the limits below. The ladder sets discount depths for callers that have no promotion depth.
 
 | Key | Description | Example |
 |-----|-------------|---------|
@@ -173,6 +176,31 @@ bands:
 
 ---
 
+## Promotions
+
+`models.promotions` shapes how sales pick among eligible promotions. `salience`
+weights make some promotion types more likely to be picked when several are
+active.
+
+### Assignment rules
+
+Each order carries at most one promotion. These keys sit directly under
+`models.promotions`.
+
+| Key | Meaning | Default |
+|---|---|---|
+| `precedence` | How an order picks among eligible promotions. `tiers`: holiday and flash events beat seasonal, clearance and limited campaigns, which beat volume, bundle, loyalty and new-customer offers; ties are picked by salience. `salience`: salience only. `deepest`: the deepest discount. | `tiers` |
+| `redemption.loyalty` | Share of eligible orders (loyalty members) that use a Loyalty Exclusive offer. | `0.5` |
+| `redemption.new_customer` | Share of eligible orders (customers inside their new-customer window) that use a New Customer offer. | `0.7` |
+| `order_conditions.volume_min_units` | Units an order needs for a Volume Discount. | `10` |
+| `order_conditions.bundle_min_lines` | Lines an order needs for a Bundle Deal. | `2` |
+
+With `pricing.markdown` enabled, discounts are always reconciled with
+promotions: only promoted lines carry a `DiscountAmount`, so a line without a
+promotion is always sold at full price.
+
+---
+
 ## Brand Popularity
 
 Simulates a "winner" brand that rotates each year. The winning brand gets a demand boost, creating realistic brand-level trends in the sales data.
@@ -210,11 +238,14 @@ returns.reasons:
 ```
 
 - `key` — integer key written to the `ReturnReasonKey` column (joins to the `ReturnReason` dimension)
-- `weight` — probability of this reason being selected
+- `weight` — relative selection weight among eligible reasons. `Late delivery`
+  applies only when the returned line's delivery date is after its due date.
+  Shipping damage can occur on an on-time line. If eligible reasons have no
+  positive weight, the sampler assigns `Other`.
 
 ### Return timing
 
-Controls the delay between the sale date and the return date.
+Controls the delay between the line's delivery date and the return date.
 
 | Key | Description | Example |
 |-----|-------------|---------|

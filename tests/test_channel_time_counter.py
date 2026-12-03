@@ -4,8 +4,7 @@ entity key (OrderNumber), not the chunk RNG.
 ChannelKey and TimeKey are constant within an order, so each is a pure function
 of the order's OrderNumber -- independent of chunk_size, worker count, and the
 order in which lines/orders are processed. These tests pin that property plus
-the channel-aware hour weighting; the skip_order_cols fallback (no per-order key)
-keeps using the chunk RNG and is covered by the byte-identical snapshot fixture.
+the channel-aware hour weighting.
 """
 from __future__ import annotations
 
@@ -94,15 +93,12 @@ _CH_PROB = [None, np.array([0.5, 0.5]), np.array([0.3, 0.3, 0.4])]
 
 
 def _channel_per_order(orders):
-    onum, store, order_starts, order_idx, n_unique, n_lines = _orders_to_lines(orders)
-    rng = np.random.default_rng(0)
-    before = dict(rng.bit_generator.state)
+    onum, store, order_starts, order_idx, n_unique, _ = _orders_to_lines(orders)
+    # Counter-based: the helper takes no RNG at all.
     line_ch = cb._apply_store_channel_correlation(
-        rng, store, False, order_idx, order_starts, n_unique, n_lines,
+        store, order_idx, order_starts,
         _STORE_CH_KEYS, _CH_PROB, order_numbers=onum,
     )
-    # RNG must be untouched (counter-based) when order keys are present.
-    assert rng.bit_generator.state == before
     # Collapse to per-order (channel is order-constant -> first line per order).
     return {int(orders[i][0]): int(line_ch[np.flatnonzero(order_starts)[i]]) for i in range(n_unique)}
 
@@ -120,15 +116,3 @@ def test_channel_is_pure_function_of_order_and_store():
     for oid, sk in orders:
         assert m1[oid] in set(_STORE_CH_KEYS[sk].tolist())
 
-
-def test_channel_skip_path_uses_rng():
-    # No order grouping (skip_order_cols): per-line RNG fallback advances the stream.
-    store = np.array([1, 2, 1, 2, 1], dtype=np.int64)
-    rng = np.random.default_rng(0)
-    before = dict(rng.bit_generator.state)
-    out = cb._apply_store_channel_correlation(
-        rng, store, True, None, None, 0, len(store),
-        _STORE_CH_KEYS, _CH_PROB, order_numbers=None,
-    )
-    assert rng.bit_generator.state != before
-    assert out.shape == (len(store),)

@@ -60,7 +60,6 @@ def minimal_config(tmp_path):
             "max_lines_per_order": 3,
             "file_format": "parquet",
             "sales_output": "sales",
-            "skip_order_cols": False,
             "advanced": {"chunk_size": 100, "workers": 1},
         },
         "returns": {"enabled": False},
@@ -225,23 +224,25 @@ class TestPipelineOverrides:
         cfg, sales_cfg = _apply_overrides(cfg, sales_cfg, overrides)
         assert cfg.customers.total_customers == 500
 
-    def test_promotions_total_override_distributes_to_buckets(self, base_cfg):
-        """--promotions N must distribute across the eight buckets even when
-        the config leaves them unset (previously the total was ignored)."""
+    def test_promotions_override_scales_campaign_rates(self, base_cfg):
+        """--promotions N sets campaigns per year, keeping the mix between
+        types and leaving full-year programmes alone."""
+        from src.utils.promotion_rates import campaign_keys, campaign_rate_total
+
         cfg = base_cfg.model_copy(deep=True)
-        for k in ("num_seasonal", "num_clearance", "num_limited", "num_flash",
-                  "num_volume", "num_loyalty", "num_bundle", "num_new_customer"):
-            object.__setattr__(cfg.promotions, k, None)
+        rates = cfg.promotions.annual_rates
+        keys = campaign_keys(cfg.promotions)
+        before = {k: float(getattr(rates, k)) for k in keys}
+        programmes = {k: float(getattr(rates, k)) for k in cfg.promotions.programmes}
         sales_cfg = cfg.sales
-        overrides = PipelineOverrides(promotions=40)
+        overrides = PipelineOverrides(promotions=12)
         cfg, sales_cfg = _apply_overrides(cfg, sales_cfg, overrides)
-        bucket_sum = sum(
-            int(getattr(cfg.promotions, k))
-            for k in ("num_seasonal", "num_clearance", "num_limited", "num_flash",
-                      "num_volume", "num_loyalty", "num_bundle", "num_new_customer")
-        )
-        assert bucket_sum == 40
-        assert cfg.promotions.total_promotions == 40
+        assert campaign_rate_total(cfg.promotions) == pytest.approx(12, abs=1e-3)
+        factor = 12 / sum(before.values())
+        for k, v in before.items():
+            assert getattr(cfg.promotions.annual_rates, k) == pytest.approx(v * factor, abs=1e-3)
+        for k, v in programmes.items():
+            assert getattr(cfg.promotions.annual_rates, k) == v
 
     def test_start_date_override(self, base_cfg):
         cfg = base_cfg.model_copy(deep=True)
@@ -301,31 +302,6 @@ class TestInvalidConfig:
 # ===================================================================
 
 class TestCrossSectionValidation:
-    def test_skip_order_cols_warning(self):
-        """When skip_order_cols is true, the validate endpoint warns about returns."""
-        from tests.validators import validate
-        cfg = {
-            "defaults": {"dates": {"start": "2024-01-01", "end": "2024-12-31"}},
-            "sales": {
-                "total_rows": 1000,
-                "chunk_size": 500,
-                "file_format": "parquet",
-                "workers": 1,
-                "parquet_folder": "./data",
-                "out_folder": "./out",
-                "skip_order_cols": True,
-            },
-        }
-        errors, warnings = validate(cfg)
-        # skip_order_cols is a boolean and should not cause errors in validate()
-        assert isinstance(errors, list)
-        assert isinstance(warnings, list)
-        # The validators module validates types, not cross-section rules.
-        # skip_order_cols=True (valid bool) should not produce type warnings.
-        for w in warnings:
-            assert "return" in w.lower() or "skip_order" in w.lower() or "date" in w.lower(), \
-                f"Unexpected warning: {w}"
-
     def test_end_before_start_date_error(self):
         from tests.validators import validate
         cfg = {
@@ -409,7 +385,7 @@ class TestDimensionVersionHashing:
         cfg_a = {
             "scale": {"sales_rows": 100, "products": 10, "customers": 20, "stores": 2},
             "defaults": {"seed": 42, "dates": {"start": "2024-01-01", "end": "2024-12-31"}},
-            "sales": {"file_format": "parquet", "skip_order_cols": False, "sales_output": "sales_order", "total_rows": 100},
+            "sales": {"file_format": "parquet", "sales_output": "sales_order", "total_rows": 100},
             "products": {},
             "customers": {"profile": "steady"},
             "stores": {},

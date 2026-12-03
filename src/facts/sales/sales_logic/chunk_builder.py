@@ -12,7 +12,7 @@ from __future__ import annotations
 import numpy as np
 import pyarrow as pa
 
-from src.defaults import PHYSICAL_CHANNELS, DIGITAL_CHANNELS
+from src.defaults import SEASONALITY_SALES_BOOST
 from src.exceptions import SalesError
 from src.utils.hashing import hash_u01
 from src.utils.logging_utils import warn
@@ -23,7 +23,7 @@ from .core import (
     assign_orders_to_customers,
     build_month_customer_pool,
     effective_customer_weights_for_month,
-    apply_promotions,
+    assign_planned_promotions,
     build_orders,
     compute_dates,
     compute_prices,
@@ -352,8 +352,8 @@ def _line_uniform(rng, salt, order_numbers, line_numbers, count, idx=None):
     Counter-based off the line entity key ``(OrderNumber, OrderLineNumber)`` when
     order identifiers exist, so the value is a pure function of the line's
     identity (independent of chunk_size, worker count, and group-iteration
-    order). Under ``skip_order_cols`` there is no per-line key, so it falls back
-    to a sequential chunk-RNG draw. ``idx`` selects a subset of the line
+    order). Without a line key (direct helper calls) it falls back to a
+    sequential chunk-RNG draw. ``idx`` selects a subset of the line
     positions (for group-wise sampling); ``count`` is the number of draws and
     must equal ``len(idx)`` when ``idx`` is given.
     """
@@ -598,8 +598,8 @@ def _sample_product_row_indices(
     Draws are counter-based: each line's brand choice, within-brand pick, and
     uniform fallback are hashed on its ``(OrderNumber, OrderLineNumber)`` entity
     key (``order_numbers``/``line_numbers``), so the sampled product is a pure
-    function of the line's identity. Under ``skip_order_cols`` those keys are
-    ``None`` and the draws fall back to the chunk RNG.
+    function of the line's identity. Without those keys (direct helper calls)
+    the draws fall back to the chunk RNG.
 
     Safe fallback:
       - If anything is missing/invalid -> uniform sampling over product_np.
@@ -745,8 +745,8 @@ def _sample_products_per_store(
 
     The per-line product pick is counter-based, hashed on the line entity key
     ``(order_numbers, line_numbers)``; the store grouping only reorders which
-    lines a pick is computed for, never the value. Under ``skip_order_cols`` the
-    keys are ``None`` and the draws fall back to the chunk RNG.
+    lines a pick is computed for, never the value. Without the keys (direct
+    helper calls) the draws fall back to the chunk RNG.
     """
     n = len(store_key_arr)
     n_products = len(product_np)
@@ -853,7 +853,7 @@ def _sample_brand_aware(
     "pick brand, then pick within brand" approach.
 
     The pick is counter-based, hashed on the line entity key
-    ``(order_numbers, line_numbers)`` (``None`` under skip_order_cols -> chunk
+    ``(order_numbers, line_numbers)`` (``None`` in direct helper calls -> chunk
     RNG); grouping lines by store never changes a line's value.
 
     The merged CDF depends on ``brand_probs``, which is the *absolute*-month
@@ -895,14 +895,9 @@ def _sample_brand_aware(
 
 
 
-# Seasonality boost: which calendar months each profile peaks in
-_SEASON_SALES_BOOST: dict[str, dict[int, float]] = {
-    "Holiday":      {11: 0.8, 12: 1.0, 1: 0.3, 10: 0.4},
-    "Winter":       {11: 0.5, 12: 0.5, 1: 0.5, 2: 0.4},
-    "Summer":       {6: 0.5, 7: 0.5, 8: 0.4, 5: 0.3},
-    "BackToSchool": {7: 0.4, 8: 0.7, 9: 0.4},
-    "Spring":       {3: 0.4, 4: 0.5, 5: 0.4},
-}
+# Seasonality boost: which calendar months each profile peaks in (shared with
+# the demand-driven inventory model).
+_SEASON_SALES_BOOST = SEASONALITY_SALES_BOOST
 # Numeric encoding matching sales.py _SEASON_ENCODE
 _SEASON_CODE = {"Holiday": 1, "Winter": 2, "Summer": 3, "BackToSchool": 4, "Spring": 5}
 
@@ -1258,8 +1253,8 @@ def _weighted_pick(rng, pool, store_weight, k):
 
 
 def _apply_geo_bias_store_sampling(
-    rng, skip_cols, n_unique_orders, n_lines,
-    customer_keys_for_orders, customer_keys_out,
+    rng, n_unique_orders,
+    customer_keys_for_orders,
     month_stores, order_idx,
     cust_geo, geo2c, c2sk, store_weight,
 ):
@@ -1275,12 +1270,8 @@ def _apply_geo_bias_store_sampling(
     back to a single weighted pool over ``month_stores``.
     """
     geo_bias = (cust_geo is not None and geo2c is not None and c2sk is not None)
-    if not skip_cols:
-        n = n_unique_orders
-        cust = customer_keys_for_orders
-    else:
-        n = n_lines
-        cust = customer_keys_out
+    n = n_unique_orders
+    cust = customer_keys_for_orders
 
     if not geo_bias:
         order_store = _weighted_pick(rng, month_stores, store_weight, n)
@@ -1305,9 +1296,7 @@ def _apply_geo_bias_store_sampling(
             sel = lidx[lc == _cid]
             order_store[sel] = _weighted_pick(rng, pool, store_weight, sel.size)
 
-    if not skip_cols:
-        return order_store[order_idx]
-    return order_store
+    return order_store[order_idx]
 
 
 def _resample_stores_for_open_close(
@@ -1389,16 +1378,15 @@ def _resample_stores_for_open_close(
 
 
 def _apply_store_channel_correlation(
-    rng, store_key_arr, skip_cols,
-    order_idx, order_starts, n_unique_orders, n_lines,
+    store_key_arr,
+    order_idx, order_starts,
     store_ch_keys, ch_prob_by_store,
-    order_numbers=None,
+    order_numbers,
 ):
-    """Sample ChannelKey per order/line based on store type channel affinity.
+    """Sample ChannelKey per order based on store type channel affinity.
 
     The per-order channel draw is counter-based, hashed on the order entity key
-    (``order_numbers``); under skip_order_cols there is no per-order key and the
-    per-line draw falls back to the chunk RNG.
+    (``order_numbers``), and broadcast to the order's lines.
     """
     if store_ch_keys is None or ch_prob_by_store is None:
         return None
@@ -1430,24 +1418,14 @@ def _apply_store_channel_correlation(
         if _nc < _max_n_ch:
             _ch_cdf_2d[_sk_i, _nc:] = 1.0
 
-    def _sample_channels_vectorized(_store_arr, _n, _keys):
-        # Counter-based per-order uniform when an entity key is available; else the
-        # chunk RNG (skip_order_cols per-line path).
-        _r = hash_u01(_CHANNEL_SALT, _keys) if _keys is not None else rng.random(_n)
-        _sk_clp = np.clip(_store_arr.astype(np.int64), 0, _max_sk_ch - 1)
-        _row_cdf = _ch_cdf_2d[_sk_clp]
-        _ch_idx = np.argmax(_r[:, None] < _row_cdf, axis=1)
-        return _ch_keys_2d[_sk_clp, _ch_idx]
-
-    if not skip_cols and order_idx is not None:
-        _order_stores_for_ch = store_key_arr[order_starts] if order_starts is not None else store_key_arr[:n_unique_orders]
-        _order_keys = (
-            order_numbers[order_starts] if (order_numbers is not None and order_starts is not None)
-            else None
-        )
-        _ch_per_order = _sample_channels_vectorized(_order_stores_for_ch, n_unique_orders, _order_keys)
-        return _ch_per_order[order_idx]
-    return _sample_channels_vectorized(store_key_arr, n_lines, None)
+    # Counter-based per-order uniform off the order entity key.
+    _order_stores_for_ch = store_key_arr[order_starts]
+    _r = hash_u01(_CHANNEL_SALT, order_numbers[order_starts])
+    _sk_clp = np.clip(_order_stores_for_ch.astype(np.int64), 0, _max_sk_ch - 1)
+    _row_cdf = _ch_cdf_2d[_sk_clp]
+    _ch_idx = np.argmax(_r[:, None] < _row_cdf, axis=1)
+    _ch_per_order = _ch_keys_2d[_sk_clp, _ch_idx]
+    return _ch_per_order[order_idx]
 
 
 def _enforce_channel_product_eligibility(
@@ -1498,92 +1476,15 @@ def _enforce_channel_product_eligibility(
     return prod_idx
 
 
-def _apply_new_customer_promo(
-    promo_keys, order_dates, customer_keys_out,
-    sales_channel_key_arr,
-    ckey_to_start_day, ckey_to_deadline_day,
-    nc_keys, nc_starts, nc_ends,
-    nc_promo_set,
-    no_discount_key,
-    promo_channel_group, promo_keys_all,
-):
-    """Strip invalid NC assignments and use exact calendar-date eligibility."""
-    if (
-        ckey_to_start_day is None
-        or ckey_to_deadline_day is None
-        or nc_keys is None
-        or nc_keys.size == 0
-    ):
-        return promo_keys
-
-    order_dates_D = order_dates.astype("datetime64[D]", copy=False)
-    order_day = order_dates_D.astype(np.int64)
-    cust_start_day = ckey_to_start_day[customer_keys_out]
-    cust_deadline_day = ckey_to_deadline_day[customer_keys_out]
-    known_start = cust_start_day != np.iinfo(np.int64).min
-    is_new = (
-        known_start
-        & (order_day >= cust_start_day)
-        & (order_day <= cust_deadline_day)
-    )
-
-    # Step 1: remove NC promo from non-new customers (invalid random assignments)
-    has_nc = np.isin(promo_keys, list(nc_promo_set))
-    invalid_nc = has_nc & ~is_new
-    if invalid_nc.any():
-        promo_keys[invalid_nc] = int(no_discount_key)
-
-    # Step 2: force-assign NC promo to new customers that have no other promo.
-    eligible = is_new & (promo_keys == int(no_discount_key))
-    if not eligible.any():
-        return promo_keys
-
-    new_indices = np.flatnonzero(eligible)
-    new_dates = order_dates_D[new_indices]
-
-    _nc_ch_group = promo_channel_group[np.isin(promo_keys_all, list(nc_promo_set))] if promo_channel_group is not None else None
-    _new_ch = sales_channel_key_arr[new_indices] if sales_channel_key_arr is not None else None
-    _PHYS = frozenset(PHYSICAL_CHANNELS.tolist())
-    _DIGI = frozenset(DIGITAL_CHANNELS.tolist())
-
-    for pi in range(len(nc_keys)):
-        active = (new_dates >= nc_starts[pi]) & (new_dates <= nc_ends[pi])
-        if not active.any():
-            continue
-        if _nc_ch_group is not None and _new_ch is not None and pi < len(_nc_ch_group):
-            _pg = int(_nc_ch_group[pi])
-            if _pg == 1:
-                _ch_ok = np.array([int(c) in _PHYS for c in _new_ch[active]], dtype=bool)
-                active_idx = np.flatnonzero(active)
-                active[active_idx[~_ch_ok]] = False
-            elif _pg == 2:
-                _ch_ok = np.array([int(c) in _DIGI for c in _new_ch[active]], dtype=bool)
-                active_idx = np.flatnonzero(active)
-                active[active_idx[~_ch_ok]] = False
-        if active.any():
-            promo_keys[new_indices[active]] = int(nc_keys[pi])
-
-    return promo_keys
-
-
-# ------------------------------------------------------------
-# Main
-# ------------------------------------------------------------
-def _compute_order_grouping(skip_cols, line_num):
+def _compute_order_grouping(line_num):
     """Group lines into orders.
 
     Returns ``(order_starts, order_idx, n_unique_orders)`` — the line-1 mask, the
-    0-based order index per line, and the unique-order count — or ``(None, None,
-    0)`` when there are no order identifiers (skip_order_cols). Pure, no RNG.
+    0-based order index per line, and the unique-order count. Pure, no RNG.
     """
-    if not skip_cols and line_num is not None:
-        order_starts = (np.asarray(line_num) == 1)
-        order_idx = np.cumsum(order_starts.astype(np.int64)) - 1
-        n_unique_orders = int(order_idx.max() + 1) if order_idx.size else 0
-    else:
-        order_starts = None
-        order_idx = None
-        n_unique_orders = 0
+    order_starts = (np.asarray(line_num) == 1)
+    order_idx = np.cumsum(order_starts.astype(np.int64)) - 1
+    n_unique_orders = int(order_idx.max() + 1) if order_idx.size else 0
     return order_starts, order_idx, n_unique_orders
 
 
@@ -1696,14 +1597,13 @@ def _compute_day_based_order_ids(
 
 
 def _assign_salespersons(
-    skip_cols, order_ids_int, order_starts, order_idx,
+    order_ids_int, order_starts, order_idx,
     store_key_arr, order_dates, eff, rng,
 ):
     """Assign EmployeeKey (salesperson) per line, drawing off ``rng``.
 
-    When order identifiers exist, sample one salesperson per unique order via the
-    day-accurate effective-dated store bridge and broadcast to the order's lines;
-    otherwise sample per line. No eligible salesperson for a (store, date) yields
+    Samples one salesperson per unique order via the day-accurate
+    effective-dated store bridge and broadcasts it to the order's lines. No eligible salesperson for a (store, date) yields
     -1 (dropped downstream by the HARD GUARANTEE; the coverage preflight
     reports/aborts/repairs this upstream). Never emits Store Manager keys.
 
@@ -1713,36 +1613,27 @@ def _assign_salespersons(
     day-based ids are reordered, which would otherwise change both the unique
     ordering and the per-order draw sequence.
     """
-    if not skip_cols and order_ids_int is not None:
-        _ids_ascending = (
-            order_starts is not None and order_idx is not None
-            and (order_ids_int.size < 2
-                 or bool((order_ids_int[1:] >= order_ids_int[:-1]).all()))
-        )
-        if _ids_ascending:
-            first_idx = np.flatnonzero(order_starts)
-            uniq_orders = order_ids_int[first_idx]
-            inv_idx = order_idx
-        else:
-            uniq_orders, first_idx, inv_idx = np.unique(
-                order_ids_int, return_index=True, return_inverse=True)
-        order_store_sp = store_key_arr[first_idx]
-        order_date_sp = order_dates[first_idx].astype("datetime64[D]", copy=False)
+    _ids_ascending = (
+        order_ids_int.size < 2
+        or bool((order_ids_int[1:] >= order_ids_int[:-1]).all())
+    )
+    if _ids_ascending:
+        first_idx = np.flatnonzero(order_starts)
+        uniq_orders = order_ids_int[first_idx]
+        inv_idx = order_idx
+    else:
+        uniq_orders, first_idx, inv_idx = np.unique(
+            order_ids_int, return_index=True, return_inverse=True)
+    order_store_sp = store_key_arr[first_idx]
+    order_date_sp = order_dates[first_idx].astype("datetime64[D]", copy=False)
 
-        if isinstance(eff, dict) and eff:
-            salesperson_order = _sample_salesperson_vectorized(
-                order_store_sp, order_date_sp, eff, rng)
-        else:
-            salesperson_order = np.full(uniq_orders.size, -1, dtype=np.int32)
-
-        return salesperson_order[inv_idx]
-
-    # Line-level sampling (when order ids do not exist)
-    s_ids = np.asarray(store_key_arr, dtype=np.int32)
-    d_ids = np.asarray(order_dates, dtype="datetime64[D]")
     if isinstance(eff, dict) and eff:
-        return _sample_salesperson_vectorized(s_ids, d_ids, eff, rng)
-    return np.full(s_ids.size, -1, dtype=np.int32)
+        salesperson_order = _sample_salesperson_vectorized(
+            order_store_sp, order_date_sp, eff, rng)
+    else:
+        salesperson_order = np.full(uniq_orders.size, -1, dtype=np.int32)
+
+    return salesperson_order[inv_idx]
 
 
 def build_chunk_table(
@@ -1772,7 +1663,6 @@ def build_chunk_table(
         raise SalesError("pyarrow is required")
 
     rng = np.random.default_rng(int(seed))
-    skip_cols = bool(State.skip_order_cols)
     chunk_idx = int(chunk_idx)
     cap = int(chunk_capacity_orders)
 
@@ -1888,26 +1778,6 @@ def build_chunk_table(
     )
     promo_end_all = State.promo_end_all
 
-    nc_promo_keys = State.new_customer_promo_keys
-    nc_promo_set = frozenset(nc_promo_keys.tolist()) if nc_promo_keys is not None and nc_promo_keys.size > 0 else None
-    # Exact CustomerStartDate and start+N-calendar-month deadline are derived
-    # once at worker bind and shared read-only across every chunk.
-    if nc_promo_set is not None and customer_keys.size > 0:
-        _ckey_to_start_day = getattr(
-            State, "customer_first_eff_start_by_key", None)
-        _ckey_to_deadline_day = getattr(
-            State, "customer_new_promo_end_by_key", None)
-        nc_idx = np.isin(promo_keys_all, list(nc_promo_set))
-        _nc_keys = promo_keys_all[nc_idx]
-        _nc_starts = promo_start_all[nc_idx]
-        _nc_ends = promo_end_all[nc_idx]
-    else:
-        _ckey_to_start_day = None
-        _ckey_to_deadline_day = None
-        _nc_keys = None
-        _nc_starts = None
-        _nc_ends = None
-
     st2g_arr = State.store_to_geo_arr
     g2c_arr = State.geo_to_currency_arr
     if st2g_arr is None or g2c_arr is None:
@@ -1915,13 +1785,10 @@ def build_chunk_table(
 
     file_format = State.file_format
 
-    # IMPORTANT:
-    # - State.sales_schema reflects the *Sales output* schema (driven by skip_order_cols_requested)
-    # - chunk_builder must use the *generation* schema (driven by skip_order_cols effective)
     if file_format == "deltaparquet":
-        schema = State.schema_no_order_delta if skip_cols else State.schema_with_order_delta
+        schema = State.schema_with_order_delta
     else:
-        schema = State.schema_no_order if skip_cols else State.schema_with_order
+        schema = State.schema_with_order
 
     schema_types = {f.name: f.type for f in schema}
 
@@ -2083,57 +1950,40 @@ def build_chunk_table(
         # --------------------------------------------------------
         # ORDERS (use month-specific date pool so month loop is real)
         # --------------------------------------------------------
-        if not skip_cols:
-            orders = build_orders(
-                rng=rng,
-                n=m_lines,
-                skip_cols=False,
-                date_pool=month_date_pool,
-                date_prob=month_date_prob,
-                customers=customer_keys_for_orders,
-                _len_date_pool=len(month_date_pool),
-                _len_customers=n_orders,
-                order_id_start=0,
+        orders = build_orders(
+            rng=rng,
+            n=m_lines,
+            date_pool=month_date_pool,
+            date_prob=month_date_prob,
+            customers=customer_keys_for_orders,
+            _len_date_pool=len(month_date_pool),
+            _len_customers=n_orders,
+            order_id_start=0,
+        )
+
+        customer_keys_out = orders["customer_keys"]
+        order_dates = orders["order_dates"]
+        line_num = orders["line_num"]
+
+        order_dates = _clamp_order_dates_to_customer_lifecycle(
+            order_dates, customer_keys_out)
+
+        if _use_day_ids:
+            order_ids_int = _compute_day_based_order_ids(
+                order_dates, line_num, orders["_repeats"],
+                _date_pool_min_day, _day_stride, _per_chunk_alloc,
+                chunk_idx, _order_id_int64, INT32_MAX,
             )
-
-            customer_keys_out = orders["customer_keys"]
-            order_dates = orders["order_dates"]
-            line_num = orders["line_num"]
-
-            order_dates = _clamp_order_dates_to_customer_lifecycle(
-                order_dates, customer_keys_out)
-
-            if _use_day_ids:
-                order_ids_int = _compute_day_based_order_ids(
-                    order_dates, line_num, orders["_repeats"],
-                    _date_pool_min_day, _day_stride, _per_chunk_alloc,
-                    chunk_idx, _order_id_int64, INT32_MAX,
-                )
-            else:
-                order_ids_int = orders["order_ids_int"]
-
         else:
-            customer_keys_out = customer_keys_for_orders
-            # Honor per-day demand weights (month_date_prob) here too, matching
-            # the order path (build_orders); previously this sampled dates
-            # uniformly, flattening intra-month seasonality when skip_order_cols.
-            if month_date_prob is not None:
-                _od_idx = rng.choice(len(month_date_pool), size=n_orders, p=month_date_prob)
-            else:
-                _od_idx = rng.integers(0, len(month_date_pool), size=n_orders)
-            order_dates = month_date_pool[_od_idx]
-            order_dates = _clamp_order_dates_to_customer_lifecycle(
-                order_dates, customer_keys_out)
-            order_ids_int = None
-            line_num = None
+            order_ids_int = orders["order_ids_int"]
 
         n_lines = int(np.asarray(customer_keys_out).shape[0])
 
         # --------------------------------------------------------
         # STORE (sampled first — needed for assortment filtering)
-        #   Agreement: 1 Store per Order (when order ids exist)
+        #   Agreement: 1 Store per Order
         # --------------------------------------------------------
-        order_starts, order_idx, n_unique_orders = _compute_order_grouping(skip_cols, line_num)
+        order_starts, order_idx, n_unique_orders = _compute_order_grouping(line_num)
 
         # Use per-month eligible stores if available, else fall back to all stores
         _month_stores = store_keys
@@ -2146,11 +1996,11 @@ def build_chunk_table(
         # build_orders sorts by date, so customer_keys_for_orders (pre-sort)
         # is misaligned with order_idx (post-sort). Use sorted order-level
         # keys derived from the line-level output instead.
-        _sorted_order_cust = customer_keys_out[order_starts] if order_starts is not None else customer_keys_for_orders
+        _sorted_order_cust = customer_keys_out[order_starts]
         _store_weight = getattr(State, "store_demand_weight", None)
         store_key_arr = _apply_geo_bias_store_sampling(
-            rng, skip_cols, n_unique_orders, n_lines,
-            _sorted_order_cust, customer_keys_out,
+            rng, n_unique_orders,
+            _sorted_order_cust,
             _month_stores, order_idx,
             getattr(State, "customer_geo_key", None),
             getattr(State, "geo_to_country_id", None),
@@ -2172,8 +2022,8 @@ def build_chunk_table(
 
         # CORRELATION #1: Store → ChannelKey
         sales_channel_key_arr = _apply_store_channel_correlation(
-            rng, store_key_arr, skip_cols,
-            order_idx, order_starts, n_unique_orders, n_lines,
+            store_key_arr,
+            order_idx, order_starts,
             getattr(State, "store_channel_keys", None),
             getattr(State, "channel_prob_by_store", None),
             order_numbers=order_ids_int,
@@ -2319,70 +2169,14 @@ def build_chunk_table(
         # --------------------------------------------------------
         # PROMOTIONS (CORRELATION #5: channel-filtered)
         # --------------------------------------------------------
+        # Promotions are assigned per order after quantities (redemption rules
+        # need order units) with counter-based draws only.
         _pcg = getattr(State, "promo_channel_group", None)
-        if (not skip_cols) and (order_starts is not None):
-            # use order-level dates (first line per order)
-            order_dates_order = np.asarray(order_dates, dtype="datetime64[D]")[order_starts]
-            _order_ch = sales_channel_key_arr[order_starts] if sales_channel_key_arr is not None else None
-
-            promo_order_keys = apply_promotions(
-                rng=rng,
-                n=n_unique_orders,
-                order_dates=order_dates_order,
-                promo_keys_all=promo_keys_all,
-                promo_start_all=promo_start_all,
-                promo_end_all=promo_end_all,
-                no_discount_key=no_discount_key,
-                channel_keys=_order_ch,
-                promo_channel_group=_pcg,
-                promo_salience_all=promo_salience_all,
-                customer_keys=customer_keys_out[order_starts],
-                customer_loyalty_tier_by_key=getattr(
-                    State, "customer_loyalty_tier_by_key", None),
-                customer_start_day_by_key=_ckey_to_start_day,
-                customer_new_promo_end_by_key=_ckey_to_deadline_day,
-                promo_audience_group=promo_audience_group,
-            )
-
-            promo_keys = np.asarray(promo_order_keys, dtype=np.int32)[order_idx]
-        else:
-            promo_keys = apply_promotions(
-                rng=rng,
-                n=n_lines,
-                order_dates=order_dates,
-                promo_keys_all=promo_keys_all,
-                promo_start_all=promo_start_all,
-                promo_end_all=promo_end_all,
-                no_discount_key=no_discount_key,
-                channel_keys=sales_channel_key_arr,
-                promo_channel_group=_pcg,
-                promo_salience_all=promo_salience_all,
-                customer_keys=customer_keys_out,
-                customer_loyalty_tier_by_key=getattr(
-                    State, "customer_loyalty_tier_by_key", None),
-                customer_start_day_by_key=_ckey_to_start_day,
-                customer_new_promo_end_by_key=_ckey_to_deadline_day,
-                promo_audience_group=promo_audience_group,
-            )
-        promo_keys = np.asarray(promo_keys, dtype=np.int32)
-
-        # New Customer promo: strip invalid + force-assign to new customers
-        promo_keys = _apply_new_customer_promo(
-            promo_keys, order_dates, customer_keys_out,
-            sales_channel_key_arr,
-            _ckey_to_start_day, _ckey_to_deadline_day,
-            _nc_keys, _nc_starts, _nc_ends,
-            nc_promo_set,
-            no_discount_key,
-            _pcg, promo_keys_all,
-        )
 
         # --------------------------------------------------------
         # EMPLOYEE (EmployeeKey)
-        #   Agreement:
-        #     - If order identifiers exist (skip_cols == False): 1 salesperson per order (broadcast to all lines),
-        #       still respecting effective-dated store assignments by (StoreKey, OrderDate).
-        #     - If order identifiers do not exist: keep line-level sampling (old behavior).
+        #   Agreement: 1 salesperson per order (broadcast to all lines),
+        #   respecting effective-dated store assignments by (StoreKey, OrderDate).
         # - DAY-accurate effective-dated bridge:
         #     State.salesperson_effective_by_store[store] = (emp_keys[int32], start_dates[D], end_dates[D], weights[f64])
         # - No eligible salesperson for a (store, date) => -1 (dropped downstream by the
@@ -2392,7 +2186,7 @@ def build_chunk_table(
 
         # STRICT: no cross-store salesperson fallback. If no eligible salesperson exists, we emit -1.
         salesperson_key_arr = _assign_salespersons(
-            skip_cols, order_ids_int, order_starts, order_idx,
+            order_ids_int, order_starts, order_idx,
             store_key_arr, order_dates, eff, rng,
         )
 
@@ -2413,6 +2207,37 @@ def build_chunk_table(
             ) if _organization_on else None,
         )
 
+        _pcat = getattr(State, "product_category_key", None)
+        promo_keys, promo_in_scope = assign_planned_promotions(
+            order_starts=order_starts,
+            order_numbers=order_ids_int,
+            order_dates=order_dates,
+            channel_keys=sales_channel_key_arr,
+            customer_keys=customer_keys_out,
+            line_category=(_pcat[prod_idx] if _pcat is not None else None),
+            qty=qty,
+            promo_keys_all=promo_keys_all,
+            promo_start_all=promo_start_all,
+            promo_end_all=promo_end_all,
+            promo_discount_pct_all=State.promo_discount_pct_all,
+            promo_tier=State.promo_tier,
+            promo_redeem_prob=State.promo_redeem_prob,
+            promo_min_units=State.promo_min_units,
+            promo_min_lines=State.promo_min_lines,
+            promo_scope_ok=State.promo_scope_ok,
+            promo_channel_group=_pcg,
+            promo_audience_group=promo_audience_group,
+            promo_salience_all=promo_salience_all,
+            precedence=State.promo_precedence or "tiers",
+            customer_loyalty_tier_by_key=getattr(
+                State, "customer_loyalty_tier_by_key", None),
+            customer_start_day_by_key=getattr(
+                State, "customer_first_eff_start_by_key", None),
+            customer_new_promo_end_by_key=getattr(
+                State, "customer_new_promo_end_by_key", None),
+            no_discount_key=no_discount_key,
+        )
+
         price = compute_prices(
             n=len(customer_keys_out),
             unit_price=unit_price,
@@ -2425,7 +2250,12 @@ def build_chunk_table(
             price=price,
             promo_keys=promo_keys,
             promo_discount_pct=(
-                promo_discount_pct_by_key[promo_keys]
+                (
+                    promo_discount_pct_by_key[promo_keys]
+                    if promo_in_scope is None
+                    # Lines outside the promotion's category scope: no discount.
+                    else np.where(promo_in_scope, promo_discount_pct_by_key[promo_keys], 0.0)
+                )
                 if promo_discount_pct_by_key is not None else None
             ),
             no_discount_key=no_discount_key,
@@ -2449,9 +2279,8 @@ def build_chunk_table(
         # Base columns
         cols: dict[str, object] = {}
 
-        if not skip_cols:
-            cols["OrderNumber"] = order_ids_int
-            cols["OrderLineNumber"] = line_num
+        cols["OrderNumber"] = order_ids_int
+        cols["OrderLineNumber"] = line_num
 
         # SCD2: remap IsCurrent CustomerKey → version-specific CustomerKey using actual OrderDate
         customer_keys_out = _remap_customer_scd2(customer_keys_out, _order_epoch_days)
@@ -2495,7 +2324,6 @@ def build_chunk_table(
                 "State": State,
                 "rng": rng,
                 "n": n_rows,
-                "skip_cols": skip_cols,
                 "chunk_idx": chunk_idx,
                 "seed": seed,
                 "schema_types": schema_types,
@@ -2509,7 +2337,7 @@ def build_chunk_table(
                 "currency_keys": currency_arr,
                 "order_dates": order_dates,
 
-                # order cols (may be None if skip_cols=True)
+                # order cols
                 "order_ids_int": order_ids_int,
                 "line_num": line_num,
 

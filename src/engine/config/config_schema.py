@@ -205,6 +205,7 @@ class BudgetConfig(_Base):
 # -- Customers --
 
 class CustomersConfig(_Base):
+    seed: Optional[int] = Field(default=None, ge=0)
     total_customers: Optional[int] = None
     active_ratio: float = 0.98
     profile: Optional[str] = None  # DEPRECATED: use models.macro_demand.trend
@@ -227,7 +228,7 @@ class CustomersConfig(_Base):
     # Injected by dimensions_runner
     global_dates: Optional[Any] = None
     # Household grouping: fraction of individual customers in multi-person households
-    household_pct: Optional[float] = None
+    household_pct: Optional[float] = Field(default=None, ge=0, le=1)
     # SCD Type 2 settings (nested block)
     scd2: Optional["CustomersSCD2Config"] = None
 
@@ -386,30 +387,72 @@ class GeographyConfig(_Base):
 
 # -- Inventory --
 
-class ABCStockMultiplierConfig(_Base):
-    A: float = 1.20
-    B: float = 1.00
-    C: float = 0.60
-
-
 class ShrinkageConfig(_Base):
     enabled: bool = True
     rate: float = 0.02
 
 
+class InventoryForecastConfig(_Base):
+    # auto: Croston-SBA for intermittent pairs, exponential smoothing otherwise.
+    method: Literal["auto", "ses", "sba", "tsb"] = "auto"
+    alpha: float = Field(0.2, gt=0.0, le=1.0)
+    # Credibility n / (n + k) on the observed forecast after n months of history.
+    prior_weight_months: float = Field(3.0, ge=0.0)
+
+
+class InventoryServiceLevelConfig(_Base):
+    """Cycle service level (chance of no stockout in a review period) by ABC class."""
+    A: float = Field(0.97, gt=0.5, lt=1.0)
+    B: float = Field(0.95, gt=0.5, lt=1.0)
+    C: float = Field(0.90, gt=0.5, lt=1.0)
+
+
+class InventoryCasePackConfig(_Base):
+    # max_weeks: whole cases only when a case is at most max_weeks of demand.
+    # min_order: order at least min(case, max_weeks of demand).
+    rule: Literal["always", "max_weeks", "min_order", "never"] = "max_weeks"
+    max_weeks: float = Field(8.0, gt=0.0)
+
+
+class InventoryOrderOutcomesConfig(_Base):
+    """Share of orders arriving on time and one review period late; the rest are missed."""
+    on_time: float = Field(0.90, ge=0.0, le=1.0)
+    late: float = Field(0.08, ge=0.0, le=1.0)
+
+    @model_validator(mode="after")
+    def _check_total(self) -> "InventoryOrderOutcomesConfig":
+        if self.on_time + self.late > 1.0 + 1e-9:
+            raise ValueError("inventory.order_outcomes: on_time + late must be at most 1")
+        return self
+
+
+class InventoryStockingConfig(_Base):
+    # Pairs whose trailing 12-month demand averages under this many units a
+    # month are stocked at one hub per product and pool. 0 disables pooling.
+    pool_below_units_per_month: float = Field(1.0, ge=0.0)
+    pool_scope: Literal["continent", "country", "product"] = "continent"
+    # A stock point opens once it has had demand in this many of the trailing 12 months.
+    activation_demand_months: int = Field(3, ge=1, le=12)
+
+
 class InventoryConfig(_Base):
+    """Demand-driven inventory: causal forecast, service-level policy and
+    regional pooling (docs/INVENTORY_MODEL_DESIGN.md)."""
     enabled: bool = True
     seed: int = 42
-    grain: str = "monthly"
+    grain: Literal["monthly", "quarterly"] = "monthly"
     partition_by: Optional[List[str]] = ["Year"]
     abc_filter: Optional[List[str]] = None
-    min_demand_months: int = 6
-    initial_stock_multiplier: float = 1.5
-    reorder_compliance: float = 0.65
-    lead_time_variance: float = 0.40
-    overstock_bias: float = 1.0
-    abc_stock_multiplier: ABCStockMultiplierConfig = ABCStockMultiplierConfig()
     shrinkage: ShrinkageConfig = ShrinkageConfig()
+    forecast: InventoryForecastConfig = Field(default_factory=InventoryForecastConfig)
+    service_level: InventoryServiceLevelConfig = Field(default_factory=InventoryServiceLevelConfig)
+    case_pack: InventoryCasePackConfig = Field(default_factory=InventoryCasePackConfig)
+    lead_time: Literal["fractional", "whole_months"] = "fractional"
+    order_outcomes: InventoryOrderOutcomesConfig = Field(default_factory=InventoryOrderOutcomesConfig)
+    seasonality: Literal["shared", "none"] = "shared"
+    stocking: InventoryStockingConfig = Field(default_factory=InventoryStockingConfig)
+    # Publish QuantityOrdered, ShortageQuantity, ReorderPointQuantity, OrderUpToQuantity.
+    publish_policy_columns: bool = True
     write_chunk_rows: int = Field(2_000_000, ge=1)
 
 
@@ -469,18 +512,71 @@ class ProductsConfig(_Base):
 
 # -- Promotions --
 
+PromotionTypeKey = Literal[
+    "seasonal", "clearance", "limited", "flash",
+    "volume", "loyalty", "bundle", "new_customer",
+]
+
+
+class PromotionAnnualRatesConfig(_Base):
+    """Promotions per year by type."""
+    seasonal: float = Field(2.2, ge=0, le=100)
+    clearance: float = Field(0.8, ge=0, le=100)
+    limited: float = Field(1.0, ge=0, le=100)
+    flash: float = Field(1.2, ge=0, le=100)
+    volume: float = Field(0.8, ge=0, le=100)
+    loyalty: float = Field(0.6, ge=0, le=100)
+    bundle: float = Field(0.6, ge=0, le=100)
+    new_customer: float = Field(0.6, ge=0, le=100)
+
+
+class PromotionHolidaysConfig(_Base):
+    """Year-to-year variation of the holiday calendar."""
+    # +/- fraction points around each holiday's run-level base depth.
+    depth_jitter: float = Field(0.03, ge=0, le=0.5)
+    # Yearly probability that a holiday changes its channel scope.
+    channel_change: float = Field(0.05, ge=0, le=1)
+    # +/- days on each boundary, limited to a quarter of the event.
+    boundary_jitter_days: int = Field(3, ge=0, le=30)
+    # Holiday name -> number of product categories it covers (drawn once per run).
+    category_events: Dict[str, int] = Field(
+        default_factory=lambda: {"Back-to-School": 4, "Diwali": 4},
+    )
+
+    @model_validator(mode="after")
+    def _check_events(self) -> "PromotionHolidaysConfig":
+        from src.defaults import PROMOTION_HOLIDAYS
+        known = {h[0] for h in PROMOTION_HOLIDAYS}
+        for name, k in self.category_events.items():
+            if name not in known:
+                raise ValueError(
+                    f"category_events: unknown holiday {name!r}; "
+                    f"expected one of {sorted(known)}"
+                )
+            if int(k) < 1:
+                raise ValueError(f"category_events[{name!r}] must be >= 1, got {k}")
+        return self
+
+
+class PromotionScopeConfig(_Base):
+    """Product-category scope of campaign promotions (0 = all categories)."""
+    seasonal_categories: int = Field(4, ge=0)
+    clearance_categories: int = Field(2, ge=0)
+
+
 class PromotionsConfig(_Base):
+    """Planned promotion calendar: persistent holidays, annual campaigns,
+    category scope, precedence tiers and redemption
+    (docs/PROMOTION_MODEL_DESIGN.md)."""
+    annual_rates: PromotionAnnualRatesConfig = Field(default_factory=PromotionAnnualRatesConfig)
+    # Types run as one full-year promotion per year.
+    programmes: List[PromotionTypeKey] = Field(
+        default_factory=lambda: ["volume", "new_customer"],
+    )
+    holidays: PromotionHolidaysConfig = Field(default_factory=PromotionHolidaysConfig)
+    scope: PromotionScopeConfig = Field(default_factory=PromotionScopeConfig)
     # Exact calendar months after CustomerStartDate (inclusive deadline).
     new_customer_window_months: int = Field(3, ge=0, le=120)
-    num_seasonal: Optional[int] = None
-    num_clearance: Optional[int] = None
-    num_limited: Optional[int] = None
-    num_flash: Optional[int] = None
-    num_volume: Optional[int] = None
-    num_loyalty: Optional[int] = None
-    num_bundle: Optional[int] = None
-    num_new_customer: Optional[int] = None
-    total_promotions: Optional[int] = None
     seed: Optional[int] = None
     override: Optional[Dict[str, Any]] = None
     # Parquet output knobs
@@ -532,7 +628,6 @@ class SalesConfig(_Base):
     max_lines_per_order: int = 5
     file_format: str = "parquet"
     sales_output: str = "sales"
-    skip_order_cols: bool = False
 
     # Merge (flattened from sales.merge block)
     merge_parquet: bool = True
@@ -607,17 +702,6 @@ class SalesConfig(_Base):
 
 # -- Scale --
 
-class ScalePromotionsConfig(_Base):
-    seasonal: Optional[int] = None
-    clearance: Optional[int] = None
-    limited: Optional[int] = None
-    flash: Optional[int] = None
-    volume: Optional[int] = None
-    loyalty: Optional[int] = None
-    bundle: Optional[int] = None
-    new_customer: Optional[int] = None
-
-
 class ScaleProductsConfig(_Base):
     catalog: Literal["contoso", "synthetic", "all"] = "all"
     rows: Optional[int] = None
@@ -628,7 +712,6 @@ class ScaleConfig(_Base):
     products: Optional[Union[ScaleProductsConfig, int]] = None
     customers: Optional[int] = None
     stores: Optional[int] = None
-    promotions: Optional[Union[ScalePromotionsConfig, Dict[str, int]]] = None
 
 
 # -- Stores --
@@ -948,14 +1031,10 @@ class MarkdownConfig(_Base):
     max_pct_of_price: float = 0.50
     min_net_price: float = 0.01
     allow_negative_margin: bool = False
+    # DiscountAmount is always reconciled with the assigned PromotionKey: only
+    # promoted lines carry a discount, so a "no promotion" row never shows a
+    # markdown and every promoted line does.
     ladder: List[MarkdownLadderEntry] = []
-    # Reconcile the per-row DiscountAmount with the assigned
-    # PromotionKey. When True (default), a discount is a consequence of a
-    # promotion — only promoted lines (PromotionKey != no_discount_key) carry a
-    # discount and each draws from the *nonzero* ladder, so a "no promotion" row
-    # never shows a markdown and vice versa. When False, the legacy independent
-    # markdown lottery is used (discount unrelated to PromotionKey).
-    reconcile_promotions: bool = True
 
 
 class PriceBandEntry(_Base):
@@ -1127,9 +1206,9 @@ class CustomersDemandConfig(_Base):
 # =========================================================================
 
 class PromoSalienceConfig(_Base):
-    """Weight promotion selection by salience, so deeper / more
-    prominent promotions are redeemed more often than shallow ones (instead of a
-    uniform draw among the promotions active on a given date/channel).
+    """Per-order promotion assignment. Salience weights the pick so deeper /
+    more prominent promotions are redeemed more often than shallow ones
+    (instead of a uniform draw among the eligible promotions).
 
     salience = exp(beta * DiscountPct) * type_weights[PromotionType].
     """
@@ -1143,6 +1222,28 @@ class PromoSalienceConfig(_Base):
     # Clamp the deepest/shallowest salience spread so a deep promo can't fully
     # starve shallow ones (the shallowest keeps >= 1/max_weight_ratio share).
     max_weight_ratio: float = 12.0
+    # Per-order assignment rules.
+    # tiers: event > campaign > targeted offer, salience pick within the tier;
+    # salience: salience pick among all eligible; deepest: deepest offer wins.
+    precedence: Literal["tiers", "salience", "deepest"] = "tiers"
+    redemption: "PromotionRedemptionConfig" = Field(
+        default_factory=lambda: PromotionRedemptionConfig(),
+    )
+    order_conditions: "PromotionOrderConditionsConfig" = Field(
+        default_factory=lambda: PromotionOrderConditionsConfig(),
+    )
+
+
+class PromotionRedemptionConfig(_Base):
+    """Share of eligible orders that redeem a coupon-like offer."""
+    loyalty: float = Field(0.5, ge=0, le=1)
+    new_customer: float = Field(0.7, ge=0, le=1)
+
+
+class PromotionOrderConditionsConfig(_Base):
+    """Order conditions for volume and bundle offers."""
+    volume_min_units: int = Field(10, ge=0)
+    bundle_min_lines: int = Field(2, ge=0)
 
 
 class FulfillmentConfig(_Base):

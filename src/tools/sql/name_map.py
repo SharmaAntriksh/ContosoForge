@@ -11,9 +11,9 @@ feeds its consumers so they can never drift:
 The identifier universe is the union of:
   * every table in ``STATIC_SCHEMAS`` (which already includes all fact tables),
   * every column of those tables, using the dynamic generators for ``Dates``
-    (``get_dates_schema``, maximal config) and ``Sales`` (``get_sales_schema``
-    with ``skip_order_cols=False``) so the *superset* of possible columns is
-    covered regardless of the run's config.
+    (``get_dates_schema``, maximal config) and ``Sales`` (``get_sales_schema``)
+    so the *superset* of possible columns is covered regardless of the run's
+    config.
 
 Two validations run at build time:
   * **Collisions are a hard error.** If two distinct originals collapse to the
@@ -99,8 +99,7 @@ def _table_to_columns() -> dict[str, list[str]]:
     """
     t2c = {table: [col for col, _ in cols] for table, cols in STATIC_SCHEMAS.items()}
     t2c["Dates"] = [col for col, _ in get_dates_schema(_maximal_dates_cfg())]
-    # skip_order_cols=False -> superset including OrderNumber / OrderLineNumber.
-    t2c["Sales"] = [col for col, _ in get_sales_schema(False)]
+    t2c["Sales"] = [col for col, _ in get_sales_schema()]
     return t2c
 
 
@@ -126,7 +125,9 @@ def _checked_map(originals: Iterable[str], case: IdentifierCase, scope: str) -> 
     return out
 
 
-def build_name_map(case: IdentifierCase) -> NameMap:
+def build_name_map(
+    case: IdentifierCase, *, column_overrides: Mapping[str, Iterable[str]] | None = None,
+) -> NameMap:
     """Build the validated name map for ``case``.
 
     Raises :class:`ValidationError` if any table names collide or any table's
@@ -134,6 +135,8 @@ def build_name_map(case: IdentifierCase) -> NameMap:
     is the identity and cannot collide.
     """
     t2c = _table_to_columns()
+    if column_overrides is not None:
+        t2c.update({table: list(cols) for table, cols in column_overrides.items()})
 
     tables = _checked_map(t2c.keys(), case, "table names")
 

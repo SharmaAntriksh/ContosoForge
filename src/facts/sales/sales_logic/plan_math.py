@@ -24,15 +24,35 @@ def month_offsets_int(date_pool) -> np.ndarray:
     return np.asarray(date_pool).astype("datetime64[M]").astype("int64")
 
 
-def plan_avg_lines(eff_skip: bool, max_lines_per_order: int) -> float:
+def month_day_share(date_pool) -> np.ndarray | None:
+    """Share of each month's calendar days present in ``date_pool``.
+
+    Indexed like ``month_offsets_int`` (offset 0 = first month). Returns
+    ``None`` when every month is complete, so month-aligned ranges keep the
+    unweighted plan exactly.
+    """
+    days = np.unique(np.asarray(date_pool).astype("datetime64[D]"))
+    if days.size == 0:
+        return None
+    months = days.astype("datetime64[M]")
+    offsets = (months - months.min()).astype("int64")
+    present = np.bincount(offsets, minlength=int(offsets.max()) + 1).astype("float64")
+    first = months.min() + np.arange(present.size)
+    in_month = ((first + 1).astype("datetime64[D]") - first.astype("datetime64[D]")).astype("float64")
+    share = present / in_month
+    if np.all(share >= 1.0):
+        return None
+    return np.minimum(share, 1.0)
+
+
+def plan_avg_lines(max_lines_per_order: int) -> float:
     """Average lines per order used to turn a month's row count into an order
     count for the global plan.
 
-    1.8 whenever orders are materialized with multi-line capacity; 1.0 when
-    every order is a single line (``skip_order_cols``, or
-    ``max_lines_per_order == 1``, collapses orders == lines).
+    1.8 whenever orders have multi-line capacity; 1.0 when every order is a
+    single line (``max_lines_per_order == 1`` collapses orders == lines).
     """
-    return 1.8 if (not eff_skip and int(max_lines_per_order) > 1) else 1.0
+    return 1.8 if int(max_lines_per_order) > 1 else 1.0
 
 
 # A deliberately separate, coarser estimate used ONLY by the customer-discovery

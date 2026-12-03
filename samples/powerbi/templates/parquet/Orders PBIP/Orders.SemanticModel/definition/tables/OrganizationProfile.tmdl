@@ -1,11 +1,24 @@
 table OrganizationProfile
+	description: End-of-window customer snapshot, repeated by CustomerKey for all historical versions. Use CustomerID for entity counts; ProfileAsOfDate is the reference date.
 	lineageTag: 7db111d9-3709-453f-8a59-9be2d3d0d438
+
+	column CustomerID
+		dataType: int64
+		lineageTag: eb9070cf-625c-57f4-a378-1161eda580e2
+		summarizeBy: none
+		sourceColumn: CustomerID
+
+	column ProfileAsOfDate
+		dataType: dateTime
+		lineageTag: bcc878fb-be40-5aea-acc6-eba9fc7277e2
+		summarizeBy: none
+		sourceColumn: ProfileAsOfDate
 
 	column CustomerKey
 		dataType: int64
 		formatString: 0
 		lineageTag: 7195838c-f9ea-463f-9b96-a8472b962025
-		summarizeBy: count
+		summarizeBy: none
 		sourceColumn: CustomerKey
 
 		annotation SummarizationSetBy = Automatic
@@ -29,7 +42,7 @@ table OrganizationProfile
 	column AnnualRevenue
 		dataType: double
 		lineageTag: ca056f82-e271-4290-b512-51460958086d
-		summarizeBy: sum
+		summarizeBy: none
 		sourceColumn: AnnualRevenue
 
 		annotation SummarizationSetBy = Automatic
@@ -40,7 +53,7 @@ table OrganizationProfile
 		dataType: int64
 		formatString: 0
 		lineageTag: 60a47339-4a36-44a3-8345-dcf0c03b733f
-		summarizeBy: sum
+		summarizeBy: none
 		sourceColumn: FoundedYear
 
 		annotation SummarizationSetBy = Automatic
@@ -106,7 +119,7 @@ table OrganizationProfile
 		dataType: int64
 		formatString: 0
 		lineageTag: 39114dd5-9fa5-4d55-83b4-79f0644e759d
-		summarizeBy: sum
+		summarizeBy: none
 		sourceColumn: NumberOfEmployees
 
 		annotation SummarizationSetBy = Automatic
@@ -115,7 +128,7 @@ table OrganizationProfile
 		dataType: int64
 		formatString: 0
 		lineageTag: 28412fa9-4d82-47ac-830f-cddca41aae71
-		summarizeBy: sum
+		summarizeBy: none
 		sourceColumn: NumberOfLocations
 
 		annotation SummarizationSetBy = Automatic
@@ -169,11 +182,11 @@ table OrganizationProfile
 
 		annotation SummarizationSetBy = Automatic
 
-	column AvgOrderValueUSD
+	column EstimatedAvgOrderValueUSD
 		dataType: double
 		lineageTag: 4c196f35-f72e-40b2-896c-ec1297b3dbe5
-		summarizeBy: sum
-		sourceColumn: AvgOrderValueUSD
+		summarizeBy: none
+		sourceColumn: EstimatedAvgOrderValueUSD
 
 		annotation SummarizationSetBy = Automatic
 
@@ -191,7 +204,7 @@ table OrganizationProfile
 	column YearsAsCustomer
 		dataType: double
 		lineageTag: 84b96f57-3f59-40f6-9173-dd6a5d73cc45
-		summarizeBy: sum
+		summarizeBy: none
 		sourceColumn: YearsAsCustomer
 
 		annotation SummarizationSetBy = Automatic

@@ -1,8 +1,9 @@
 """Inventory snapshot fact table generation.
 
-Generates monthly periodic snapshots at the (ProductKey, WarehouseKey) grain,
-simulating realistic stock levels driven by actual sales demand and
-ProductProfile replenishment attributes.
+Generates monthly or quarterly snapshots at the (ProductKey, WarehouseKey)
+grain from the demand-driven model in ``demand_driven.py``: a causal forecast
+of actual Sales demand, a service-level order-up-to policy and regional
+pooling of slow stock.
 """
 from __future__ import annotations
 

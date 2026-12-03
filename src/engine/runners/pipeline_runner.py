@@ -20,7 +20,7 @@ from src.engine.runners.sales_runner import run_sales_pipeline
 from src.exceptions import ConfigError, PipelineError
 from src.utils.logging_utils import debug, done, info, fail, fmt_sec
 from src.utils.write_metrics import artifact_stats, log_write_metric
-from src.utils.promotion_buckets import PROMOTION_BUCKET_KEYS, distribute_total
+from src.utils.promotion_rates import set_campaign_rate_total
 
 
 # ----------------------------
@@ -34,7 +34,6 @@ class PipelineOverrides:
     sales_rows: Optional[int] = None            # sales.total_rows
     workers: Optional[int] = None               # sales.workers
     chunk_size: Optional[int] = None            # sales.chunk_size
-    skip_order_cols: Optional[bool] = None      # sales.skip_order_cols
     row_group_size: Optional[int] = None        # sales.row_group_size (parquet/deltaparquet only)
 
     # Global dates (defaults.dates)
@@ -45,7 +44,7 @@ class PipelineOverrides:
     customers: Optional[int] = None             # customers.total_customers
     stores: Optional[int] = None                # stores.num_stores
     products: Optional[int] = None              # products.num_products
-    promotions: Optional[int] = None            # "total" promotions, distributed across buckets when possible
+    promotions: Optional[float] = None          # campaign promotions per year; scales promotions.annual_rates
 
     # SCD2 toggles
     products_scd2: Optional[bool] = None        # products.scd2.enabled
@@ -348,8 +347,6 @@ def _apply_overrides(cfg, sales_cfg, overrides: PipelineOverrides):
     if overrides.chunk_size is not None:
         sales_cfg.chunk_size = int(overrides.chunk_size)
 
-    if overrides.skip_order_cols is not None:
-        sales_cfg.skip_order_cols = bool(overrides.skip_order_cols)
 
     if overrides.row_group_size is not None:
         fmt = str(sales_cfg.file_format or "").lower()
@@ -378,7 +375,7 @@ def _apply_overrides(cfg, sales_cfg, overrides: PipelineOverrides):
         cfg.products.num_products = int(overrides.products)
 
     if overrides.promotions is not None:
-        _apply_promotions_total(cfg.promotions, int(overrides.promotions))
+        set_campaign_rate_total(cfg.promotions, float(overrides.promotions))
 
     if overrides.products_scd2 is not None:
         if cfg.products.scd2 is None:
@@ -466,33 +463,3 @@ def _ensure_defaults_dates(cfg) -> None:
     if cfg.defaults.dates is None:
         from src.engine.config.config_schema import GlobalDatesConfig
         cfg.defaults.dates = GlobalDatesConfig()
-
-
-def _apply_promotions_total(promotions_cfg, total: int) -> None:
-    """
-    Distribute a requested total across the eight promotion buckets
-    (num_seasonal, num_clearance, num_limited, num_flash, num_volume,
-    num_loyalty, num_bundle, num_new_customer), proportionally to their
-    configured values.  Buckets left unset (None) carry 0 weight; when no
-    bucket carries weight the total is split evenly.
-
-    The buckets are always written with concrete counts so ``--promotions N``
-    is honored even on a config that does not enumerate every bucket
-    (previously the total was stored but silently ignored by the generator).
-
-    Per-year holiday promotions are generated separately and are not counted
-    toward ``total``.
-    """
-    total = max(0, int(total))
-
-    for k in PROMOTION_BUCKET_KEYS:
-        val = getattr(promotions_cfg, k, None)
-        if val is not None and int(val) < 0:
-            raise ConfigError(f"promotions.{k} must be non-negative, got {val}")
-
-    weights = [int(getattr(promotions_cfg, k, 0) or 0) for k in PROMOTION_BUCKET_KEYS]
-    counts = distribute_total(weights, total)
-
-    for k, c in zip(PROMOTION_BUCKET_KEYS, counts):
-        object.__setattr__(promotions_cfg, k, c)
-    promotions_cfg.total_promotions = total

@@ -267,13 +267,16 @@ def _lower_series(s: pd.Series) -> pd.Series:
     return s.astype("string").fillna("").str.lower()
 
 
-def _resolve_subcategory_names(df: pd.DataFrame, output_folder: Path) -> np.ndarray:
-    """Map each row's SubcategoryKey to its subcategory name string."""
+def _subcategory_source(output_folder: Path) -> Path:
     subcat_path = output_folder / "product_subcategory.parquet"
     if subcat_path.exists():
-        sc = pd.read_parquet(subcat_path)
-    else:
-        sc = pd.read_parquet(Path("data/contoso_products/product_subcategory.parquet"))
+        return subcat_path
+    return Path("data/contoso_products/product_subcategory.parquet")
+
+
+def _resolve_subcategory_names(df: pd.DataFrame, output_folder: Path) -> np.ndarray:
+    """Map each row's SubcategoryKey to its subcategory name string."""
+    sc = pd.read_parquet(_subcategory_source(output_folder))
     name_col = "Subcategory" if "Subcategory" in sc.columns else "SubcategoryLabel"
     subcat_map = dict(zip(sc["SubcategoryKey"], sc[name_col].astype(str).str.strip()))
     return df["SubcategoryKey"].map(subcat_map).fillna("Unknown").to_numpy()

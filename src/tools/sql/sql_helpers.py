@@ -35,18 +35,13 @@ def odbc_brace(value: str) -> str:
 # -------------------------------------------------------------------
 
 def returns_enabled(cfg: Optional[Mapping]) -> bool:
-    """Return True if returns are effectively enabled."""
+    """Return True if returns are enabled."""
     if cfg is None:
         return True
     returns_cfg = getattr(cfg, "returns", None)
     if isinstance(returns_cfg, Mapping) and isinstance(getattr(returns_cfg, "enabled", None), (bool, int)):
         if not bool(returns_cfg.enabled):
             return False
-    sales_cfg = getattr(cfg, "sales", None)
-    skip_order = bool(getattr(sales_cfg, "skip_order_cols", False) if sales_cfg else False)
-    sales_output = str(getattr(sales_cfg, "sales_output", "sales") if sales_cfg else "sales").strip().lower()
-    if skip_order and sales_output == "sales":
-        return False
     return True
 
 

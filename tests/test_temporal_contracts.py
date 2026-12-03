@@ -9,6 +9,8 @@ import pytest
 from src.facts.complaints.runner import _DELIVERY_ANCHORED_TYPES
 from tests import sales_gen
 
+pytestmark = pytest.mark.tier1_integrity
+
 
 def _find_one(roots: list[Path], name: str) -> Path:
     matches = [path for root in roots for path in root.rglob(name)]

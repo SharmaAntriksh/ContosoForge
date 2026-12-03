@@ -857,17 +857,9 @@ class TestExcludedDimFiles:
         assert "customer_subscriptions.parquet" in excluded
 
     def test_returns_enabled(self):
-        cfg = AppConfig.model_validate({"returns": {"enabled": True}, "sales": {"skip_order_cols": False}})
+        cfg = AppConfig.model_validate({"returns": {"enabled": True}})
         excluded = _excluded_dim_files(cfg)
         assert "return_reason.parquet" not in excluded
-
-    def test_returns_enabled_but_skip_order(self):
-        cfg = AppConfig.model_validate({
-            "returns": {"enabled": True},
-            "sales": {"skip_order_cols": True, "sales_output": "sales"},
-        })
-        excluded = _excluded_dim_files(cfg)
-        assert "return_reason.parquet" in excluded
 
 
 # ===================================================================
@@ -1174,16 +1166,6 @@ class TestBuildParser:
         args = parser.parse_args(["--customers", "5000"])
         assert args.customers == 5000
 
-    def test_skip_order_cols_bool(self):
-        parser = build_parser()
-        args = parser.parse_args(["--skip-order-cols", "true"])
-        assert args.skip_order_cols is True
-
-    def test_skip_order_cols_const(self):
-        parser = build_parser()
-        args = parser.parse_args(["--skip-order-cols"])
-        assert args.skip_order_cols is True
-
     def test_all_defaults(self):
         parser = build_parser()
         args = parser.parse_args([])
@@ -1205,7 +1187,7 @@ class TestBuildParser:
         assert args.stores is None
         assert args.products is None
         assert args.promotions is None
-        assert args.skip_order_cols is None
+        assert not hasattr(args, "skip_order_cols")
 
 
 # ===================================================================

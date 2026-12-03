@@ -434,7 +434,7 @@ class TestPromotionReconciliation:
         State.reset()
         _reset_caches()
 
-    def _bind_state(self, *, reconcile: bool, ladder=None):
+    def _bind_state(self, *, ladder=None):
         # Plain-dict models_cfg (build_prices reads via .get); appearance off so
         # a nonzero drawn discount is not snapped away, inflation off (factor 1).
         if ladder is None:
@@ -455,7 +455,6 @@ class TestPromotionReconciliation:
                     "max_pct_of_price": 0.50,
                     "min_net_price": 0.01,
                     "allow_negative_margin": False,
-                    "reconcile_promotions": reconcile,
                     "ladder": ladder,
                 },
             }
@@ -473,8 +472,8 @@ class TestPromotionReconciliation:
             "final_net_price": up_arr.copy(),
         }
 
-    def _run(self, *, reconcile, promo_keys, n=None, ladder=None):
-        self._bind_state(reconcile=reconcile, ladder=ladder)
+    def _run(self, *, promo_keys, n=None, ladder=None):
+        self._bind_state(ladder=ladder)
         n = int(n if n is not None else len(promo_keys))
         order_dates = np.full(n, np.datetime64("2022-06-15"), dtype="datetime64[D]")
         # Per-line entity key so the counter-based markdown varies per line.
@@ -491,7 +490,7 @@ class TestPromotionReconciliation:
         # Alternating no-promo / promo rows.
         n = 400
         promo_keys = np.where(np.arange(n) % 2 == 0, self.NO_DISCOUNT_KEY, 5).astype(np.int32)
-        disc, net = self._run(reconcile=True, promo_keys=promo_keys)
+        disc, net = self._run(promo_keys=promo_keys)
 
         no_promo = promo_keys == self.NO_DISCOUNT_KEY
         promo = ~no_promo
@@ -506,7 +505,7 @@ class TestPromotionReconciliation:
         np.testing.assert_allclose(net, np.round(100.0 - disc, 2))
 
     def test_nominal_promotion_depth_drives_realized_discount(self):
-        self._bind_state(reconcile=True)
+        self._bind_state()
         nominal = np.array([0.0, 0.10, 0.25, 0.60], dtype=np.float64)
         promo = np.array([1, 2, 3, 4], dtype=np.int32)
         price = build_prices(
@@ -524,19 +523,11 @@ class TestPromotionReconciliation:
         np.testing.assert_allclose(price["discount_amt"], [0.0, 10.0, 25.0, 50.0])
         assert np.all(price["final_net_price"] >= price["final_unit_cost"] + 0.01)
 
-    def test_reconcile_off_is_promo_independent(self):
-        # Legacy behavior: markdown is drawn independently of PromotionKey, so
-        # some no-promotion rows still receive a discount (the pre-3.5 bug).
-        n = 400
-        promo_keys = np.full(n, self.NO_DISCOUNT_KEY, dtype=np.int32)
-        disc, _ = self._run(reconcile=False, promo_keys=promo_keys)
-        assert (disc > 0.0).any()
-
     def test_promo_keys_none_uses_legacy_path(self):
         # No promo_keys supplied (unit-test / non-pipeline callers) -> legacy
-        # lottery even when reconcile defaults on.
+        # ladder lottery.
         n = 400
-        disc, _ = self._run(reconcile=True, promo_keys=None, n=n)
+        disc, _ = self._run(promo_keys=None, n=n)
         # Full ladder includes nonzero entries, so some rows get a discount
         # regardless of any (absent) promotion assignment.
         assert (disc > 0.0).any()
@@ -552,7 +543,7 @@ class TestPromotionReconciliation:
             {"kind": "pct", "value": 0.10, "weight": 0.3},
             {"kind": "pct", "value": 0.30, "weight": 0.3},
         ]
-        self._bind_state(reconcile=True, ladder=ladder)
+        self._bind_state(ladder=ladder)
         n = 400
         dates = np.full(n, np.datetime64("2022-06-15"), dtype="datetime64[D]")
         oids = np.arange(1000, 1000 + n, dtype=np.int64)

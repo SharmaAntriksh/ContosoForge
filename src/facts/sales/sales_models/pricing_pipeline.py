@@ -172,15 +172,14 @@ def _load_markdown_cfg():
     Returns
     -------
     tuple: (enabled, kind_codes, values, probs, max_pct, min_net, allow_neg,
-            reconcile, nz_kind_codes, nz_values, nz_probs)
+            nz_kind_codes, nz_values, nz_probs)
       kind_codes : int8 array (0=none, 1=pct, 2=amt)
       values     : float64 array (pct in [0,1], amt >= 0)
       probs      : float64 array (normalized weights)
-      reconcile  : bool — gate the markdown draw on PromotionKey
       nz_*       : the ladder restricted to the nonzero kinds (pct/amt) with
                    probs renormalized, or (None, None, None) when the ladder has
-                   no nonzero entry. Used by the reconcile path so a promoted
-                   line always draws a real (nonzero) discount.
+                   no nonzero entry. Used when reconciling with promotions so a
+                   promoted line always draws a real (nonzero) discount.
     """
     global _MD_CFG_VERSION, _MD_CFG_CACHE
 
@@ -203,7 +202,6 @@ def _load_markdown_cfg():
         min_net = 0.01
 
     allow_neg = bool(md.get("allow_negative_margin", False))
-    reconcile = bool(md.get("reconcile_promotions", True))
 
     # Parse full ladder: kind/value/weight triples
     ladder = md.get("ladder", []) or []
@@ -250,7 +248,7 @@ def _load_markdown_cfg():
     kind_codes_arr = np.asarray(kind_codes, dtype=np.int8)
     values_arr = np.asarray(values, dtype=np.float64)
 
-    # Nonzero (pct/amt) subset of the ladder for the reconcile path, so a
+    # Nonzero (pct/amt) subset of the ladder for promotion reconciliation, so a
     # promoted line always draws a real discount. Renormalize the weights.
     nz_mask = kind_codes_arr != 0
     if nz_mask.any():
@@ -273,7 +271,6 @@ def _load_markdown_cfg():
         max_pct,
         min_net,
         allow_neg,
-        reconcile,
         nz_kind_codes,
         nz_values,
         nz_probs,
@@ -627,8 +624,7 @@ def build_prices(order_dates, qty, price, *, promo_keys=None,
     price : dict with keys:
         final_unit_price, final_unit_cost, discount_amt, final_net_price
     promo_keys : array-like of int or None
-        The per-row assigned PromotionKey. When supplied and
-        ``models.pricing.markdown.reconcile_promotions`` is on, the
+        The per-row assigned PromotionKey. When supplied, the
         markdown is reconciled with the promotion: only promoted lines
         (``PromotionKey != no_discount_key``) receive a discount. When aligned
         ``promo_discount_pct`` is supplied, the dimension's nominal depth is the
@@ -648,8 +644,8 @@ def build_prices(order_dates, qty, price, *, promo_keys=None,
     order_numbers, line_numbers : array-like of int or None
         Per-line entity key for the markdown draw. When present the discount is
         hashed on (OrderNumber, OrderLineNumber) so it varies per line; when
-        absent (skip_order_cols) it falls back to (product_id, month), then to
-        month alone (direct unit-test calls).
+        absent (direct calls) it falls back to (product_id, month), then to
+        month alone.
 
     Returns
     -------
@@ -730,15 +726,15 @@ def build_prices(order_dates, qty, price, *, promo_keys=None,
     # ---- 4. Draw markdown discount from ladder ----
     (md_enabled, kind_codes, values, probs,
      max_pct, min_net, allow_neg,
-     reconcile, nz_kind_codes, nz_values, nz_probs) = _load_markdown_cfg()
+     nz_kind_codes, nz_values, nz_probs) = _load_markdown_cfg()
 
     disc = np.zeros(n, dtype=np.float64)
 
     # Per-line uniform for the markdown draw — counter-based off the line entity
     # key, so a line's discount is a pure function of its identity and
     # independent of every other stage's draws. Per line when order ids exist;
-    # falls back to (product, month) under skip_order_cols, then to month alone
-    # when neither is available (direct unit-test calls).
+    # direct calls without them fall back to (product, month), then to month
+    # alone.
     if order_numbers is not None and line_numbers is not None:
         u_md = hash_u01(_MARKDOWN_SALT, order_numbers, line_numbers)
     elif product_ids is not None:
@@ -748,15 +744,15 @@ def build_prices(order_dates, qty, price, *, promo_keys=None,
         _md_month = order_dates.astype("datetime64[M]").astype("int64")
         u_md = hash_u01(_MARKDOWN_SALT, _md_month)
 
-    # When reconciling, a discount is a consequence of a promotion — only
+    # With promotion keys, a discount is a consequence of a promotion — only
     # promoted lines carry one, drawn from the *nonzero* ladder, so a promoted
     # line always carries a real markdown while a "no promotion" line never does.
     _reconcile_target = (
-        reconcile and md_enabled and promo_keys is not None
+        md_enabled and promo_keys is not None
         and promo_discount_pct is not None
     )
     _reconcile = (
-        reconcile and md_enabled and promo_keys is not None
+        md_enabled and promo_keys is not None
         and nz_kind_codes is not None and nz_kind_codes.size > 0
     )
     if _reconcile_target:

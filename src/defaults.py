@@ -378,9 +378,10 @@ CUSTOMER_EDUCATION_LABELS = np.array(["High School", "Bachelors", "Masters", "Ph
 CUSTOMER_EDUCATION_PROBS = np.array([0.20, 0.50, 0.25, 0.05])
 
 CUSTOMER_OCCUPATION_LABELS = np.array(
-    ["Professional", "Clerical", "Skilled", "Service", "Executive"]
+    ["Professional", "Clerical", "Skilled", "Service", "Executive", "Student", "Retired", "Unemployed"]
 )
-CUSTOMER_OCCUPATION_PROBS = np.array([0.50, 0.20, 0.15, 0.10, 0.05])
+# Base employment mix; non-employment states use the age-conditioned overlay.
+CUSTOMER_OCCUPATION_PROBS = np.array([0.50, 0.20, 0.15, 0.10, 0.05, 0.0, 0.0, 0.0])
 
 # Customer age (years), sampled from a triangular distribution: a broad
 # working-age population peaking in the late 30s with a realistic, thinning
@@ -472,6 +473,64 @@ CUSTOMER_OCCUPATION_INCOME_MULT = {
     "Skilled":      1.00,
     "Clerical":     0.85,
     "Service":      0.75,
+    "Student":      0.25,
+    "Retired":      0.60,
+    "Unemployed":   0.15,
+}
+
+# Age-conditioned status overlay: employed, student, retired, unemployed.
+# Education further conditions student propensity in the generator.
+CUSTOMER_WORK_STATUS_LABELS = np.array(["Employed", "Student", "Retired", "Unemployed"])
+CUSTOMER_WORK_STATUS_PROBS_BY_AGE = [
+    np.array([0.51, 0.42, 0.00, 0.07]),
+    np.array([0.86, 0.07, 0.00, 0.07]),
+    np.array([0.91, 0.02, 0.00, 0.07]),
+    np.array([0.90, 0.01, 0.02, 0.07]),
+    np.array([0.69, 0.01, 0.24, 0.06]),
+    np.array([0.22, 0.01, 0.73, 0.04]),
+]
+
+CUSTOMER_LANGUAGE_BY_COUNTRY = {
+    "United States": ["English", "English", "English", "Spanish"],
+    "Canada": ["English", "English", "French"],
+    "United Kingdom": ["English"], "Australia": ["English"],
+    "Germany": ["German", "German", "English"],
+    "France": ["French", "French", "English"],
+    "Spain": ["Spanish", "Spanish", "English"],
+    "Italy": ["Italian", "Italian", "English"],
+    "Japan": ["Japanese", "Japanese", "English"],
+    "China": ["Mandarin", "Mandarin", "English"],
+    "India": ["Hindi", "English", "Hindi", "English"],
+    "Netherlands": ["Dutch", "Dutch", "English"],
+    "Sweden": ["Swedish", "Swedish", "English"],
+    "Norway": ["Norwegian", "Norwegian", "English"],
+    "Poland": ["Polish", "Polish", "English"],
+    "Ireland": ["English", "English", "Irish"],
+    "Switzerland": ["German", "French", "Italian", "English"],
+    "Argentina": ["Spanish", "Spanish", "English"],
+    "Austria": ["German", "German", "English"],
+    "Belgium": ["Dutch", "French", "German", "English"],
+    "Brazil": ["Portuguese", "Portuguese", "English"],
+    "Chile": ["Spanish", "Spanish", "English"],
+    "Colombia": ["Spanish", "Spanish", "English"],
+    "Denmark": ["Danish", "Danish", "English"],
+    "Egypt": ["Arabic", "Arabic", "English"],
+    "Hong Kong": ["Cantonese", "Cantonese", "English"],
+    "Indonesia": ["Indonesian", "Indonesian", "English"],
+    "Malaysia": ["Malay", "English", "Mandarin"],
+    "Mexico": ["Spanish", "Spanish", "English"],
+    "New Zealand": ["English", "English", "Maori"],
+    "Nigeria": ["English", "Yoruba", "Hausa", "Igbo"],
+    "Peru": ["Spanish", "Spanish", "Quechua", "English"],
+    "Philippines": ["Filipino", "Filipino", "English"],
+    "Portugal": ["Portuguese", "Portuguese", "English"],
+    "Saudi Arabia": ["Arabic", "Arabic", "English"],
+    "Singapore": ["English", "Mandarin", "Malay", "Tamil"],
+    "South Africa": ["English", "Zulu", "Xhosa", "Afrikaans"],
+    "South Korea": ["Korean", "Korean", "English"],
+    "Taiwan": ["Mandarin", "Mandarin", "English"],
+    "Thailand": ["Thai", "Thai", "English"],
+    "United Arab Emirates": ["Arabic", "English", "Hindi"],
 }
 
 CUSTOMER_INCOME_ROUND_TO = 1_000
@@ -543,10 +602,10 @@ CUSTOMER_EDUCATION_PROBS_BY_AGE = [
 ]
 
 CUSTOMER_OCCUPATION_PROBS_BY_EDUCATION = {
-    "High School":  np.array([0.15, 0.30, 0.30, 0.20, 0.05]),
-    "Bachelors":    np.array([0.50, 0.20, 0.15, 0.10, 0.05]),
-    "Masters":      np.array([0.50, 0.10, 0.10, 0.05, 0.25]),
-    "PhD":          np.array([0.55, 0.05, 0.05, 0.02, 0.33]),
+    "High School":  np.array([0.15, 0.30, 0.30, 0.20, 0.05, 0.0, 0.0, 0.0]),
+    "Bachelors":    np.array([0.50, 0.20, 0.15, 0.10, 0.05, 0.0, 0.0, 0.0]),
+    "Masters":      np.array([0.50, 0.10, 0.10, 0.05, 0.25, 0.0, 0.0, 0.0]),
+    "PhD":          np.array([0.55, 0.05, 0.05, 0.02, 0.33, 0.0, 0.0, 0.0]),
 }
 
 # Poisson lambda for TotalChildren by (marital_status, age_bracket)
@@ -701,15 +760,33 @@ PROMOTION_SEASON_WINDOWS: Dict[str, Tuple[int, int]] = {
     "Mid-Season Event": (3, 9),
 }
 
-# Default counts per promotion type (used when not overridden by config)
-PROMOTION_DEFAULT_NUM_SEASONAL = 20
-PROMOTION_DEFAULT_NUM_CLEARANCE = 8
-PROMOTION_DEFAULT_NUM_LIMITED = 12
-PROMOTION_DEFAULT_NUM_FLASH = 6
-PROMOTION_DEFAULT_NUM_VOLUME = 4
-PROMOTION_DEFAULT_NUM_LOYALTY = 3
-PROMOTION_DEFAULT_NUM_BUNDLE = 3
-PROMOTION_DEFAULT_NUM_NEW_CUSTOMER = 3
+# Promotion calendar. Its tunable defaults (annual rates, programmes, holiday
+# variation, scope) live on PromotionsConfig in
+# src/engine/config/config_schema.py.
+# Config key (promotions.annual_rates / programmes) -> PromotionTypeGroup.
+PROMOTION_PLANNED_TYPE_GROUPS: Dict[str, str] = {
+    "seasonal": "Seasonal",
+    "clearance": "Clearance",
+    "limited": "Limited",
+    "flash": "Flash",
+    "volume": "Volume",
+    "loyalty": "Loyalty",
+    "bundle": "Bundle",
+    "new_customer": "NewCustomer",
+}
+# Precedence tiers for planned assignment: events > campaigns > targeted offers.
+# Keyed by published PromotionType.
+PROMOTION_PLANNED_TIERS: Dict[str, int] = {
+    "Holiday Discount": 3,
+    "Flash Sale": 3,
+    "Seasonal Discount": 2,
+    "Clearance": 2,
+    "Limited Time": 2,
+    "Volume Discount": 1,
+    "Bundle Deal": 1,
+    "Loyalty Exclusive": 1,
+    "New Customer": 1,
+}
 
 
 # =================================================================
@@ -776,6 +853,17 @@ CURRENCY_DECIMAL_PLACES_DEFAULT = 2
 
 # Below this pair count, run single-process (overhead of spawning isn't worth it)
 INVENTORY_PARALLEL_THRESHOLD = 50_000
+
+# Seasonality boost by SeasonalityProfile: calendar month -> additive lift on a
+# base of 1. Sales weights product picks with it; the demand-driven inventory
+# model normalizes it to a yearly mean of 1 and applies it to its forecasts.
+SEASONALITY_SALES_BOOST: Dict[str, Dict[int, float]] = {
+    "Holiday":      {11: 0.8, 12: 1.0, 1: 0.3, 10: 0.4},
+    "Winter":       {11: 0.5, 12: 0.5, 1: 0.5, 2: 0.4},
+    "Summer":       {6: 0.5, 7: 0.5, 8: 0.4, 5: 0.3},
+    "BackToSchool": {7: 0.4, 8: 0.7, 9: 0.4},
+    "Spring":       {3: 0.4, 4: 0.5, 5: 0.4},
+}
 
 # Below this customer count, customer generation stays single-process
 CUSTOMER_PARALLEL_THRESHOLD = 200_000
@@ -874,6 +962,7 @@ def _validate_probability_arrays() -> None:
 
     # Validate lists of probability arrays
     _PROB_LISTS = {
+        "CUSTOMER_WORK_STATUS_PROBS_BY_AGE": CUSTOMER_WORK_STATUS_PROBS_BY_AGE,
         "CUSTOMER_MARITAL_PROBS_BY_AGE": CUSTOMER_MARITAL_PROBS_BY_AGE,
         "CUSTOMER_EDUCATION_PROBS_BY_AGE": CUSTOMER_EDUCATION_PROBS_BY_AGE,
     }
@@ -995,24 +1084,24 @@ NS_PER_DAY: int = 86_400_000_000_000
 #  (key, label, category, default_weight)
 # =================================================================
 
+RETURN_REASON_LATE_DELIVERY_KEY = 6
+RETURN_REASON_OTHER_KEY = 8
+
 RETURN_REASONS: tuple[tuple[int, str, str, float], ...] = (
     (1, "Defective",            "Quality",     0.20),
     (2, "Damaged in shipping",  "Logistics",   0.12),
     (3, "Wrong item",           "Fulfillment", 0.14),
     (4, "Not as described",     "Customer",    0.10),
     (5, "No longer needed",     "Customer",    0.14),
-    (6, "Late delivery",        "Logistics",   0.08),
+    (RETURN_REASON_LATE_DELIVERY_KEY, "Late delivery", "Logistics", 0.08),
     (7, "Better price found",   "Customer",    0.07),
-    (8, "Other",                "Other",       0.15),
+    (RETURN_REASON_OTHER_KEY, "Other", "Other", 0.15),
 )
 
 RETURN_REASON_KEYS: tuple[int, ...] = tuple(r[0] for r in RETURN_REASONS)
 RETURN_REASON_LABELS: dict[int, str] = {r[0]: r[1] for r in RETURN_REASONS}
 RETURN_REASON_CATEGORIES: dict[int, str] = {r[0]: r[2] for r in RETURN_REASONS}
 RETURN_REASON_DEFAULT_WEIGHTS: dict[int, float] = {r[0]: r[3] for r in RETURN_REASONS}
-RETURN_REASON_LOGISTICS_KEYS: frozenset[int] = frozenset(
-    r[0] for r in RETURN_REASONS if r[2] == "Logistics"
-)
 RETURN_REASON_QUALITY_KEYS: frozenset[int] = frozenset(
     r[0] for r in RETURN_REASONS if r[2] == "Quality"
 )
@@ -1025,4 +1114,190 @@ if abs(float(_rr_weights.sum()) - 1.0) > 1e-6:
 del _rr_weights
 
 
+# =================================================================
+#  PRODUCT TAXONOMY POLICY — descriptive planning attributes appended to
+#  ProductCategory / ProductSubcategory (src/dimensions/products/taxonomy_policy.py).
+#  No fact generator reads these values; they are targets and thresholds that
+#  analysts compare against generated facts. Values are calibrated to the
+#  generator's behavior (see docs/ANALYTICAL_SEMANTICS.md), not industry norms.
+# =================================================================
+
+PRODUCT_CATEGORY_ROLES: tuple[str, ...] = ("Destination", "Routine", "Occasional", "Convenience")
+PRODUCT_MERCHANDISE_CLASSES: tuple[str, ...] = (
+    "Electronics", "Home Durables", "Consumables", "Leisure & Hardlines",
+    "Accessories", "Softlines", "Media & Games",
+)
+
+# CategoryKey -> (CategoryRole, TargetGrossMarginPct, MaxDiscountPct,
+#                 InvestmentPoints, ReviewCycleDays)
+PRODUCT_CATEGORY_POLICY: dict[int, tuple[str, float, float, int, int]] = {
+    1:  ("Convenience", 0.26, 0.30,  40, 182),   # Audio
+    2:  ("Destination", 0.25, 0.30,  50, 182),   # TV and Video
+    3:  ("Destination", 0.24, 0.25, 120,  91),   # Computers
+    4:  ("Occasional",  0.25, 0.30,  30, 182),   # Cameras and camcorders
+    5:  ("Destination", 0.24, 0.25, 110,  91),   # Cell phones
+    6:  ("Convenience", 0.28, 0.35,  10, 364),   # Music, Movies and Audio Books
+    7:  ("Occasional",  0.26, 0.35,  30,  91),   # Games and Toys
+    8:  ("Destination", 0.25, 0.30, 110, 182),   # Home Appliances
+    9:  ("Routine",     0.28, 0.40,  90,  91),   # Clothing & Apparel
+    10: ("Routine",     0.27, 0.20,  20, 182),   # Food & Beverage
+    11: ("Routine",     0.28, 0.25,  35, 182),   # Health & Beauty
+    12: ("Destination", 0.26, 0.30, 150, 364),   # Home & Furniture
+    13: ("Occasional",  0.25, 0.35,  90, 182),   # Sports & Outdoors
+    14: ("Routine",     0.27, 0.25,  15, 364),   # Office & Stationery
+    15: ("Occasional",  0.25, 0.35,  80, 182),   # Garden & Outdoor Living
+    16: ("Convenience", 0.26, 0.30,  20, 364),   # Automotive
+}
+PRODUCT_CATEGORY_INVESTMENT_POINTS_TOTAL = 1000
+
+# SubcategoryKey -> (MerchandiseClass, StrategicPriorityScore,
+#                    ReturnRateThresholdPct, NoSaleClearanceDays)
+PRODUCT_SUBCATEGORY_POLICY: dict[int, tuple[str, float, float, int]] = {
+    1:  ("Electronics",         3.5, 0.080, 30),   # MP4&MP3
+    2:  ("Electronics",         3.0, 0.080, 30),   # Recorder
+    3:  ("Electronics",         3.8, 0.080, 30),   # Radio
+    4:  ("Electronics",         3.2, 0.080, 30),   # Recording Pen
+    5:  ("Electronics",         6.5, 0.080, 30),   # Headphones
+    6:  ("Electronics",         8.6, 0.080, 30),   # Bluetooth Headphones
+    7:  ("Electronics",         6.2, 0.080, 30),   # Speakers
+    8:  ("Accessories",         5.0, 0.080, 45),   # Audio Accessories
+    9:  ("Electronics",         7.4, 0.125, 30),   # Televisions
+    10: ("Electronics",         1.8, 0.080, 30),   # VCD & DVD
+    11: ("Electronics",         5.6, 0.080, 30),   # Home Theater System
+    13: ("Electronics",         3.5, 0.080, 30),   # Car Video
+    14: ("Accessories",         4.6, 0.080, 45),   # TV & Video Accessories
+    15: ("Electronics",         8.8, 0.080, 30),   # Laptops
+    16: ("Electronics",         3.0, 0.080, 30),   # Netbooks
+    17: ("Electronics",         5.4, 0.080, 30),   # Desktops
+    18: ("Electronics",         6.6, 0.080, 30),   # Monitors
+    19: ("Electronics",         5.0, 0.080, 30),   # Projectors & Screens
+    20: ("Electronics",         4.2, 0.080, 30),   # Printers, Scanners & Fax
+    21: ("Electronics",         6.8, 0.080, 30),   # Computer Setup & Service
+    22: ("Accessories",         6.0, 0.080, 45),   # Computers Accessories
+    23: ("Electronics",         4.4, 0.080, 30),   # Digital Cameras
+    24: ("Electronics",         5.8, 0.080, 30),   # Digital SLR Cameras
+    25: ("Electronics",         2.2, 0.080, 30),   # Film Cameras
+    27: ("Electronics",         3.6, 0.080, 30),   # Camcorders
+    28: ("Accessories",         4.6, 0.080, 45),   # Cameras & Camcorders Accessories
+    29: ("Electronics",         2.8, 0.080, 60),   # Home & Office Phones
+    31: ("Electronics",         6.4, 0.110, 21),   # Touch Screen Phones
+    32: ("Electronics",         9.2, 0.110, 21),   # Smart phones & PDAs
+    33: ("Accessories",         7.0, 0.080, 45),   # Cell phones Accessories
+    34: ("Media & Games",       2.5, 0.075, 45),   # Music CD
+    35: ("Media & Games",       2.6, 0.075, 45),   # Movie DVD
+    36: ("Media & Games",       4.8, 0.075, 45),   # Audio Books
+    38: ("Media & Games",       5.2, 0.075, 45),   # Boxed Games
+    39: ("Media & Games",       7.8, 0.075, 90),   # Download Games
+    40: ("Accessories",         6.2, 0.080, 45),   # Games Accessories
+    41: ("Home Durables",       6.0, 0.125, 45),   # Washers & Dryers
+    42: ("Home Durables",       6.4, 0.125, 45),   # Refrigerators
+    43: ("Home Durables",       4.8, 0.080, 45),   # Microwaves
+    44: ("Home Durables",       3.8, 0.125, 45),   # Water Heaters
+    45: ("Home Durables",       6.6, 0.080, 45),   # Coffee Machines
+    46: ("Home Durables",       4.0, 0.110, 45),   # Lamps
+    47: ("Home Durables",       7.0, 0.125, 45),   # Air Conditioners
+    48: ("Home Durables",       3.4, 0.080, 45),   # Fans
+    49: ("Softlines",           5.5, 0.085, 30),   # T-Shirts & Tops
+    50: ("Softlines",           5.0, 0.085, 30),   # Pants & Jeans
+    51: ("Softlines",           6.0, 0.085, 30),   # Jackets & Coats
+    52: ("Softlines",           5.8, 0.085, 30),   # Dresses & Skirts
+    53: ("Softlines",           8.0, 0.085, 45),   # Activewear
+    54: ("Softlines",           7.2, 0.085, 30),   # Footwear
+    55: ("Accessories",         5.6, 0.085, 45),   # Fashion Accessories
+    56: ("Consumables",         4.4, 0.075, 21),   # Snacks & Confectionery
+    57: ("Consumables",         5.2, 0.075, 21),   # Beverages
+    58: ("Consumables",         6.2, 0.075, 21),   # Coffee & Tea
+    59: ("Consumables",         3.6, 0.075, 21),   # Canned & Packaged Goods
+    60: ("Consumables",         3.2, 0.075, 21),   # Condiments & Sauces
+    61: ("Consumables",         4.0, 0.075, 21),   # Frozen Foods
+    62: ("Consumables",         8.0, 0.110, 21),   # Skincare
+    63: ("Consumables",         5.4, 0.075, 21),   # Haircare
+    64: ("Consumables",         7.6, 0.075, 45),   # Vitamins & Supplements
+    65: ("Consumables",         6.8, 0.110, 45),   # Fragrances
+    66: ("Consumables",         4.2, 0.075, 21),   # Oral Care
+    67: ("Home Durables",       7.0, 0.125, 60),   # Living Room Furniture
+    68: ("Home Durables",       6.4, 0.125, 60),   # Bedroom Furniture
+    69: ("Home Durables",       5.8, 0.125, 60),   # Office Furniture
+    70: ("Leisure & Hardlines", 3.8, 0.110, 45),   # Rugs & Carpets
+    71: ("Leisure & Hardlines", 6.0, 0.110, 45),   # Home Decor
+    72: ("Leisure & Hardlines", 8.4, 0.080, 45),   # Fitness Equipment
+    73: ("Leisure & Hardlines", 7.4, 0.080, 45),   # Camping & Hiking
+    74: ("Leisure & Hardlines", 7.2, 0.080, 45),   # Cycling
+    75: ("Leisure & Hardlines", 5.0, 0.080, 45),   # Water Sports
+    76: ("Leisure & Hardlines", 5.4, 0.080, 45),   # Team Sports
+    77: ("Consumables",         2.4, 0.075, 21),   # Paper & Notebooks
+    78: ("Leisure & Hardlines", 2.8, 0.075, 45),   # Writing Instruments
+    79: ("Leisure & Hardlines", 3.4, 0.075, 45),   # Desk Organizers
+    80: ("Accessories",         5.6, 0.080, 45),   # Bags & Cases
+    81: ("Home Durables",       6.6, 0.080, 45),   # Power Tools
+    82: ("Leisure & Hardlines", 4.4, 0.080, 45),   # Hand Tools
+    83: ("Home Durables",       6.2, 0.125, 45),   # Outdoor Furniture
+    84: ("Home Durables",       5.8, 0.125, 45),   # Grills & BBQ
+    85: ("Consumables",         4.6, 0.080, 21),   # Garden Care
+    86: ("Consumables",         3.0, 0.075, 21),   # Car Care & Cleaning
+    87: ("Accessories",         4.0, 0.080, 45),   # Interior Accessories
+    88: ("Electronics",         5.2, 0.080, 30),   # Car Electronics
+    89: ("Leisure & Hardlines", 2.0, 0.080, 45),   # Tires & Parts
+}
+
+# TargetStockCoverageDays = round to TAXONOMY_COVERAGE_ROUND_DAYS of
+#   class base + multiplier x median LeadTimeDays of the subcategory's catalog
+#   products (class base alone when the subcategory has no products).
+# Calibrated in Phase 6 (candidate K5, roadmap Phase 6)
+# against the demand-driven inventory model: about half of stocked
+# subcategory-Decembers sit over target.
+TAXONOMY_COVERAGE_BASE_DAYS: dict[str, int] = {
+    "Consumables": 105,
+    "Softlines": 125,
+    "Accessories": 125,
+    "Media & Games": 125,
+    "Electronics": 130,
+    "Leisure & Hardlines": 130,
+    "Home Durables": 145,
+}
+TAXONOMY_COVERAGE_LEAD_TIME_MULTIPLIER = 1
+TAXONOMY_COVERAGE_ROUND_DAYS = 5
+
+# TargetAssortmentSize = round(catalog ProductID count x
+#   (TAXONOMY_ASSORTMENT_FACTOR_BASE + TAXONOMY_ASSORTMENT_FACTOR_PER_SCORE x score))
+TAXONOMY_ASSORTMENT_FACTOR_BASE = 0.75
+TAXONOMY_ASSORTMENT_FACTOR_PER_SCORE = 0.04
+
+
+def _validate_product_taxonomy_policy() -> None:
+    """Import-time checks for the taxonomy policy tables (fail loudly on bad edits)."""
+    if set(PRODUCT_CATEGORY_POLICY) != set(range(1, 17)):
+        raise ValidationError("defaults.PRODUCT_CATEGORY_POLICY must cover CategoryKey 1..16")
+    points = 0
+    for key, (role, target_gm, max_disc, pts, review) in PRODUCT_CATEGORY_POLICY.items():
+        if role not in PRODUCT_CATEGORY_ROLES:
+            raise ValidationError(f"PRODUCT_CATEGORY_POLICY[{key}]: unknown role {role!r}")
+        if not 0.0 < target_gm < 1.0 or not 0.0 < max_disc < 0.5:
+            raise ValidationError(f"PRODUCT_CATEGORY_POLICY[{key}]: rate out of range")
+        if round(target_gm, 4) != target_gm or round(max_disc, 4) != max_disc:
+            raise ValidationError(f"PRODUCT_CATEGORY_POLICY[{key}]: rates must have <= 4 decimals")
+        if pts <= 0 or review <= 0:
+            raise ValidationError(f"PRODUCT_CATEGORY_POLICY[{key}]: points and review days must be positive")
+        points += pts
+    if points != PRODUCT_CATEGORY_INVESTMENT_POINTS_TOTAL:
+        raise ValidationError(
+            f"PRODUCT_CATEGORY_POLICY InvestmentPoints sum to {points}, "
+            f"expected {PRODUCT_CATEGORY_INVESTMENT_POINTS_TOTAL}"
+        )
+    if len(PRODUCT_SUBCATEGORY_POLICY) != 85:
+        raise ValidationError("defaults.PRODUCT_SUBCATEGORY_POLICY must cover all 85 subcategories")
+    for key, (cls, score, threshold, clearance) in PRODUCT_SUBCATEGORY_POLICY.items():
+        if cls not in PRODUCT_MERCHANDISE_CLASSES:
+            raise ValidationError(f"PRODUCT_SUBCATEGORY_POLICY[{key}]: unknown class {cls!r}")
+        if not 1.0 <= score <= 10.0 or round(score, 1) != score:
+            raise ValidationError(f"PRODUCT_SUBCATEGORY_POLICY[{key}]: score must be 1.0-10.0 with 1 dp")
+        if not 0.0 < threshold < 1.0 or round(threshold, 4) != threshold:
+            raise ValidationError(f"PRODUCT_SUBCATEGORY_POLICY[{key}]: invalid return threshold")
+        if clearance <= 0:
+            raise ValidationError(f"PRODUCT_SUBCATEGORY_POLICY[{key}]: clearance days must be positive")
+    if set(TAXONOMY_COVERAGE_BASE_DAYS) != set(PRODUCT_MERCHANDISE_CLASSES):
+        raise ValidationError("TAXONOMY_COVERAGE_BASE_DAYS must cover every merchandise class")
+
+
+_validate_product_taxonomy_policy()
 _validate_probability_arrays()

@@ -434,7 +434,7 @@ class TestQuantityCounterBased:
         assert q1.min() >= 1 and q1.max() <= 8
         assert len(np.unique(q1)) > 1   # real variety, not a constant
 
-    def test_skip_cols_falls_back_to_rng(self):
+    def test_without_keys_falls_back_to_rng(self):
         self._setup_state()
         n = 500
         dates = np.repeat(np.array(["2023-03-10"], dtype="datetime64[D]"), n)

@@ -163,16 +163,10 @@ class TestStaticSchemas:
             STATIC_SCHEMAS["NewTable"] = (("x", "INT"),)
 
     def test_get_sales_schema_with_order_cols(self):
-        schema = get_sales_schema(skip_order_cols=False)
+        schema = get_sales_schema()
         col_names = [c for c, _ in schema]
         assert "OrderNumber" in col_names
         assert "OrderLineNumber" in col_names
-
-    def test_get_sales_schema_without_order_cols(self):
-        schema = get_sales_schema(skip_order_cols=True)
-        col_names = [c for c, _ in schema]
-        assert "OrderNumber" not in col_names
-        assert "OrderLineNumber" not in col_names
 
     def test_sales_order_header_schema_has_key_columns(self):
         schema = get_sales_order_header_schema()
@@ -1117,14 +1111,6 @@ class TestPathUtilities:
         )
         assert "Returns" not in tables
 
-    def test_tables_from_sales_cfg_returns_blocked_by_skip_order(self):
-        """Returns disabled when skip_order_cols=True and sales_output=sales."""
-        tables = tables_from_sales_cfg(
-            SalesConfig.model_validate({"sales_output": "sales", "skip_order_cols": True}),
-            cfg=AppConfig.model_validate({"returns": {"enabled": True}}),
-        )
-        assert "Returns" not in tables
-
 
 # ===================================================================
 # PowerBI Packaging - TMDL Escaping
@@ -1307,14 +1293,13 @@ class TestSqlGenerationManifest:
         from types import SimpleNamespace
         from src.engine.packaging.package_output import _write_sql_generation_manifest
 
-        sales_cfg = SimpleNamespace(total_rows=300_000_000, skip_order_cols=True, sales_output="both")
+        sales_cfg = SimpleNamespace(total_rows=300_000_000, sales_output="both")
         _write_sql_generation_manifest(tmp_path, sales_cfg, order_id_int64=True)
         data = json.loads((tmp_path / "config" / "sql_generation.json").read_text(encoding="utf-8"))
         assert data == {
             "schema_version": 1,
             "order_id_int64": True,
             "total_rows": 300_000_000,
-            "skip_order_cols": True,
             "sales_output": "both",
         }
 
@@ -1323,7 +1308,7 @@ class TestSqlGenerationManifest:
         from types import SimpleNamespace
         from src.engine.packaging.package_output import _write_sql_generation_manifest
 
-        sales_cfg = SimpleNamespace(total_rows=1000, skip_order_cols=False, sales_output="sales")
+        sales_cfg = SimpleNamespace(total_rows=1000, sales_output="sales")
         _write_sql_generation_manifest(tmp_path, sales_cfg, order_id_int64=None)
         data = json.loads((tmp_path / "config" / "sql_generation.json").read_text(encoding="utf-8"))
         assert data["order_id_int64"] is None

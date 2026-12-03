@@ -61,8 +61,8 @@ in each.
   chunk/worker. The following features have zero/off compatibility paths; check their tests
   rather than assuming every new model has a legacy toggle: elasticity (`models.quantity.elasticity`),
   promo salience (`models.promotions`), basket theme (`models.basket`), fulfillment
-  friction (`models.fulfillment`), markdown reconcile
-  (`models.pricing.markdown.reconcile_promotions`). The friction hash is recomputed
+  friction (`models.fulfillment`). Markdown discounts are always reconciled with
+  promotions (no toggle). The friction hash is recomputed
   identically in the separate returns pass — distinct salts keep basket and friction
   independent. Guard: `tests/test_sales_phase3_fidelity.py`.
 - **Deterministic posted price:** `UnitPrice`/`UnitCost` are deterministic per

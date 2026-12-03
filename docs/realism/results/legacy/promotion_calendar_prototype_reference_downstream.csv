@@ -1,0 +1,15 @@
+label,change,description,fact,row_count_diff,changed_columns
+reference,depth,holiday depth held at first year (same draw count),sales,0,PromotionKey NetPrice DiscountAmount
+reference,depth,holiday depth held at first year (same draw count),returns,0,ReturnNetPrice
+reference,depth,holiday depth held at first year (same draw count),complaints,0,
+reference,depth,holiday depth held at first year (same draw count),inventory_snapshot,0,
+reference,depth,holiday depth held at first year (same draw count),budget_monthly,0,BudgetAmount BudgetQuantity
+reference,depth,holiday depth held at first year (same draw count),budget_yearly,0,BudgetGrowthPct BudgetAmount BudgetQuantity
+reference,depth,holiday depth held at first year (same draw count),customer_wishlists,0,
+reference,depth_channel,holiday depth and channel held (draw count changes),sales,0,OrderNumber OrderLineNumber CustomerKey ProductKey StoreKey EmployeeKey PromotionKey CurrencyKey ChannelKey TimeKey OrderDate DueDate DeliveryDate Quantity UnitPrice NetPrice UnitCost DiscountAmount DeliveryStatus IsOrderDelayed
+reference,depth_channel,holiday depth and channel held (draw count changes),returns,71,<row count>
+reference,depth_channel,holiday depth and channel held (draw count changes),complaints,0,CustomerKey OrderNumber LineNumber ComplaintDate ResolutionDate ComplaintType ComplaintDetail ResponseDays
+reference,depth_channel,holiday depth and channel held (draw count changes),inventory_snapshot,9901,<row count>
+reference,depth_channel,holiday depth and channel held (draw count changes),budget_monthly,108,<row count>
+reference,depth_channel,holiday depth and channel held (draw count changes),budget_yearly,9,<row count>
+reference,depth_channel,holiday depth and channel held (draw count changes),customer_wishlists,0,ProductKey AddedDate NetPrice

@@ -76,6 +76,8 @@ def assign_households(
     Returns (HouseholdKey, HouseholdRole) arrays of length N.
     """
     household_key = np.zeros(N, dtype="int64")
+    original_geography = geography_key.copy()
+    original_marital = marital_status.copy()
     household_role = np.empty(N, dtype=object)
     household_role[:] = None
 
@@ -90,7 +92,10 @@ def assign_households(
     married_mask = (marital_status[person_idx] == "Married") & (ages_years[person_idx] >= _HEAD_MIN_AGE)
     married_idx = person_idx[married_mask]
 
-    n_target_heads = max(1, int(round(n_person * household_pct)))
+    # Public setting counts *people*, including heads. Reserve roughly half
+    # for heads, then fill partners/dependents within the participation budget.
+    target_members = min(n_person, max(0, int(round(n_person * household_pct))))
+    n_target_heads = target_members // 2
     n_heads = min(n_target_heads, len(married_idx))
 
     if n_heads == 0:
@@ -224,6 +229,32 @@ def assign_households(
                 household_role[dep_arr] = "Dependent"
                 avail[dep_arr] = False
                 geography_key[dep_arr] = geography_key[head_arr]
+
+    # Retain a seeded selection of complete families within the people budget.
+    # When trimming the final family, retain its head and partner first. This
+    # preserves a mix of couples and adult dependents rather than filling the
+    # entire budget with pairs before any dependents can be represented.
+    counts = np.bincount(household_key, minlength=n_heads + 1)
+    candidates = rng.permutation(np.flatnonzero(counts[1:] > 1) + 1)
+    keep = np.zeros(N, dtype=bool)
+    remaining = target_members
+    # Group positions once; repeated full-population scans would be quadratic.
+    order = np.argsort(household_key, kind="stable")
+    starts = np.cumsum(np.r_[0, counts[:-1]])
+    for hh in candidates:
+        if remaining < 2:
+            break
+        positions = order[starts[hh]:starts[hh] + counts[hh]]
+        ranks = np.where(household_role[positions] == "Head", 0,
+                         np.where(household_role[positions] == "Spouse", 1, 2))
+        positions = positions[np.argsort(ranks, kind="stable")]
+        chosen = positions[:remaining]
+        keep[chosen] = True
+        remaining -= len(chosen)
+    household_key[~keep] = 0
+    household_role[~keep] = None
+    geography_key[~keep] = original_geography[~keep]
+    marital_status[~keep] = original_marital[~keep]
 
     # --- Assign solo households ---
     hh_id = n_heads

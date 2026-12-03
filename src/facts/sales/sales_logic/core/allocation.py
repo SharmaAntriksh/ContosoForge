@@ -295,12 +295,19 @@ def build_rows_per_month(
     total_rows: int,
     eligible_counts: np.ndarray,
     macro_cfg: dict | None,
+    month_day_share: np.ndarray | None = None,
 ) -> np.ndarray:
     """
     Decide how many rows to generate in each month.
 
     - If macro_cfg is truthy: uses macro demand weights + optional early_month_cap.
-    - Else: falls back to legacy eligible-count proportional allocation.
+    - Else: falls back to eligible-count proportional allocation.
+
+    ``month_day_share`` is the share of each month's calendar days inside the
+    date range (1.0 for a full month). It scales the month weights so a
+    partial first or last month gets a matching share of the volume instead
+    of a full month squeezed into a few days. ``None`` means every month is
+    full.
 
     Returns: int64 array of length T (months), sum == total_rows (unless total_rows<=0).
     """
@@ -332,6 +339,8 @@ def build_rows_per_month(
 
         # months with no eligible customers cannot receive demand
         macro_w = macro_w * eligible_nonzero.astype("float64")
+        if month_day_share is not None:
+            macro_w = macro_w * np.asarray(month_day_share, dtype="float64")
         if macro_w.sum() <= 0.0:
             return np.zeros(T, dtype="int64")
         macro_w = macro_w / macro_w.sum()
@@ -442,10 +451,12 @@ def build_rows_per_month(
         return rows_per_month
 
     # ------------------------------------------------------------------
-    # Legacy allocation (eligible-count proportional) + stochastic remainder
+    # Eligible-count proportional allocation + stochastic remainder
     # ------------------------------------------------------------------
-    month_weights = eligible_counts.astype("float64") / elig_sum
-    month_weights = _safe_prob(month_weights)
+    month_weights = eligible_counts.astype("float64")
+    if month_day_share is not None:
+        month_weights = month_weights * np.asarray(month_day_share, dtype="float64")
+    month_weights = _safe_prob(month_weights / max(month_weights.sum(), 1e-300))
 
     rows = np.floor(month_weights * total_rows).astype("int64")
     remainder = int(total_rows - rows.sum())

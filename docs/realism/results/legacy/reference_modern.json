@@ -1,0 +1,443 @@
+{
+  "reference": "modern",
+  "spec": "M42 modern, seed 42",
+  "overrides": {
+    "defaults.seed": 42,
+    "inventory.model": "demand_driven",
+    "promotions.model": "planned_calendar",
+    "promotions.planned_calendar.count_basis": "annual"
+  },
+  "end_date": "2025-12-31",
+  "source": "docs/realism/results/sensitivity_matrix.jsonl",
+  "tolerance": {
+    "rel": 1e-06,
+    "abs": 1e-09,
+    "integers": "exact"
+  },
+  "tier4": {
+    "lines": 1003295,
+    "promoted_line_share": 0.3977215076323514,
+    "promoted_gross_share": 0.39936723141037456,
+    "discount_rate": 0.06044714402310219,
+    "depth_on_promoted": 0.15135729541362647,
+    "list_margin": 0.3015128487811628,
+    "gm": 0.25657492627960043,
+    "discount_rate_min_year": 0.046349963075164674,
+    "discount_rate_max_year": 0.07667170294900257,
+    "promo_day_coverage": 1.0,
+    "n_promotions": 77,
+    "disc_share_Bundle Deal": 0.011927405671635236,
+    "disc_share_Clearance": 0.002527251028962112,
+    "disc_share_Flash Sale": 0.02605573941907957,
+    "disc_share_Holiday Discount": 0.6460843200136704,
+    "disc_share_Limited Time": 0.04191609776617663,
+    "disc_share_Loyalty Exclusive": 0.0034838285314921285,
+    "disc_share_New Customer": 0.16204318772148055,
+    "disc_share_No Discount": 0.0,
+    "disc_share_Seasonal Discount": 0.07461445028651299,
+    "disc_share_Volume Discount": 0.031347719560990334,
+    "categories_meeting_gm": 6,
+    "categories_with_sales": 16,
+    "currencies": 12,
+    "top_currency_net_share": 0.23501102248025585,
+    "gm_spread_across_currencies": 0.004759256815138224,
+    "catalog_product_ids": 7930,
+    "selling_ids_ever": 7612,
+    "selling_ids_last_12m": 7612,
+    "clearance_flagged_share": 0.06450341565948503,
+    "never_sold_ids": 318,
+    "return_unit_rate": 0.07508604372672212,
+    "returns_after_end_share": 0.0146733053439946,
+    "inv_rows": 865953,
+    "inv_pairs": 32554,
+    "inv_products": 6268,
+    "inv_agg_cov_days": 128.00573499939597,
+    "inv_median_pair_cov_days": 155.23125000000002,
+    "inv_median_units_per_pair_period": 1.3333333333333333,
+    "inv_stockout_rate": 0.036021585467109644,
+    "inv_reorder_flag_rate": 0.30189398269883005,
+    "inv_snapshot_day_values": "1",
+    "inv_unit_fill_rate": 0.9405368370002352,
+    "inv_order_rate": 0.2959444681177847,
+    "clearance_flagged_with_stock_share": 0.3095723014256619,
+    "discount_rate_year_range": 0.03032173987383789
+  },
+  "tier5": {
+    "specs": [
+      "M01 modern, seed 1",
+      "M02 modern, seed 2",
+      "M03 modern, seed 3",
+      "M04 modern, seed 4",
+      "M05 modern, seed 5",
+      "M06 modern, seed 6",
+      "M07 modern, seed 7",
+      "M08 modern, seed 8",
+      "M09 modern, seed 9",
+      "M10 modern, seed 10",
+      "M11 modern, seed 11",
+      "M12 modern, seed 12"
+    ],
+    "metrics": {
+      "catalog_product_ids": {
+        "min": 7930.0,
+        "median": 7930.0,
+        "max": 7930.0,
+        "mean": 7930.0,
+        "stdev": 0.0,
+        "range": 0.0
+      },
+      "categories_meeting_gm": {
+        "min": 7.0,
+        "median": 10.0,
+        "max": 14.0,
+        "mean": 9.916666666666666,
+        "stdev": 1.8319554050414562,
+        "range": 7.0
+      },
+      "categories_with_sales": {
+        "min": 16.0,
+        "median": 16.0,
+        "max": 16.0,
+        "mean": 16.0,
+        "stdev": 0.0,
+        "range": 0.0
+      },
+      "clearance_flagged_share": {
+        "min": 0.059248554913294796,
+        "median": 0.06509458749343142,
+        "max": 0.0663426169206516,
+        "mean": 0.06443772990015766,
+        "stdev": 0.0021045551787460116,
+        "range": 0.007094062007356808
+      },
+      "clearance_flagged_with_stock_share": {
+        "min": 0.26597938144329897,
+        "median": 0.3119251297196077,
+        "max": 0.3458980044345898,
+        "mean": 0.30966825338856996,
+        "stdev": 0.027423044571051054,
+        "range": 0.07991862299129082
+      },
+      "currencies": {
+        "min": 12.0,
+        "median": 12.0,
+        "max": 12.0,
+        "mean": 12.0,
+        "stdev": 0.0,
+        "range": 0.0
+      },
+      "depth_on_promoted": {
+        "min": 0.10957007002611706,
+        "median": 0.135203085996545,
+        "max": 0.16008247859712943,
+        "mean": 0.1343494918186367,
+        "stdev": 0.015998256003174408,
+        "range": 0.05051240857101237
+      },
+      "disc_share_Bundle Deal": {
+        "min": 0.017771248719077135,
+        "median": 0.028015795630990027,
+        "max": 0.0646349149094121,
+        "mean": 0.030982293170074022,
+        "stdev": 0.013357077907074468,
+        "range": 0.04686366619033497
+      },
+      "disc_share_Clearance": {
+        "min": 0.0034631389536316855,
+        "median": 0.007791860868374333,
+        "max": 0.02426640250059807,
+        "mean": 0.010589916002508576,
+        "stdev": 0.007483644740561851,
+        "range": 0.020803263546966384
+      },
+      "disc_share_Flash Sale": {
+        "min": 0.004931281680278267,
+        "median": 0.014845740829340514,
+        "max": 0.030364880121511256,
+        "mean": 0.016801216074649322,
+        "stdev": 0.007556358748184003,
+        "range": 0.02543359844123299
+      },
+      "disc_share_Holiday Discount": {
+        "min": 0.37812661410541043,
+        "median": 0.511120110774458,
+        "max": 0.7368219812620157,
+        "mean": 0.54189454303802,
+        "stdev": 0.12606556228134105,
+        "range": 0.35869536715660527
+      },
+      "disc_share_Limited Time": {
+        "min": 0.0133289012846841,
+        "median": 0.03515800121203337,
+        "max": 0.08542664129525893,
+        "mean": 0.04153428368008308,
+        "stdev": 0.020797601131956292,
+        "range": 0.07209774001057483
+      },
+      "disc_share_Loyalty Exclusive": {
+        "min": 0.003273058959901999,
+        "median": 0.007370526723627408,
+        "max": 0.031739481241406284,
+        "mean": 0.012201968744269084,
+        "stdev": 0.00928598449157825,
+        "range": 0.028466422281504283
+      },
+      "disc_share_New Customer": {
+        "min": 0.019158557422303255,
+        "median": 0.0725486752668332,
+        "max": 0.1641054437165209,
+        "mean": 0.0817447159116058,
+        "stdev": 0.06096449624316388,
+        "range": 0.14494688629421765
+      },
+      "disc_share_No Discount": {
+        "min": 0.0,
+        "median": 0.0,
+        "max": 0.0,
+        "mean": 0.0,
+        "stdev": 0.0,
+        "range": 0.0
+      },
+      "disc_share_Seasonal Discount": {
+        "min": 0.02204254533020486,
+        "median": 0.07247465888211707,
+        "max": 0.13710127191375177,
+        "mean": 0.07597744468823157,
+        "stdev": 0.029860682025448476,
+        "range": 0.1150587265835469
+      },
+      "disc_share_Volume Discount": {
+        "min": 0.030192495458838824,
+        "median": 0.21539873694947204,
+        "max": 0.36455620793871446,
+        "mean": 0.1882736186905586,
+        "stdev": 0.12245169439721082,
+        "range": 0.3343637124798756
+      },
+      "discount_rate": {
+        "min": 0.04510765563300396,
+        "median": 0.061102406869484205,
+        "max": 0.07094786380832986,
+        "mean": 0.05976825090818905,
+        "stdev": 0.007601911850428124,
+        "range": 0.025840208175325903
+      },
+      "discount_rate_max_year": {
+        "min": 0.05480080133923592,
+        "median": 0.0675017841556592,
+        "max": 0.08590125976073396,
+        "mean": 0.06828166090925712,
+        "stdev": 0.010229583883658001,
+        "range": 0.031100458421498035
+      },
+      "discount_rate_min_year": {
+        "min": 0.03444304148050974,
+        "median": 0.05290000167545636,
+        "max": 0.0682610247526535,
+        "mean": 0.05344426559601698,
+        "stdev": 0.00830845444080687,
+        "range": 0.03381798327214376
+      },
+      "discount_rate_year_range": {
+        "min": 0.004349355075810253,
+        "median": 0.013117519596133595,
+        "max": 0.03319260805770066,
+        "mean": 0.014837395313240152,
+        "stdev": 0.008322235497008204,
+        "range": 0.02884325298189041
+      },
+      "gm": {
+        "min": 0.24874635585631555,
+        "median": 0.2576508420959436,
+        "max": 0.270298692571188,
+        "mean": 0.2580238841565626,
+        "stdev": 0.007038525913409728,
+        "range": 0.021552336714872444
+      },
+      "gm_spread_across_currencies": {
+        "min": 0.0046753649217680104,
+        "median": 0.007395502797679532,
+        "max": 0.024090438258679514,
+        "mean": 0.009896801793331586,
+        "stdev": 0.006016663292703346,
+        "range": 0.019415073336911504
+      },
+      "inv_agg_cov_days": {
+        "min": 122.30558158059411,
+        "median": 127.23875198971318,
+        "max": 130.77008727341985,
+        "mean": 126.6682664926774,
+        "stdev": 2.505782577792226,
+        "range": 8.464505692825739
+      },
+      "inv_median_pair_cov_days": {
+        "min": 147.6301075385461,
+        "median": 152.1875,
+        "max": 158.95138888888886,
+        "mean": 153.0508575653239,
+        "stdev": 3.390137395697404,
+        "range": 11.321281350342758
+      },
+      "inv_median_units_per_pair_period": {
+        "min": 1.2762289068231842,
+        "median": 1.3333333333333333,
+        "max": 1.3777777777777778,
+        "mean": 1.3435146009983345,
+        "stdev": 0.02804130617874782,
+        "range": 0.10154887095459353
+      },
+      "inv_order_rate": {
+        "min": 0.29291246387784164,
+        "median": 0.29842744581136593,
+        "max": 0.3052468521729244,
+        "mean": 0.2989827696142147,
+        "stdev": 0.003834775921981007,
+        "range": 0.012334388295082765
+      },
+      "inv_pairs": {
+        "min": 30666.0,
+        "median": 32302.5,
+        "max": 34912.0,
+        "mean": 32715.666666666668,
+        "stdev": 1344.9008975543231,
+        "range": 4246.0
+      },
+      "inv_products": {
+        "min": 6258.0,
+        "median": 6279.5,
+        "max": 6301.0,
+        "mean": 6279.083333333333,
+        "stdev": 12.500606045914395,
+        "range": 43.0
+      },
+      "inv_reorder_flag_rate": {
+        "min": 0.29893740880049124,
+        "median": 0.30460381865373565,
+        "max": 0.31158277198268103,
+        "mean": 0.30512319335394217,
+        "stdev": 0.0039165260980128565,
+        "range": 0.012645363182189784
+      },
+      "inv_rows": {
+        "min": 821363.0,
+        "median": 848097.5,
+        "max": 908722.0,
+        "mean": 859138.6666666666,
+        "stdev": 29602.07249603659,
+        "range": 87359.0
+      },
+      "inv_stockout_rate": {
+        "min": 0.03402515087726133,
+        "median": 0.03601220212657072,
+        "max": 0.038331722706989174,
+        "mean": 0.03609206883368254,
+        "stdev": 0.0012231758567615254,
+        "range": 0.004306571829727844
+      },
+      "inv_unit_fill_rate": {
+        "min": 0.9369378597010191,
+        "median": 0.9394364940359385,
+        "max": 0.9447525196334696,
+        "mean": 0.9399914559812407,
+        "stdev": 0.002400190613535218,
+        "range": 0.007814659932450563
+      },
+      "lines": {
+        "min": 1003295.0,
+        "median": 1003295.0,
+        "max": 1003295.0,
+        "mean": 1003295.0,
+        "stdev": 0.0,
+        "range": 0.0
+      },
+      "list_margin": {
+        "min": 0.2996277013325269,
+        "median": 0.30250233059530607,
+        "max": 0.30548962022243475,
+        "mean": 0.30241735402207265,
+        "stdev": 0.002065621356432468,
+        "range": 0.005861918889907836
+      },
+      "n_promotions": {
+        "min": 76.0,
+        "median": 77.0,
+        "max": 77.0,
+        "mean": 76.91666666666667,
+        "stdev": 0.28867513459481287,
+        "range": 1.0
+      },
+      "never_sold_ids": {
+        "min": 318.0,
+        "median": 318.0,
+        "max": 318.0,
+        "mean": 318.0,
+        "stdev": 0.0,
+        "range": 0.0
+      },
+      "promo_day_coverage": {
+        "min": 1.0,
+        "median": 1.0,
+        "max": 1.0,
+        "mean": 1.0,
+        "stdev": 0.0,
+        "range": 0.0
+      },
+      "promoted_gross_share": {
+        "min": 0.3310737701052798,
+        "median": 0.4578680947727748,
+        "max": 0.5048185745629067,
+        "mean": 0.44706507350160457,
+        "stdev": 0.048811770673379065,
+        "range": 0.1737448044576269
+      },
+      "promoted_line_share": {
+        "min": 0.338343159290139,
+        "median": 0.4644486417255144,
+        "max": 0.519225153120468,
+        "mean": 0.45241595609134566,
+        "stdev": 0.05372667903530816,
+        "range": 0.18088199383032905
+      },
+      "return_unit_rate": {
+        "min": 0.07555854191164119,
+        "median": 0.07576712042930625,
+        "max": 0.07606980740024755,
+        "mean": 0.07579085915906812,
+        "stdev": 0.0001451226092309631,
+        "range": 0.0005112654886063606
+      },
+      "returns_after_end_share": {
+        "min": 0.014257925450817518,
+        "median": 0.01485973720963886,
+        "max": 0.015162470005134493,
+        "mean": 0.014860165500508062,
+        "stdev": 0.00024220013983619103,
+        "range": 0.0009045445543169744
+      },
+      "selling_ids_ever": {
+        "min": 7612.0,
+        "median": 7612.0,
+        "max": 7612.0,
+        "mean": 7612.0,
+        "stdev": 0.0,
+        "range": 0.0
+      },
+      "selling_ids_last_12m": {
+        "min": 7611.0,
+        "median": 7612.0,
+        "max": 7612.0,
+        "mean": 7611.75,
+        "stdev": 0.45226701686664544,
+        "range": 1.0
+      },
+      "top_currency_net_share": {
+        "min": 0.23296645181756281,
+        "median": 0.250176252347307,
+        "max": 0.26915255499382434,
+        "mean": 0.25167978637424976,
+        "stdev": 0.012007503569855851,
+        "range": 0.03618610317626153
+      }
+    }
+  }
+}

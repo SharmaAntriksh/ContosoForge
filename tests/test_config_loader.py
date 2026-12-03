@@ -137,7 +137,6 @@ class TestNormalizeSalesConfig:
         cfg = {
             "file_format": "parquet",
             "total_rows": 1000,
-            "skip_order_cols": False,
             "parquet_folder": "./data/parquet_dims",
             "out_folder": "./data/fact_out",
             "delta_output_folder": "./data/fact_out/delta",
@@ -261,14 +260,6 @@ class TestDistributeScale:
         })
 
         assert cfg["sales"]["total_rows"] == 999
-
-    def test_promotions_scale(self):
-        cfg = _distribute_scale({
-            "scale": {"promotions": {"seasonal": 11, "clearance": 4}},
-        })
-
-        assert cfg["promotions"]["num_seasonal"] == 11
-        assert cfg["promotions"]["num_clearance"] == 4
 
     def test_no_scale_section(self):
         cfg = _distribute_scale({"sales": {"total_rows": 100}})

@@ -23,7 +23,7 @@ from src.utils.config_helpers import (
 )
 from src.utils.logging_utils import debug, info
 
-from .dimension_loaders import _compute_promo_salience
+from .dimension_loaders import _build_promo_rules, _compute_promo_salience
 from ..sales_worker.returns_builder import ReturnsConfig
 from .worker_cfg_schema import SalesWorkerCfg
 
@@ -70,7 +70,6 @@ def build_returns_policy(
     returns_split_max_gap,
     returns_lag_distribution,
     returns_lag_mode,
-    returns_logistics_keys,
     models_cfg,
 ):
     """Build the base ``ReturnsConfig`` once in the coordinator (``None`` when
@@ -104,7 +103,6 @@ def build_returns_policy(
         split_max_gap=int(returns_split_max_gap),
         lag_distribution=str(returns_lag_distribution),
         lag_mode=int(returns_lag_mode),
-        logistics_keys=frozenset(returns_logistics_keys or ()),
         friction_return_boost=float(_ff.get("return_prob_boost", 0.0)) if _ff_on else 0.0,
         friction_lag_shorten=float(_ff.get("return_lag_shorten", 0.0)) if _ff_on else 0.0,
         product_return_risk_strength=(
@@ -138,7 +136,6 @@ def _build_worker_cfg(
     seed = run_cfg.seed
     order_id_run_id = run_cfg.order_id_run_id
     sales_output = run_cfg.sales_output
-    skip_order_cols = run_cfg.skip_order_cols
     delta_output_folder = run_cfg.delta_output_folder
     partition_enabled = run_cfg.partition_enabled
     partition_cols = run_cfg.partition_cols
@@ -195,7 +192,8 @@ def _build_worker_cfg(
             promos.promo_df, promos.promo_keys_all,
             models_cfg,
         ),
-        new_customer_promo_keys=promos.new_customer_promo_keys,
+        # Per-promotion assignment rules (tiers, redemption, conditions, scope).
+        **_build_promo_rules(promos, prod.product_category_key, models_cfg),
         new_customer_window_months=int((getattr(cfg, "promotions", None) or {}).get("new_customer_window_months", 3)),
 
         customer_keys=cust.customer_keys,
@@ -265,8 +263,6 @@ def _build_worker_cfg(
         ),
 
         delta_output_folder=delta_output_folder,
-        skip_order_cols=bool(skip_order_cols),
-        skip_order_cols_requested=bool(skip_order_cols),
 
         partition_enabled=partition_enabled,
         partition_cols=partition_cols,

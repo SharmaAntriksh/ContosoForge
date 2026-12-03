@@ -35,10 +35,9 @@ from src.dimensions.exchange_rates.monthly_rates import build_monthly_rates
 # ---------------------------------------------------------------------------
 # Promotions
 # ---------------------------------------------------------------------------
-from src.dimensions.promotions import (
-    generate_promotions_catalog,
-    _build_year_windows,
-)
+from src.dimensions.promotions import _build_year_windows
+from src.dimensions.promotions_planned import generate_planned_calendar
+from src.engine.config.config_schema import PromotionsConfig
 
 # ---------------------------------------------------------------------------
 # Product pricing
@@ -52,6 +51,28 @@ from src.dimensions.employees import (
     generate_employee_dimension,
     generate_employee_store_assignments,
 )
+
+_PROMO_CATEGORIES = pd.DataFrame({"CategoryKey": np.arange(1, 9, dtype=np.int64), "weight_slow": np.ones(8)})
+_NO_CAMPAIGNS = dict(
+    seasonal=0, clearance=0, limited=0, flash=0,
+    volume=0, loyalty=0, bundle=0, new_customer=0,
+)
+
+
+def generate_promotions_catalog(*, years, year_windows, seed, **rates):
+    """Promotions table for annual rates given as ``<type>=<per year>``.
+
+    A rate given for a programme type (volume, new_customer) of 0 removes the
+    programme; any other value keeps it as one full-year offer per year.
+    """
+    rate_cfg = {k: float(v) for k, v in rates.items()}
+    programmes = [t for t in ("volume", "new_customer") if rate_cfg.get(t, 1) > 0]
+    cfg = PromotionsConfig(annual_rates=rate_cfg, programmes=programmes)
+    promos, _scope = generate_planned_calendar(
+        years=years, year_windows=year_windows, seed=seed,
+        planned_cfg=cfg, categories=_PROMO_CATEGORIES,
+    )
+    return promos
 
 
 # ===================================================================
@@ -646,20 +667,13 @@ class TestGeneratePromotionsCatalog:
         assert len(promo_years) > 1
 
     def test_minimal_counts(self):
-        """All optional promo counts set to zero; only holidays remain."""
+        """All campaign rates and programmes off; only holidays remain."""
         years, windows = self._windows()
         df = generate_promotions_catalog(
             years=years,
             year_windows=windows,
-            num_seasonal=0,
-            num_clearance=0,
-            num_limited=0,
-            num_flash=0,
-            num_volume=0,
-            num_loyalty=0,
-            num_bundle=0,
-            num_new_customer=0,
             seed=42,
+            **_NO_CAMPAIGNS,
         )
         # Should still have the No Discount sentinel + holidays
         assert len(df) >= 1
@@ -669,19 +683,12 @@ class TestGeneratePromotionsCatalog:
         years, windows = self._windows("2024-01-01", "2024-12-31")
         df = generate_promotions_catalog(
             years=years, year_windows=windows,
-            num_seasonal=2, num_clearance=1, num_limited=1,
-            num_flash=0, num_volume=0, num_loyalty=0,
-            num_bundle=0, num_new_customer=0,
+            seasonal=2, clearance=1, limited=1,
+            flash=0, volume=0, loyalty=0,
+            bundle=0, new_customer=0,
             seed=42,
         )
         assert len(df) >= 1
-
-    def test_bucket_count_honors_explicit_zero(self):
-        """_bucket_count: explicit 0 disables a bucket; None falls back."""
-        from src.dimensions.promotions import _bucket_count
-        assert _bucket_count(0, 20) == 0
-        assert _bucket_count(None, 20) == 20
-        assert _bucket_count(7, 20) == 7
 
     def test_last_year_wrapping_holiday_survives(self):
         """New Year wraps into year+1; on the final year it is clamped to the
@@ -689,9 +696,7 @@ class TestGeneratePromotionsCatalog:
         years, windows = self._windows("2023-01-01", "2023-12-31")
         df = generate_promotions_catalog(
             years=years, year_windows=windows,
-            num_seasonal=0, num_clearance=0, num_limited=0, num_flash=0,
-            num_volume=0, num_loyalty=0, num_bundle=0, num_new_customer=0,
-            seed=42,
+            seed=42, **_NO_CAMPAIGNS,
         )
         ny = df[df["PromotionName"] == "New Year"]
         assert len(ny) == 1
@@ -1921,7 +1926,7 @@ class TestCustomerGenerator:
             on="CustomerKey", how="left",
         )
         cols = ["TimeZone", "PreferredLanguage", "UrbanRural",
-                "DistanceToNearestStoreKm"]
+                "EstimatedStoreAccessDistanceKm"]
         heads = merged[merged["HouseholdRole"] == "Head"][["HouseholdKey"] + cols]
         heads = heads.rename(columns={c: f"head_{c}" for c in cols})
         members = merged[merged["HouseholdRole"].isin(["Spouse", "Dependent"])].merge(
@@ -2035,11 +2040,11 @@ class TestCustomerGenerator:
         assert (large / large.max()).mean() < ml
 
     def test_spend_and_churn_buckets_populated(self):
-        """AnnualSpendBucket and ChurnRisk populate every tier instead of
+        """EstimatedAnnualSpendBucket and ChurnRisk populate every tier instead of
         collapsing onto Low (AN-10)."""
         cfg = self._minimal_cfg(n=4000)
         _, profile_df, *_ = self._run(cfg)
-        sb = profile_df["AnnualSpendBucket"].value_counts(normalize=True)
+        sb = profile_df["EstimatedAnnualSpendBucket"].value_counts(normalize=True)
         for tier in ("Low", "Medium", "High", "VIP"):
             assert sb.get(tier, 0) > 0.005, f"spend tier {tier} empty"
         cr = profile_df["ChurnRisk"].value_counts(normalize=True)

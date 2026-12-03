@@ -28,6 +28,7 @@ from .sales_logic.core.allocation import _stable_seed
 from .sales_logic.chunk_builder import _eligible_counts_fast
 from .sales_logic.plan_math import (
     DISCOVERY_SLOTS_AVG_LINES,
+    month_day_share,
     month_offsets_int,
     plan_avg_lines,
 )
@@ -185,15 +186,13 @@ def _resolve_partitioning(cfg: dict, partition_enabled: bool, partition_cols: Op
     return bool(partition_enabled), partition_cols
 
 
-def _resolve_returns_config(cfg, sales_output, skip_order_cols, models_cfg) -> ReturnsResolved:
+def _resolve_returns_config(cfg, models_cfg) -> ReturnsResolved:
     """Resolve all returns scalars for the run into one holder.
 
     Merges the ``config.yaml`` returns section (rate + lag window, gated by
     ``facts.enabled``) with the ``models.yaml`` multi-event quantity/lag shape and
-    the ``defaults.py`` reason weights. Keeps ``requested`` vs ``effective``
-    enabled separate: returns are switched off (effective only) when
-    ``sales_output='sales'`` with ``skip_order_cols``, which removes the order IDs
-    a return needs to reference its sale.
+    the ``defaults.py`` reason weights. Returns work with every ``sales_output``
+    because order columns are always emitted.
     """
     facts_enabled = _cfg_get(cfg, ["facts", "enabled"], default=[])
     facts_enabled = facts_enabled if isinstance(facts_enabled, list) else []
@@ -246,7 +245,6 @@ def _resolve_returns_config(cfg, sales_output, skip_order_cols, models_cfg) -> R
     from src.defaults import (
         RETURN_REASON_KEYS as _RR_KEYS,
         RETURN_REASON_DEFAULT_WEIGHTS as _RR_DEFAULTS,
-        RETURN_REASON_LOGISTICS_KEYS as _RR_LOGISTICS,
     )
     _models_reasons = getattr(_models_returns, "reasons", None)
     if _models_reasons and len(_models_reasons) > 0:
@@ -255,18 +253,9 @@ def _resolve_returns_config(cfg, sales_output, skip_order_cols, models_cfg) -> R
         _weight_overrides = {}
     returns_reason_keys = list(_RR_KEYS)
     returns_reason_probs = [_weight_overrides.get(k, _RR_DEFAULTS[k]) for k in _RR_KEYS]
-    returns_logistics_keys = list(_RR_LOGISTICS)
 
-    # Keep "requested" vs "effective" separate so we can warn+continue.
     returns_enabled_requested = bool(returns_enabled)
     returns_enabled_effective = bool(returns_enabled)
-
-    # Allow returns for ALL modes (sales / sales_order / both),
-    # but if sales_output == "sales" and skip_order_cols == True, we cannot derive returns
-    # (no order identifiers), so disable returns and warn.
-    if returns_enabled_requested and sales_output == "sales" and bool(skip_order_cols):
-        info("Disabling returns: skip_order_cols removes order IDs needed by returns")
-        returns_enabled_effective = False
 
     return ReturnsResolved(
         returns_enabled_requested=returns_enabled_requested,
@@ -284,7 +273,6 @@ def _resolve_returns_config(cfg, sales_output, skip_order_cols, models_cfg) -> R
         returns_lag_mode=returns_lag_mode,
         returns_reason_keys=returns_reason_keys,
         returns_reason_probs=returns_reason_probs,
-        returns_logistics_keys=returns_logistics_keys,
     )
 
 
@@ -388,8 +376,6 @@ def _build_month_plan(
     seed,
     total_rows,
     models_cfg,
-    sales_output,
-    skip_order_cols,
     max_lines_per_order,
 ) -> MonthPlan:
     """Build the global per-month plan ONCE against the GLOBAL month totals.
@@ -436,13 +422,13 @@ def _build_month_plan(
         total_rows=int(total_rows),
         eligible_counts=_elig_counts_g,
         macro_cfg=_macro_cfg_plan,
+        month_day_share=month_day_share(date_pool),
     )
 
     # Orders per month = lines / avg-lines-per-order, matching chunk_builder's
-    # order-vs-line accounting. avg=1 collapses orders==lines (skip_order_cols or
-    # max_lines==1). O[m] <= R[m] and O[m] >= 1 wherever R[m] > 0.
-    _eff_skip = False if sales_output in {"sales_order", "both"} else bool(skip_order_cols)
-    _avg_lines = plan_avg_lines(_eff_skip, max_lines_per_order)
+    # order-vs-line accounting. avg=1 collapses orders==lines (max_lines==1).
+    # O[m] <= R[m] and O[m] >= 1 wherever R[m] > 0.
+    _avg_lines = plan_avg_lines(max_lines_per_order)
     _orders_per_month_g = np.minimum(
         np.rint(_rows_per_month_g / _avg_lines).astype(np.int64), _rows_per_month_g)
     _orders_per_month_g = np.where(
@@ -494,7 +480,7 @@ def _build_month_plan(
     )
 
 
-def _design_order_id_space(date_pool, total_rows, total_chunks, skip_order_cols):
+def _design_order_id_space(date_pool, total_rows, total_chunks):
     """Design the day-based OrderNumber ID space.
 
     Each calendar day gets a disjoint ID band and each chunk a non-overlapping
@@ -518,7 +504,7 @@ def _design_order_id_space(date_pool, total_rows, total_chunks, skip_order_cols)
         _day_span = 0
     _max_order_id = (_day_span + 1) * int(day_stride)
     order_id_int64 = _max_order_id > _INT32_MAX // 2
-    if order_id_int64 and not skip_order_cols:
+    if order_id_int64:
         warn(
             f"OrderNumber worst-case value ~{_max_order_id:,} exceeds the int32 "
             "safety margin; emitting int64 for order-number columns."
@@ -629,7 +615,6 @@ def generate_sales_fact(
     workers=None,
     tune_chunk=False,
     delta_output_folder=None,
-    skip_order_cols=False,
     partition_enabled=False,
     partition_cols=None,
 ) -> SalesFactResult:
@@ -668,11 +653,6 @@ def generate_sales_fact(
     compression = _apply_cfg_default(compression, "snappy", getattr(sales_cfg, "compression", None))
     workers = _apply_cfg_default(workers, None, getattr(sales_cfg, "workers", None))
     tune_chunk = _apply_cfg_default(tune_chunk, False, _bool_or(getattr(sales_cfg, "tune_chunk", None), tune_chunk))
-    skip_order_cols = _apply_cfg_default(
-        skip_order_cols,
-        False,
-        _bool_or(getattr(sales_cfg, "skip_order_cols", None), skip_order_cols) if hasattr(sales_cfg, "skip_order_cols") else None,
-    )
 
     start_date, end_date = _resolve_date_range(cfg, start_date, end_date)
     optimize_after_merge = _bool_or(getattr(sales_cfg, "sort_merged_parquet", None), False)
@@ -709,7 +689,7 @@ def generate_sales_fact(
     # ------------------------------------------------------------
     # Returns (optional)
     # ------------------------------------------------------------
-    _returns = _resolve_returns_config(cfg, sales_output, skip_order_cols, models_cfg)
+    _returns = _resolve_returns_config(cfg, models_cfg)
 
     tables: list[str] = []
     if sales_output in {"sales", "both"}:
@@ -780,7 +760,7 @@ def generate_sales_fact(
 
     # Day-based OrderNumber ID space (per-day disjoint bands, per-chunk slots).
     _per_chunk_alloc, _day_stride, _order_id_int64 = _design_order_id_space(
-        date_pool, total_rows, total_chunks, skip_order_cols,
+        date_pool, total_rows, total_chunks,
     )
 
     # Per-chunk seeds are derived in the worker via
@@ -822,7 +802,7 @@ def generate_sales_fact(
     # independent). Bundled into one MonthPlan holder.
     _month_plan = _build_month_plan(
         _cust, date_pool, seed, total_rows, models_cfg,
-        sales_output, skip_order_cols, _max_lines_per_order,
+        _max_lines_per_order,
     )
 
     _temporal_mix_plan = build_customer_temporal_mix_plan(
@@ -862,7 +842,6 @@ def generate_sales_fact(
         returns_split_max_gap=_returns.returns_split_max_gap,
         returns_lag_distribution=_returns.returns_lag_distribution,
         returns_lag_mode=_returns.returns_lag_mode,
-        returns_logistics_keys=_returns.returns_logistics_keys,
         models_cfg=models_cfg,
     )
 
@@ -877,7 +856,6 @@ def generate_sales_fact(
         seed=seed,
         order_id_run_id=order_id_run_id,
         sales_output=sales_output,
-        skip_order_cols=skip_order_cols,
         delta_output_folder=delta_output_folder,
         partition_enabled=partition_enabled,
         partition_cols=partition_cols,

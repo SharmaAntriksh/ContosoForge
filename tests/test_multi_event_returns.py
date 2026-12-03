@@ -5,6 +5,7 @@ import numpy as np
 import pyarrow as pa
 import pytest
 
+from src.defaults import RETURN_REASON_LATE_DELIVERY_KEY, RETURN_REASON_OTHER_KEY
 from src.facts.sales.sales_worker.returns_builder import (
     ReturnsConfig,
     RETURNS_SCHEMA,
@@ -35,17 +36,19 @@ def _rng():
     return np.random.default_rng(12345)
 
 
+def _delivery_dates(n):
+    return pa.array(np.full(n, np.datetime64("2024-03-15", "D")), type=pa.date32())
+
+
 def _make_detail(n: int = 100) -> pa.Table:
     rng = _rng()
     return pa.table({
         "OrderNumber": pa.array(np.arange(1, n + 1, dtype=np.int32)),
         "OrderLineNumber": pa.array(np.ones(n, dtype=np.int32)),
-        "DeliveryDate": pa.array(
-            np.array(["2024-03-15"] * n, dtype="datetime64[D]"), type=pa.date32(),
-        ),
+        "DeliveryDate": _delivery_dates(n),
         "Quantity": pa.array(rng.integers(2, 10, size=n, dtype=np.int32)),
         "NetPrice": pa.array(rng.uniform(20.0, 200.0, size=n)),
-        "IsOrderDelayed": pa.array(rng.integers(0, 2, size=n, dtype=np.int32)),
+        "DueDate": _delivery_dates(n),
         **dim_keys(n),
     })
 
@@ -56,14 +59,12 @@ def _ugly_detail(n: int = 60) -> pa.Table:
     return pa.table({
         "OrderNumber": pa.array(np.arange(1, n + 1, dtype=np.int32)),
         "OrderLineNumber": pa.array(np.ones(n, dtype=np.int32)),
-        "DeliveryDate": pa.array(
-            np.array(["2024-03-15"] * n, dtype="datetime64[D]"), type=pa.date32(),
-        ),
+        "DeliveryDate": _delivery_dates(n),
         "Quantity": pa.array(np.full(n, 3, dtype=np.int32)),
         # Per-unit value deliberately has a repeating decimal so independently
         # rounded split events can drift by a cent without reconciliation.
         "NetPrice": pa.array(np.full(n, 100.0 / 3.0)),
-        "IsOrderDelayed": pa.array(np.zeros(n, dtype=np.int32)),
+        "DueDate": _delivery_dates(n),
         **dim_keys(n),
     })
 
@@ -391,74 +392,68 @@ class TestDeterminism:
         assert r1.equals(r2)
 
 
-class TestCategoryAwareSampling:
-    """Logistics reasons should only appear on delayed orders."""
-
-    from src.defaults import RETURN_REASON_LOGISTICS_KEYS
-    LOGISTICS_KEYS = RETURN_REASON_LOGISTICS_KEYS
-
-    def _make_all_ontime(self, n: int = 200) -> pa.Table:
-        rng = _rng()
+class TestReasonEligibility:
+    @pytest.fixture
+    def mixed_order(self):
+        # One order with on-time, late, and early lines and a shared delay flag.
         return pa.table({
-            "OrderNumber": pa.array(np.arange(1, n + 1, dtype=np.int32)),
-            "OrderLineNumber": pa.array(np.ones(n, dtype=np.int32)),
+            "OrderNumber": pa.array([2**31 + 1] * 3, type=pa.int64()),
+            "OrderLineNumber": pa.array([1, 2, 3], type=pa.int32()),
+            "DueDate": _delivery_dates(3),
             "DeliveryDate": pa.array(
-                np.array(["2024-03-15"] * n, dtype="datetime64[D]"), type=pa.date32(),
+                np.array(["2024-03-15", "2024-03-16", "2024-03-14"], dtype="datetime64[D]"),
+                type=pa.date32(),
             ),
-            "Quantity": pa.array(rng.integers(1, 5, size=n, dtype=np.int32)),
-            "NetPrice": pa.array(rng.uniform(10.0, 100.0, size=n)),
-            "IsOrderDelayed": pa.array(np.zeros(n, dtype=np.int32)),
-            **dim_keys(n),
+            "Quantity": pa.array([3, 3, 3], type=pa.int32()),
+            "NetPrice": pa.array([20.0] * 3),
+            "IsOrderDelayed": pa.array([True] * 3),
+            **dim_keys(3),
         })
 
-    def _make_all_delayed(self, n: int = 200) -> pa.Table:
-        rng = _rng()
-        return pa.table({
-            "OrderNumber": pa.array(np.arange(1, n + 1, dtype=np.int32)),
-            "OrderLineNumber": pa.array(np.ones(n, dtype=np.int32)),
-            "DeliveryDate": pa.array(
-                np.array(["2024-03-15"] * n, dtype="datetime64[D]"), type=pa.date32(),
-            ),
-            "Quantity": pa.array(rng.integers(1, 5, size=n, dtype=np.int32)),
-            "NetPrice": pa.array(rng.uniform(10.0, 100.0, size=n)),
-            "IsOrderDelayed": pa.array(np.ones(n, dtype=np.int32)),
-            **dim_keys(n),
-        })
-
-    def test_ontime_orders_no_logistics_reasons(self):
-        detail = self._make_all_ontime(500)
+    @pytest.mark.parametrize("use_defect_risk", [False, True])
+    @pytest.mark.parametrize("eligible_reason", [2, RETURN_REASON_OTHER_KEY])
+    def test_mixed_order_only_uses_reasons_eligible_for_each_line(
+        self, mixed_order, use_defect_risk, eligible_reason,
+    ):
+        # Put Late delivery last to catch CDF rounding that revives masked slots.
+        damage_weight = float(eligible_reason == 2)
         cfg = ReturnsConfig(
-            enabled=True, return_rate=1.0,
-            logistics_keys=self.LOGISTICS_KEYS,
+            enabled=True, return_rate=1.0, full_line_probability=1.0,
+            split_return_rate=1.0, max_splits=2, product_defect_reason_strength=1.0,
+            reason_keys=(1, 2, RETURN_REASON_LATE_DELIVERY_KEY),
+            reason_probs=(0.0, damage_weight, 1.0),
         )
-        result = build_sales_returns_from_detail(detail, chunk_seed=42, cfg=cfg)
-        reasons = set(result.column("ReturnReasonKey").to_numpy().tolist())
-        assert not reasons & self.LOGISTICS_KEYS, (
-            f"On-time orders should not get Logistics reasons, got: {reasons & self.LOGISTICS_KEYS}"
+        result = build_sales_returns_from_detail(
+            mixed_order, chunk_seed=42, cfg=cfg,
+            product_defect_risk_by_key=np.ones(10) if use_defect_risk else None,
         )
+        assert result.num_rows == 6
+        assert result["OrderNumber"].to_pylist() == [2**31 + 1] * 6
+        lines = result["OrderLineNumber"].to_numpy()
+        reasons = result["ReturnReasonKey"].to_numpy()
+        assert set(reasons[lines != 2]) == {eligible_reason}
+        assert RETURN_REASON_LATE_DELIVERY_KEY in reasons[lines == 2]
 
-    def test_delayed_orders_can_get_logistics_reasons(self):
-        detail = self._make_all_delayed(500)
+    def test_zero_defect_multiplier_falls_back_only_to_eligible_weights(self, mixed_order):
         cfg = ReturnsConfig(
-            enabled=True, return_rate=1.0,
-            logistics_keys=self.LOGISTICS_KEYS,
+            enabled=True, return_rate=1.0, product_defect_reason_strength=2.0,
+            reason_keys=(1, RETURN_REASON_LATE_DELIVERY_KEY), reason_probs=(0.01, 0.99),
         )
-        result = build_sales_returns_from_detail(detail, chunk_seed=42, cfg=cfg)
-        reasons = set(result.column("ReturnReasonKey").to_numpy().tolist())
-        assert reasons & self.LOGISTICS_KEYS, (
-            f"Delayed orders should include Logistics reasons, got: {reasons}"
+        result = build_sales_returns_from_detail(
+            mixed_order, chunk_seed=42, cfg=cfg, product_defect_risk_by_key=np.full(10, 0.1),
         )
+        assert result["ReturnReasonKey"].to_pylist() == [1, RETURN_REASON_LATE_DELIVERY_KEY, 1]
 
-    def test_no_logistics_keys_falls_back_to_uniform(self):
-        detail = self._make_all_ontime(200)
+    @pytest.mark.parametrize("defect_risk", [None, np.ones(10)])
+    def test_all_zero_weights_assign_other_even_for_late_lines(self, mixed_order, defect_risk):
         cfg = ReturnsConfig(
-            enabled=True, return_rate=1.0,
-            logistics_keys=frozenset(),  # empty — no category filtering
+            enabled=True, return_rate=1.0, product_defect_reason_strength=1.0,
+            reason_keys=(1, 2, RETURN_REASON_LATE_DELIVERY_KEY), reason_probs=(0.0, 0.0, 0.0),
         )
-        result = build_sales_returns_from_detail(detail, chunk_seed=42, cfg=cfg)
-        reasons = set(result.column("ReturnReasonKey").to_numpy().tolist())
-        # Without logistics filtering, all reason keys can appear
-        assert len(reasons) > 1
+        result = build_sales_returns_from_detail(
+            mixed_order, chunk_seed=42, cfg=cfg, product_defect_risk_by_key=defect_risk,
+        )
+        assert result["ReturnReasonKey"].to_pylist() == [RETURN_REASON_OTHER_KEY] * 3
 
 
 class TestEdgeCases:
@@ -468,10 +463,10 @@ class TestEdgeCases:
         return pa.table({
             "OrderNumber": np.arange(1, n + 1, dtype=np.int32),
             "OrderLineNumber": np.ones(n, dtype=np.int32),
-            "DeliveryDate": np.array(["2024-03-15"] * n, dtype="datetime64[D]"),
+            "DeliveryDate": _delivery_dates(n),
             "Quantity": np.ones(n, dtype=np.int32),
             "NetPrice": np.full(n, 25.0),
-            "IsOrderDelayed": np.zeros(n, dtype=np.int8),
+            "DueDate": _delivery_dates(n),
             **dim_keys(n),
         })
 
@@ -499,10 +494,10 @@ class TestFrictionCoupling:
             "OrderNumber": pa.array(np.arange(1, n + 1, dtype=np.int32)),
             "OrderLineNumber": pa.array(np.ones(n, dtype=np.int32)),
             "DeliveryDate": pa.array(
-                np.array(["2024-03-15"] * n, dtype="datetime64[D]"), type=pa.date32()),
+                _delivery_dates(n), type=pa.date32()),
             "Quantity": pa.array(np.full(n, 4, dtype=np.int32)),
             "NetPrice": pa.array(np.full(n, 100.0)),
-            "IsOrderDelayed": pa.array(np.zeros(n, dtype=np.int32)),
+            "DueDate": _delivery_dates(n),
             **dim_keys(n),
         })
 
@@ -550,10 +545,10 @@ class TestProductRiskCoupling:
             "OrderNumber": pa.array(np.arange(1, n + 1, dtype=np.int32)),
             "OrderLineNumber": pa.array(np.ones(n, dtype=np.int32)),
             "DeliveryDate": pa.array(
-                np.array(["2024-03-15"] * n, dtype="datetime64[D]"), type=pa.date32()),
+                _delivery_dates(n), type=pa.date32()),
             "Quantity": pa.array(np.full(n, 2, dtype=np.int32)),
             "NetPrice": pa.array(np.full(n, 100.0)),
-            "IsOrderDelayed": pa.array(np.zeros(n, dtype=np.int32)),
+            "DueDate": _delivery_dates(n),
             "CustomerKey": pa.array(np.ones(n, dtype=np.int32)),
             "ProductKey": pa.array(product),
             "StoreKey": pa.array(np.ones(n, dtype=np.int32)),

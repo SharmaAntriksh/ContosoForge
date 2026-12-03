@@ -62,7 +62,7 @@ class TestAppConfigFromYAML:
 
     def test_sales_section(self, normalized_config):
         app = AppConfig.from_raw_dict(normalized_config)
-        assert app.sales.skip_order_cols is False
+        assert app.sales.sales_output == "sales"
         assert app.sales.compression == "snappy"
         assert isinstance(app.sales.chunk_size, int)
 
@@ -75,7 +75,7 @@ class TestAppConfigFromYAML:
         app = AppConfig.from_raw_dict(normalized_config)
         assert app.inventory.enabled is True
         assert app.inventory.shrinkage.rate == 0.02
-        assert app.inventory.abc_stock_multiplier.A == 1.20
+        assert app.inventory.service_level.A == 0.97
 
     def test_stores_section(self, normalized_config):
         app = AppConfig.from_raw_dict(normalized_config)

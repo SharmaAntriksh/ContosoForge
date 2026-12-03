@@ -23,11 +23,11 @@ SS = REGISTRY["sqlserver"]
 PG = REGISTRY["postgres"]
 
 
-def _r(dialect, *, mode="both", skip_order_cols=False, view_schema=None, name_map=None):
+def _r(dialect, *, mode="both", view_schema=None, name_map=None):
     if view_schema is None:
         view_schema = "dbo" if dialect.name == "sqlserver" else "public"
     return render_views_sql(
-        dialect, mode=mode, skip_order_cols=skip_order_cols,
+        dialect, mode=mode,
         view_schema=view_schema, name_map=name_map,
     )
 
@@ -150,19 +150,15 @@ class TestVwSalesSpecialization:
         assert 'FROM "public"."OrderDetail" AS d' in tail
         assert 'JOIN "public"."OrderHeader" AS h' in tail
 
-    def test_order_cols_gated_by_skip_order_cols(self) -> None:
-        with_cols = _r(PG, mode="sales", skip_order_cols=False)
-        without = _r(PG, mode="sales", skip_order_cols=True)
-
-        def sales_block(sql):
-            return sql[sql.rfind('"public"."vw_Sales"'):]
-
-        assert '"OrderNumber"' in sales_block(with_cols)
-        assert '"OrderNumber"' not in sales_block(without)
+    def test_flat_variant_always_has_order_cols(self) -> None:
+        out = _r(PG, mode="sales")
+        sales_block = out[out.rfind('"public"."vw_Sales"'):]
+        assert '"OrderNumber"' in sales_block
+        assert '"OrderLineNumber"' in sales_block
 
     def test_join_variant_always_has_order_cols(self) -> None:
-        # skip_order_cols is irrelevant to the join model (cols come from detail).
-        out = _r(PG, mode="sales_order", skip_order_cols=True)
+        # The join model takes the order columns from detail.
+        out = _r(PG, mode="sales_order")
         tail = out.split('"public"."vw_Sales"')[-1]
         assert 'd."OrderNumber"' in tail
 
@@ -170,12 +166,10 @@ class TestVwSalesSpecialization:
 @pytest.mark.parametrize("dialect", [SS, PG])
 @pytest.mark.parametrize("case", [IdentifierCase.PASCAL, IdentifierCase.SNAKE])
 @pytest.mark.parametrize("mode", ["sales", "sales_order", "both"])
-@pytest.mark.parametrize("skip_order_cols", [False, True])
-def test_optional_examples_are_not_installed(dialect, case, mode, skip_order_cols):
+def test_optional_examples_are_not_installed(dialect, case, mode):
     from src.tools.sql.identifier_case import to_case
 
-    out = _r(dialect, mode=mode, skip_order_cols=skip_order_cols,
-             name_map=build_name_map(case))
+    out = _r(dialect, mode=mode, name_map=build_name_map(case))
     for name in ("EmployeeAssignmentHistory", "EffectiveSalespersonAssignment", "StoreSalesActuals"):
         assert to_case(name, case) not in out
 

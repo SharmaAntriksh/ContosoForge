@@ -65,8 +65,14 @@ class SalesWorkerCfg(TypedDict, total=False):
     promo_salience_all: Optional[np.ndarray]
     promo_discount_pct_all: Optional[np.ndarray]
     promo_audience_group: Optional[np.ndarray]
-    new_customer_promo_keys: Optional[np.ndarray]
     new_customer_window_months: int
+    # Per-promotion assignment rules, aligned to promo_keys_all.
+    promo_precedence: str
+    promo_tier: Optional[np.ndarray]
+    promo_redeem_prob: Optional[np.ndarray]
+    promo_min_units: Optional[np.ndarray]
+    promo_min_lines: Optional[np.ndarray]
+    promo_scope_ok: Optional[np.ndarray]
 
     # -- Customer dimension --------------------------------------------------
     customer_keys: Required[np.ndarray]
@@ -129,8 +135,6 @@ class SalesWorkerCfg(TypedDict, total=False):
 
     # -- Column control ------------------------------------------------------
     no_discount_key: Required[int]
-    skip_order_cols: Required[bool]
-    skip_order_cols_requested: bool
     validate_header_invariants: bool
 
     # -- Partitioning --------------------------------------------------------
@@ -295,7 +299,6 @@ REQUIRED_FIELDS: List[str] = [
     "output_paths",
     "chunk_size",
     "no_discount_key",
-    "skip_order_cols",
 ]
 
 

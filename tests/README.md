@@ -36,12 +36,57 @@ All filenames in the table are under `tests/`. Pass the relevant files to
 | Web routes / preview / import | `test_web_api.py`, `test_web_routes.py`, `test_web_data_preview.py`, `test_web_import_routes.py` |
 | Frontend build and serving | `test_web_frontend.py`; also `npm run build:check` from `web/frontend/` |
 | Packaging / published output | `test_package_output.py`, `test_packaging.py`, `test_published_data_conformance.py`, `test_analytical_quality.py` |
+| Product taxonomy policy columns | `test_product_taxonomy_policy.py` (policy tables, derivations, cache invalidation, SQL roster, all six PBIP templates) |
+| Realism experiment tooling (`scripts/realism/`) | `test_realism_tools.py` (work-directory isolation, experiment definitions, metric formulas, provisional band verdicts; runs no pipeline) |
+| Inventory / promotions generators | `test_inventory_demand_driven.py` (replenishment policy, fingerprints, worker invariance); `test_promotions_planned.py`, `test_promotions_snapshot.py` (planned calendar, scope bridge, fingerprints) |
+| Reference dataset | `test_reference_expectations.py` (tier-4 expectations of the reference, tier-5 acceptance across seeds; runs no pipeline unless opted in) |
 | Benchmark / release tooling | `test_benchmark_release.py`, `test_release_manifest.py`, `test_release_validator.py` |
 
 Use the relevant area skill for additional focused tests; this table is not the
 entire suite. PowerShell tests run Windows PowerShell 5.1 and PowerShell 7 when
 available, skip unavailable shells, and mock installation rather than changing
 the developer's environment.
+
+## Requirement tiers
+
+Markers registered in `pyproject.toml` say which kind of requirement a test
+enforces ([realism roadmap](../docs/GENERATOR_REALISM_ROADMAP.md), Phase 5):
+
+| Marker | Asserts | Failure means |
+|---|---|---|
+| `tier1_integrity` | Keys, grains, domains and identities, for every configuration | Bug; blocks the build |
+| `tier2_determinism` | Same seed and config give identical output across workers, chunk sizes, CPU dispatch and partitioning; stored fingerprints | Bug; blocks the build |
+| `tier3_realism` | Provisional business-realism bands over the supported matrix | Triage; not binding until confirmed |
+| `tier4_reference` | Approved properties of a named reference dataset | Intentional change needs review and a documented re-baseline |
+| `tier5_variation` | Distributions across seed sweeps | A shift signals a behavior change |
+
+Only modules whose tier is clear are tagged (for example `-m tier2_determinism`
+selects the worker, chunk-size, CPU and snapshot guardrails); an untagged test is
+not tier-free. Tier-3 bands live in `docs/realism/bands_provisional.yaml` and are
+evaluated over stored or new matrix results by
+`scripts/realism/evaluate_bands.py`, a manual or scheduled job (the matrix takes
+about 20 minutes), not part of the unit suite. `test_realism_tools.py` checks
+that the evaluator reproduces the stored verdicts and that every matrix run is
+inside every band except the documented exceptions.
+
+Tier 4 and tier 5 cover the reference dataset (roadmap Phase 5b): `T42`, the
+checked-in config at seed 42. Its expectation file,
+`tests/golden/reference.json`, holds the reference run's metrics (tier 4;
+counts exact, ratios to a relative 1e-6) and their distributions over seeds
+1–12 (tier 5). `test_reference_expectations.py` checks the file against the
+stored matrix results and the 3b/4b across-seed criteria (spreads compared with
+the retired legacy models' frozen figures) without generating data.
+Regenerating the reference takes about 20 seconds and is opt-in:
+
+```powershell
+$env:CONTOSOFORGE_REFERENCE_CHECK = "1"
+try { .venv/Scripts/python.exe -m pytest tests/test_reference_expectations.py -q }
+finally { Remove-Item Env:CONTOSOFORGE_REFERENCE_CHECK }
+```
+
+The seed sweep stays in the scheduled matrix. After an intended change to the
+reference, rerun its matrix specs, rebuild the file with
+`scripts/realism/reference_expectations.py write` and explain the diff.
 
 ## Sales determinism and stored snapshots
 
@@ -114,8 +159,16 @@ variable. POSIX equivalent:
 REGEN_SALES_SNAPSHOT=1 .venv/bin/python -m pytest tests/test_sales_snapshot.py -q
 ```
 
-Commit the explained baseline diff with the behavior change. Dates and store
-cluster snapshots have their own fixture/regen mechanisms; inspect
+Commit the explained baseline diff with the behavior change.
+
+Inventory and promotions have fingerprints of their own:
+`tests/_snapshots/inventory_demand_driven_fingerprints.json` (monthly,
+quarterly, and monthly without the policy columns; regenerate with
+`REGEN_INVENTORY_DEMAND_DRIVEN_SNAPSHOT=1`) and
+`tests/_snapshots/promotions_fingerprints.json` (the promotion calendar and its
+category-scope bridge; `REGEN_PROMOTIONS_SNAPSHOT=1`).
+
+Dates and store cluster snapshots have their own fixture/regen mechanisms; inspect
 `test_dates_snapshot.py` and `test_store_cluster_snapshot.py` before updating
 `tests/golden/dates_snapshots.json` or
 `tests/_snapshots/store_cluster_fingerprints.json`.

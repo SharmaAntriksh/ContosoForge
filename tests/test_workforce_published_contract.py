@@ -11,6 +11,9 @@ from src.dimensions.employees.hr import _enrich_employee_hr_columns
 from src.tools.sql.dialect import REGISTRY
 from src.tools.sql.view_sql import render_views_sql
 from src.utils.static_schemas import STATIC_SCHEMAS
+import pytest
+
+pytestmark = pytest.mark.tier1_integrity
 
 
 _EMPLOYEE_HIDDEN = {
@@ -72,7 +75,6 @@ def test_sql_views_publish_only_the_curated_workforce_contract() -> None:
     sql = render_views_sql(
         REGISTRY["sqlserver"],
         mode="sales",
-        skip_order_cols=False,
         view_schema="dbo",
     )
     curated = sql.split("-- Curated analytical dimension views", 1)[1].split(

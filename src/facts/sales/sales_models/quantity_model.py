@@ -287,8 +287,8 @@ def build_quantity(rng, order_dates, *, product_row_idx=None, unit_price=None,
     inverse-CDF lookup and the lognormal noise is ``exp(σ·Φ⁻¹(u))``, each keyed on
     the line entity key ``(order_numbers, line_numbers)`` via ``hash_u01`` — so a
     line's quantity is a pure function of its identity, independent of chunk_size
-    or worker count. Under ``skip_order_cols`` there is no per-line key and the
-    draws fall back to the chunk RNG (``rng.poisson`` / ``rng.lognormal``).
+    or worker count. Without a line key (direct callers) the draws fall back to
+    the chunk RNG (``rng.poisson`` / ``rng.lognormal``).
 
     Parameters
     ----------
@@ -300,8 +300,8 @@ def build_quantity(rng, order_dates, *, product_row_idx=None, unit_price=None,
     unit_price : array-like of float or None
         Per-line base list price; used for the price-elasticity term.
     order_numbers, line_numbers : array-like of int or None
-        Per-line entity key for the counter-based draws; ``None`` under
-        skip_order_cols, where the chunk RNG is used instead.
+        Per-line entity key for the counter-based draws; when ``None`` (direct
+        callers) the chunk RNG is used instead.
     segment_multiplier : array-like of float or None
         Optional deterministic per-line customer-segment multiplier. It consumes
         no random draws and is applied to every truncated-redraw candidate.

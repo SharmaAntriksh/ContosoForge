@@ -4,7 +4,7 @@ Covers:
   - sql_helpers (sql_escape_literal, quote_ident, returns_enabled, budget_enabled,
     inventory_enabled, complaints_enabled, wishlists_enabled)
   - generate_create_table_scripts (create_table_from_schema, _validate_sql_identifier,
-    _sales_output_mode, _skip_order_cols)
+    _sales_output_mode)
   - generate_bulk_insert_sql (_quote_table, _infer_table_from_filename, _allowed_lookup,
     codepage validation via generate_bulk_insert_script)
   - sql_server_import (_extract_table_from_batch, _collect_phase_scripts,
@@ -33,7 +33,6 @@ from src.tools.sql.generate_create_table_scripts import (
     generate_all_create_tables,
     _validate_sql_identifier,
     _sales_output_mode,
-    _skip_order_cols,
 )
 from src.utils.static_schemas import (
     DECIMAL, INT, BIGINT, VARCHAR, _INT32_HALF, promote_order_number,
@@ -159,23 +158,15 @@ class TestReturnsEnabled:
         assert returns_enabled(None) is True
 
     def test_returns_disabled_explicitly(self):
-        cfg = _ns(returns={"enabled": False}, sales={"sales_output": "sales", "skip_order_cols": False})
+        cfg = _ns(returns={"enabled": False}, sales={"sales_output": "sales"})
         assert returns_enabled(cfg) is False
 
     def test_returns_enabled_explicitly(self):
-        cfg = _ns(returns={"enabled": True}, sales={"sales_output": "sales", "skip_order_cols": False})
-        assert returns_enabled(cfg) is True
-
-    def test_skip_order_cols_with_sales_output_disables(self):
-        cfg = _ns(returns={"enabled": True}, sales={"sales_output": "sales", "skip_order_cols": True})
-        assert returns_enabled(cfg) is False
-
-    def test_skip_order_cols_with_sales_order_output_keeps_enabled(self):
-        cfg = _ns(returns={"enabled": True}, sales={"sales_output": "sales_order", "skip_order_cols": True})
+        cfg = _ns(returns={"enabled": True}, sales={"sales_output": "sales"})
         assert returns_enabled(cfg) is True
 
     def test_no_returns_section(self):
-        cfg = _ns(sales={"sales_output": "sales", "skip_order_cols": False})
+        cfg = _ns(sales={"sales_output": "sales"})
         assert returns_enabled(cfg) is True
 
     def test_no_sales_section(self):
@@ -413,32 +404,6 @@ class TestSalesOutputMode:
         cfg = _ns(sales={"sales_output": "invalid"})
         with pytest.raises(ValueError, match="Invalid sales.sales_output"):
             _sales_output_mode(cfg)
-
-
-# ===================================================================
-# 11. generate_create_table_scripts — _skip_order_cols
-# ===================================================================
-
-class TestSkipOrderCols:
-    def test_explicit_true(self):
-        cfg = _ns(sales={"skip_order_cols": True})
-        assert _skip_order_cols(cfg, False) is True
-
-    def test_explicit_false(self):
-        cfg = _ns(sales={"skip_order_cols": False})
-        assert _skip_order_cols(cfg, True) is False
-
-    def test_missing_uses_default_true(self):
-        cfg = _ns(sales={})
-        assert _skip_order_cols(cfg, True) is True
-
-    def test_missing_uses_default_false(self):
-        cfg = _ns(sales={})
-        assert _skip_order_cols(cfg, False) is False
-
-    def test_no_sales_section_uses_default(self):
-        cfg = _ns()
-        assert _skip_order_cols(cfg, True) is True
 
 
 # ===================================================================
@@ -838,7 +803,7 @@ class TestOrderNumberDDLPromotion:
 
     def _facts_sql(self, tmp_path, total_rows):
         cfg = _ns(
-            sales={"sales_output": "both", "total_rows": total_rows, "skip_order_cols": False},
+            sales={"sales_output": "both", "total_rows": total_rows},
             returns={"enabled": True},
             complaints={"enabled": True},
             dates={},
@@ -871,7 +836,7 @@ class TestOrderNumberDDLPromotion:
 
     def _facts_sql_flag(self, tmp_path, total_rows, order_id_int64):
         cfg = _ns(
-            sales={"sales_output": "both", "total_rows": total_rows, "skip_order_cols": False},
+            sales={"sales_output": "both", "total_rows": total_rows},
             returns={"enabled": True}, complaints={"enabled": True}, dates={},
         )
         generate_all_create_tables(str(tmp_path), cfg, order_id_int64=order_id_int64)

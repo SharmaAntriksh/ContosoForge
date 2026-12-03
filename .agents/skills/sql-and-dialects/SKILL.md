@@ -50,7 +50,7 @@ single declarative source**, not maintained as hand-written `.sql` files:
   `pg_constraint`/`to_regclass`, BOOLEAN-flag CHECK drop).
 - **`view_sql.py`** renders pass-through dimension views and the fact views. `vw_Sales`
   is *statically specialized from config* (sales_output mode picks the flat-Sales vs
-  OrderHeader⋈OrderDetail variant; `skip_order_cols` picks the order-key prefix) rather
+  OrderHeader⋈OrderDetail variant; both carry the order keys) rather
   than doing runtime catalog introspection.
 
 **To change a constraint, index, or view, edit the roster — never a generated file.**
@@ -71,7 +71,7 @@ only re-rendering is safe).
 - **`src/engine/packaging/reemit_sql.py`** — `reemit_run_sql(run_dir, out_sql_root, case)`
   reads the run's own `config/config.yaml` + data files and drives the same packaging
   composers with a snake name map into a scratch dir. Pure re-render, data untouched.
-  The effective run shape (CLI overrides like `--sales-rows` / `--skip-order-cols` and
+  The effective run shape (CLI overrides like `--sales-rows` and
   the authoritative OrderNumber width) is read from `config/sql_generation.json`, written
   by packaging for CSV runs; runs predating that manifest fall back to `config.yaml` with
   a warning (the packaged `config.yaml` is a snapshot taken before overrides).

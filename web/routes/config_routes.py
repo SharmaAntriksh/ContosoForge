@@ -25,6 +25,17 @@ from web.shared_state import (
 )
 import web.shared_state as _state
 
+# Web form field -> promotions.annual_rates key. Volume and New Customer run as
+# full-year programmes, so the form shows only the campaign types.
+_PROMO_RATE_FIELDS = {
+    "promoSeasonal": "seasonal",
+    "promoClearance": "clearance",
+    "promoLimited": "limited",
+    "promoFlash": "flash",
+    "promoLoyalty": "loyalty",
+    "promoBundle": "bundle",
+}
+
 router = APIRouter(prefix="/api/config", tags=["config"])
 
 from src.engine.config.config import _VALID_FILE_FORMATS as _VALID_FORMATS
@@ -90,7 +101,6 @@ def get_config():
         # Output
         "format": str(getattr(sales, "file_format", "parquet")),
         "salesOutput": str(getattr(sales, "sales_output", "sales")),
-        "skipOrderCols": bool(getattr(sales, "skip_order_cols", False)),
         "compression": str(_g(sales, "compression", default="snappy")),
         "rowGroupSize": int(_g(sales, "row_group_size", default=1000000)),
         "mergeParquet": bool(getattr(sales, "merge_parquet", True)),
@@ -155,14 +165,8 @@ def get_config():
         "returnMaxDays": int(getattr(returns, "max_days_after_sale", 60)),
         # Promotions
         "promoNewCustWindow": int(_g(promos, "new_customer_window_months", default=3)),
-        "promoSeasonal": int(getattr(promos, "num_seasonal", 20) or 20),
-        "promoClearance": int(getattr(promos, "num_clearance", 8) or 8),
-        "promoLimited": int(getattr(promos, "num_limited", 12) or 12),
-        "promoFlash": int(getattr(promos, "num_flash", 6) or 6),
-        "promoVolume": int(getattr(promos, "num_volume", 4) or 4),
-        "promoLoyalty": int(getattr(promos, "num_loyalty", 3) or 3),
-        "promoBundle": int(getattr(promos, "num_bundle", 3) or 3),
-        "promoNewCustomer": int(getattr(promos, "num_new_customer", 3) or 3),
+        # Campaign promotions per year by type (promotions.annual_rates).
+        **{field: float(getattr(promos.annual_rates, key)) for field, key in _PROMO_RATE_FIELDS.items()},
         # Subscriptions
         # Wishlists
         "wlEnabled": bool(getattr(wl, "enabled", False)),
@@ -263,7 +267,6 @@ def update_config(body: ConfigUpdate):
             if so not in _VALID_SALES_OUTPUTS:
                 raise HTTPException(400, f"Invalid salesOutput: {so}. Must be one of {sorted(_VALID_SALES_OUTPUTS)}")
             cfg.sales.sales_output = so
-        if "skipOrderCols" in v: cfg.sales.skip_order_cols = bool(v["skipOrderCols"])
         if "compression" in v: cfg.sales.compression = v["compression"]
         if "rowGroupSize" in v: cfg.sales.row_group_size = _form_number(v, "rowGroupSize", int)
         if "mergeParquet" in v: cfg.sales.merge_parquet = bool(v["mergeParquet"])
@@ -311,7 +314,7 @@ def update_config(body: ConfigUpdate):
                     "Invalid productCatalog. Must be contoso, synthetic, or all.",
                 )
             cfg.products.catalog = catalog
-        if "promotions" in v: _set_promotions_total(cfg.promotions, _form_number(v, "promotions", int))
+        if "promotions" in v: _set_promotions_total(cfg.promotions, _form_number(v, "promotions", float))
 
         # Customers detail
         if "pctIndia" in v: cfg.customers.pct_india = _form_number(v, "pctIndia", float)
@@ -360,14 +363,12 @@ def update_config(body: ConfigUpdate):
 
         # Promotions
         if "promoNewCustWindow" in v: cfg.promotions.new_customer_window_months = _form_number(v, "promoNewCustWindow", int)
-        if "promoSeasonal" in v: cfg.promotions.num_seasonal = _form_number(v, "promoSeasonal", int)
-        if "promoClearance" in v: cfg.promotions.num_clearance = _form_number(v, "promoClearance", int)
-        if "promoLimited" in v: cfg.promotions.num_limited = _form_number(v, "promoLimited", int)
-        if "promoFlash" in v: cfg.promotions.num_flash = _form_number(v, "promoFlash", int)
-        if "promoVolume" in v: cfg.promotions.num_volume = _form_number(v, "promoVolume", int)
-        if "promoLoyalty" in v: cfg.promotions.num_loyalty = _form_number(v, "promoLoyalty", int)
-        if "promoBundle" in v: cfg.promotions.num_bundle = _form_number(v, "promoBundle", int)
-        if "promoNewCustomer" in v: cfg.promotions.num_new_customer = _form_number(v, "promoNewCustomer", int)
+        for field, key in _PROMO_RATE_FIELDS.items():
+            if field in v:
+                rate = _form_number(v, field, float)
+                if not 0 <= rate <= 100:
+                    raise HTTPException(400, f"{field} must be between 0 and 100 promotions per year")
+                setattr(cfg.promotions.annual_rates, key, rate)
 
         # Wishlists
         if "wlEnabled" in v: cfg.wishlists.enabled = bool(v["wlEnabled"])

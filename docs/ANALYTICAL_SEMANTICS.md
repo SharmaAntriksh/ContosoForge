@@ -3,16 +3,114 @@
 This document defines the generator contracts that matter when aggregating the
 model or validating a generated dataset.
 
-## Monetary fields
+See [Customer dimensions](CUSTOMER_DIMENSIONS.md) for identity, end-window
+snapshots, household history, subscription attribution, estimate renames and
+observed customer activity metrics.
+
+## Sales and returns
+
+### Grain and attribution
+
+- `Sales` and `OrderDetail` each contain one row per sold line, identified by
+  `(OrderNumber, OrderLineNumber)` when order identifiers are available. A
+  dataset that publishes both representations contains the same sales in each.
+- `OrderHeader` contains one row per order. Join it to `OrderDetail` on
+  `OrderNumber` to recover order-level attribution in split output.
+- `Returns` contains one row per return event, identified by
+  `(OrderNumber, OrderLineNumber, ReturnSequence)`. The first two columns link
+  each event to its original sold line. Customer, product, store, and employee
+  keys identify the original sale, including its historical customer and
+  product versions.
+
+### Monetary fields and currency
 
 - `Sales.UnitPrice`, `Sales.UnitCost`, and `Sales.NetPrice` are **per-unit**
   values. Sales line revenue is `NetPrice * Quantity`; line cost is
   `UnitCost * Quantity`.
 - `Sales.DiscountAmount` is a per-unit discount and satisfies
-  `UnitPrice - DiscountAmount = NetPrice` after currency rounding.
-- `Returns.ReturnNetPrice` retains its compatibility name but is a **summable
-  return-event amount**: `Sales.NetPrice * ReturnQuantity`. Sum the field
-  directly; do not multiply it by `ReturnQuantity` again.
+  `UnitPrice - DiscountAmount = NetPrice` after cent rounding.
+- `Returns.ReturnNetPrice` is the positive **return-event amount** calculated
+  from `Sales.NetPrice * ReturnQuantity`. Sum the field directly.
+- Prices are synthetic nominal amounts. The generator assigns the selling
+  store's local `CurrencyKey` and uses the same product-month price schedule
+  across stores without applying FX, so 100 JPY and 100 USD are both "100".
+  Report monetary totals by currency and label them as nominal. A converted
+  total requires an explicit rate, date, and conversion policy.
+- For currency, channel, or promotion analysis, get the attribute from the
+  original sold line or its order header. Returns lacks those keys. Without
+  an explicit sale-line filter, a slicer on those attributes can filter sales
+  while leaving return amounts unchanged.
+
+#### Totals and ratios across currencies
+
+| Measure | Correct definition | Why |
+|---|---|---|
+| Monetary total | Per currency, or converted at a stated rate and date policy, for example each order month's `ExchangeRatesMonthly.AvgRate` | A nominal sum adds unlike units |
+| Ratio (margin, discount rate, shares) | Per currency, or computed from converted amounts | A nominal ratio over several currencies is a weighted average of the per-currency ratios, weighted by nominal amounts |
+
+`ExchangeRatesMonthly` holds USD → X rates (`FromCurrency = USD`), so a local
+amount converts to USD by dividing by the rate; USD lines use 1.
+
+A ratio computed on nominal amounts summed across currencies and the same ratio
+computed on converted amounts use different weights. They coincide only when
+every currency has the same ratio. At seed 42 with the checked-in configuration:
+
+| Figure | Nominal, summed | Converted to USD at the order month's `AvgRate` |
+|---|---|---|
+| Net sales | 856.6M | 611.3M |
+| JPY share of net sales | 5.1% | 0.05% |
+| CNY share of net sales | 16.3% | 3.3% |
+| Gross margin | 25.24% | 25.23% |
+
+The two margins are close only because the per-currency margins happen to lie
+within 25.1%–25.9% in that run. That is an observation about one dataset, not
+an equivalence, and it does not carry over to other seeds, filters or
+measures. The [realism experiments](realism/README.md) compare runs of one
+configuration on nominal ratios; that is a labelled convention for comparing
+runs, not a currency-correct measure.
+
+### Dates, return reasons, and measures
+
+- `OrderDate` defines sale cohorts. `DueDate` and `DeliveryDate` measure line
+  fulfillment. A line is late when `DeliveryDate > DueDate`. `IsOrderDelayed`
+  marks an entire order when any line was late.
+- A `Late delivery` return reason requires that the returned line was late.
+  `Damaged in shipping` is independent of lateness. When none of the configured
+  reasons with positive weight is eligible for a line, the reason is `Other`.
+- `ReturnDate` defines return-event activity and can extend beyond the final
+  sales date. Cohort measures follow the selected sold lines to their later
+  events under an explicit observation cutoff. Recent cohorts can have less
+  follow-up time.
+- **Cohort maturity.** Returns are generated to completion, including events
+  after the last sales date (inside the Date dimension's post-sale tail). A
+  sale-month cohort is **mature** when the as-of date is at least *L* days past
+  the cohort's last day, where *L* is the longest return lag,
+  `max(ReturnDate − OrderDate)`, in the dataset: 91 days at seed 42 with the
+  checked-in configuration. The generator places a return at most
+  `returns.max_days_after_sale` + (`max_splits` − 1) × `split_max_gap` days after
+  `DeliveryDate` (60 + 2 × 20 = 100 with the checked-in files; the last two
+  settings are in the `models.yaml` returns block), so re-derive *L*
+  when those settings change. Compare return rates with thresholds on mature
+  cohorts only, and show immature cohorts separately. At seed 42 (end date
+  2025-12-31), 1.5% of return events fall after the end date (lag median 19
+  days); as of 2025-12-31 the December 2025 cohort shows a 3.0% unit return
+  rate against an eventual 7.6%, and November 7.3% against 7.6%.
+
+| Measure | Calculation |
+|---|---|
+| Sales lines | Count sold-line rows. |
+| Orders | Count distinct `OrderNumber`. |
+| Sales after discounts | Sum `NetPrice * Quantity`. |
+| Return events | Count return-event rows. |
+| Returned lines | Count distinct returned `(OrderNumber, OrderLineNumber)` pairs. |
+| Returned units | Sum `ReturnQuantity` over eligible return events. |
+| Return amount | Sum `ReturnNetPrice` in the same currency as the sold lines. |
+| Returned-line rate | Returned lines divided by sold lines in the same cohort. |
+| Returned-unit rate | Returned units divided by sold units in the same cohort. |
+
+When calculating sales after returns at line grain, aggregate return amounts
+by `(OrderNumber, OrderLineNumber)` before left-joining them to sold lines.
+Joining raw events repeats sold revenue and quantity on multi-event lines.
 
 ## Dates and customer lifecycle
 
@@ -34,6 +132,25 @@ model or validating a generated dataset.
 - Date, product/category, channel, loyalty, and exact new-customer-window rules
   are eligibility constraints; promotion salience affects selection among
   eligible promotions only.
+- `Promotions.PromotionCategory` is the channel scope: `Store` (physical
+  channels), `Online` (digital channels) and `Region` (all channels).
+
+### Calendar and assignment
+
+The calendar is planned per year ([design](PROMOTION_MODEL_DESIGN.md)):
+
+- Each order carries one `PromotionKey` on all of its lines.
+- `PromotionCategoryScope (PromotionKey, CategoryKey)` lists the categories a
+  scoped promotion covers. A promotion with no rows there covers every
+  category. Lines outside the scope keep the order's `PromotionKey` with
+  `DiscountAmount = 0`, so count promoted orders by key but measure discount
+  by amount.
+- Every promoted order has at least one line in scope; Volume Discount orders
+  have at least 10 units and Bundle Deal orders at least 2 lines
+  (`models.promotions.order_conditions`).
+- Holidays repeat every year with a steady depth, so year-over-year discount
+  comparisons are meaningful. `promotions.annual_rates` are per year, so a
+  year's promotions are the same whatever the run's horizon.
 
 ## Wishlists
 
@@ -63,11 +180,246 @@ model or validating a generated dataset.
 
 ## Inventory
 
-- `StockoutFlag = true` means demand exceeded available stock during the
-  snapshot period.
-- `DaysOutOfStock` estimates the resulting whole days without stock, rounded up
-  and capped at 30 for monthly grain (90 after quarterly aggregation).
-- A stockout always has at least one out-of-stock day; a non-stockout has zero.
+The InventorySnapshot model is demand-driven
+([design](INVENTORY_MODEL_DESIGN.md)). Figures below are from the reference run
+(seed 42, full catalog, checked-in configuration, 1M sales rows, 2021–2025);
+the stored values are in [realism results](realism/README.md).
+
+### Grain, dates and additivity
+
+- One row per `(ProductKey, WarehouseKey, SnapshotDate)` for **stock points**:
+  the warehouse where a product is stocked. Each January (and in the first
+  month) a product-warehouse pair that sold under
+  `inventory.stocking.pool_below_units_per_month` over the trailing 12 months
+  is served from its continent's hub (the largest warehouse), so the hub's
+  `QuantitySold` includes the slow pairs' demand. A stock point opens once it
+  has demand in `stocking.activation_demand_months` (3) of the last 12 months,
+  and products leave when they fall outside `inventory.abc_filter` (A and B by
+  default) at a review. ABC classes are ranked each review from demand observed
+  so far. At the reference: 865,953 rows over 32,554 stock points.
+- `SnapshotDate` is the **first day of the snapshot period** (the month, or the
+  quarter at quarterly grain). It labels the period; it is not an as-of date.
+- **Balances** are at the period end: `QuantityOnHand`, `QuantityOnOrder`,
+  `ReorderPointQuantity` and `OrderUpToQuantity`. **Flows** are period totals:
+  `QuantitySold`, `QuantityReceived`, `ShrinkageQuantity`, `QuantityOrdered`,
+  `ShortageQuantity` and `DaysOutOfStock`.
+- **Semi-additive rule.** Across products and warehouses, balances and flows
+  both sum. Across dates, flows sum and balances take the **last period in the
+  filter**; summing `QuantityOnHand` over twelve months adds twelve month-end
+  balances.
+- **Balance identity on every row.** previous `QuantityOnHand` +
+  `QuantityReceived` − `ShrinkageQuantity` − `QuantitySold` +
+  `ShortageQuantity` = `QuantityOnHand`, where the previous balance is 0 when
+  the stock point had no row in the previous period. Opening stock arrives as a
+  receipt. When a review retires a stock point, its stock and open orders move
+  to the product's stock point in the same pool and show there as
+  `QuantityReceived`.
+- **Stock never limits sales.** `QuantitySold` is the sales demand assigned to
+  the stock point, even in a stockout period: `ShortageQuantity` records the
+  part not covered by stock, but no sale is lost. "No sale" therefore always
+  means no demand.
+- **No look-ahead.** Forecasts, safety stock, ABC classes and pooling use only
+  months already observed; changing later demand leaves earlier rows unchanged.
+  Single-process and parallel output are identical.
+- **Shrinkage.** `inventory.shrinkage.rate` is an annual rate spread over the
+  months; a warehouse's `TargetShrinkageRatePct` takes precedence where set.
+
+| Column at quarterly grain | Aggregation from the monthly simulation |
+|---|---|
+| `QuantityOnHand`, `QuantityOnOrder`, `ReorderPointQuantity`, `OrderUpToQuantity` | Last month of the quarter |
+| `QuantitySold`, `QuantityReceived`, `ShrinkageQuantity`, `QuantityOrdered`, `ShortageQuantity` | Sum of the months |
+| `DaysOutOfStock` | Sum of the months, capped at 90 |
+| `ReorderFlag`, `StockoutFlag` | True if any month is true |
+
+Because a quarter is flagged if any month is, flag rates are not comparable
+across grains: at the reference the stockout rate is 9.7% of rows at quarterly
+grain against 3.6% at monthly grain, and `ReorderFlag` 65% against 30%.
+
+### Flags and policy columns
+
+- `ReorderFlag = true` is a **replenishment requirement**: the inventory
+  position (on hand + on order) was at or below `ReorderPointQuantity`. An
+  order was placed when `QuantityOrdered > 0`; 8% of orders arrive a month late
+  and 2% are missed (`inventory.order_outcomes`), so a placed order does not
+  always arrive on time. At the reference the flag is true in 30% of rows and
+  an order is placed in 30%.
+- `StockoutFlag = true` exactly when `ShortageQuantity > 0`, and
+  `DaysOutOfStock > 0` exactly then. `DaysOutOfStock` estimates the whole days
+  without stock, rounded up and capped at 30 at monthly grain. At the reference
+  3.6% of rows stock out and the unit fill rate is 94%.
+- The profile `ProductProfile.ReorderPointUnits` is a catalog attribute, not
+  the simulation's reorder point: the inventory position is at or below it in
+  almost every row. Use `ReorderPointQuantity`.
+
+| Policy column | Kind | Meaning |
+|---|---|---|
+| `QuantityOrdered` | Flow | Units ordered at the end of the period (0 when no order or the order was missed) |
+| `ShortageQuantity` | Flow | Demand not covered by stock; `QuantitySold` still records the full demand |
+| `ReorderPointQuantity` | Policy level | Order when the inventory position is at or below this |
+| `OrderUpToQuantity` | Policy level | Target inventory position after ordering (the service-level quantile of demand over lead time plus one month) |
+
+The policy columns are published when `inventory.publish_policy_columns` is
+true (the default); the SQL scripts and the Power BI project include them only
+then.
+
+### Turnover
+
+| Measure | Definition | Reference, median warehouse |
+|---|---|---|
+| Unit turnover | Annualized units sold ÷ average units on hand | 1.2 |
+| Financial turnover | Annualized cost of goods sold ÷ average inventory at cost | 1.3 (at `Products.UnitCost`) |
+| `Warehouses.TargetInventoryTurnover` | Target **unit** turnover | 7.4 |
+
+`TargetInventoryTurnover` is a published warehouse policy; the inventory model
+does not read it (stock levels come from the demand forecast and service
+level). Compare it with unit turnover: 7.4 turns is about 49 days of units.
+Inventory carries no cost, so financial turnover needs a cost per unit joined
+from the product (`Products.UnitCost`, or the month's posted `Sales.UnitCost`
+when cost history matters). The two measures differ whenever the stocked mix
+and the sold mix have different cost profiles.
+
+### Coverage
+
+| Metric | Definition | Reference | Use |
+|---|---|---|---|
+| Aggregate coverage | Σ `QuantityOnHand` ÷ (Σ `QuantitySold` ÷ days per period), over all rows | 128 days | Run-level realism; compare runs |
+| Subcategory coverage | Subcategory on hand at a snapshot ÷ average daily units sold over the three snapshot months ending there | Median 105 days at the last snapshot (85 stocked subcategories) | Compare with `ProductSubcategory.TargetStockCoverageDays` |
+| Product-warehouse coverage | Per stock point, mean on hand ÷ mean daily units sold | Median 155 days | Diagnose slow movers |
+
+All three take stock and demand from Inventory, so products, locations and
+periods match (see the taxonomy measurement rules below). Coverage is a
+point-in-time ratio in days; it is not the reciprocal of turnover except in a
+steady state. Coverage falls as demand per stock point grows: across the
+sensitivity matrix it is 355 days at 250K sales rows, 128 at 1M and 74 at 4M,
+because whole-unit order-up-to levels hold months of stock for a product that
+sells a few units a year.
+
+## Product taxonomy policy attributes
+
+`ProductCategory` and `ProductSubcategory` carry planning attributes appended
+after their original columns. They describe business intent (targets,
+thresholds, weights). **No generator reads them**: sales, returns, budget and
+inventory are produced exactly as without them, so actual results meet some
+targets and miss others. Curated values live in `src/defaults.py`; the build is
+`src/dimensions/products/taxonomy_policy.py`. Teaching measures are in
+[Product taxonomy DAX examples](PRODUCT_TAXONOMY_DAX_EXAMPLES.md).
+
+| Table | Column | Definition | Aggregation |
+|---|---|---|---|
+| ProductCategory | `CategoryRole` | Category-management role: Destination, Routine, Occasional, Convenience | group by |
+| ProductCategory | `TargetGrossMarginPct` | Planned (net sales − cost) ÷ net sales | sales-weighted, never summed |
+| ProductCategory | `MaxDiscountPct` | Deepest allowed DiscountAmount ÷ UnitPrice; not enforced, so lines above it are policy exceptions | per line |
+| ProductCategory | `InvestmentPoints` | Share of the merchandising investment budget; categories sum to exactly 1,000 | additive across categories |
+| ProductCategory | `ReviewCycleDays` | Days between range reviews (91, 182, 364) | per category |
+| ProductSubcategory | `MerchandiseClass` | Cross-category grouping by product nature | group by |
+| ProductSubcategory | `StrategicPriorityScore` | Leadership priority, 1.0–10.0, ties intentional | rank or band |
+| ProductSubcategory | `TargetAssortmentSize` | Planned distinct products (`ProductID`) with recorded sales in a trailing 12 months, chain-wide | additive across subcategories |
+| ProductSubcategory | `ReturnRateThresholdPct` | Highest acceptable returned units ÷ sold units, by sale-date cohort | per subcategory |
+| ProductSubcategory | `TargetStockCoverageDays` | Planned Inventory units on hand ÷ average daily Inventory units sold | per subcategory |
+| ProductSubcategory | `NoSaleClearanceDays` | Days without a sale, across all versions of a product, before clearance review | per product |
+
+Derived columns:
+
+- `TargetAssortmentSize = round(catalog products × (0.75 + 0.04 × StrategicPriorityScore))`,
+  where catalog products is the distinct `ProductID` count of current product
+  rows. It is 0 when the selected catalog has no products in the subcategory.
+- `TargetStockCoverageDays` rounds to 5 days the merchandise-class base
+  (Consumables 100; Softlines, Accessories, Media & Games 130; Electronics,
+  Leisure & Hardlines 140; Home Durables 200) plus 4 × the median
+  `LeadTimeDays` of the subcategory's catalog products.
+- Both follow the generated product catalog, so the subcategory file is rebuilt
+  whenever `scale.products` or the catalog changes. The category file depends
+  only on its source and the curated values.
+
+Measurement rules:
+
+- **Product populations.** Three different populations; never substitute one
+  for another:
+
+  | Population | Definition | Seed 42, full catalog |
+  |---|---|---|
+  | Catalog | Distinct `ProductID` in the product dimension | 7,930 |
+  | Sales-eligible | The `products.active_ratio` subset chosen at sales time; **not published** | not observable |
+  | Selling | Distinct `ProductID` with at least one sale in a stated window | 7,612 ever; 7,612 in the last 12 months |
+
+  `TargetAssortmentSize` is compared with the selling population over a
+  trailing 12 months, and never with the catalog or with SCD2 versions. "Ever
+  sold" is the closest observable proxy for eligibility (96.0% of the catalog,
+  matching `active_ratio` 0.96), but it is not the same set. No product stops
+  selling during the horizon: every product that ever sold also sold in the
+  last 12 months, so assortment and clearance measures see no product
+  lifecycle.
+- **Stock coverage** is the *subcategory coverage* defined under
+  [Inventory → Coverage](#coverage). It uses Inventory for both stock and
+  demand, so products (stocked A/B classes), locations (warehouses) and periods
+  (`QuantityOnHand` is the period-end balance, `QuantitySold` the period's
+  demand) match. Sales contains other products and store-level locations and
+  must not be mixed into the ratio.
+- **Coverage is not the reciprocal of turnover.** Coverage is a point-in-time,
+  unit-based ratio; financial turnover is period cost of goods sold over
+  average inventory at cost (see [Inventory → Turnover](#turnover)).
+  `365 ÷ coverage` only approximates unit turnover in a steady state.
+- **Clearance** is evaluated per `ProductID` across all SCD2 versions; products
+  with no sale by the as-of date (318 at seed 42) are reported separately.
+  "No recent sale" does not imply stock to clear. At an as-of snapshot each
+  flagged product is in one of three inventory states:
+
+  | State | Meaning | Share of flagged products, seed 42 at 2025-12-31 |
+  |---|---|---|
+  | Stock on hand | `QuantityOnHand > 0` at the snapshot | 31% |
+  | Zero on hand | An Inventory record with `QuantityOnHand = 0` | 0% |
+  | No Inventory record | Never stocked: outside `abc_filter` (C-class) or never active (demand in fewer than 3 of the trailing 12 months) | 69% |
+
+  A clearance *candidate* is a product that sold before, is past its
+  `NoSaleClearanceDays`, and has stock on hand at the as-of snapshot. Because
+  stock never limits sales, a missing sale always means missing demand, never
+  an out-of-stock product.
+- **Returns** are compared with the threshold by sale-date cohort: returns are
+  attached to their sold line through `OrderNumber` and `OrderLineNumber`.
+- `MaxDiscountPct` and the return threshold apply to lines and subcategories;
+  `TargetGrossMarginPct` must be weighted by sales when categories are combined.
+
+Calibration at the reference dataset (checked-in `config.yaml`, seed 42,
+1,003,295 sales rows, 2021–2025, catalog `all`). The expectations are pinned in
+`tests/golden/reference.json`; the figures below are in
+`docs/realism/results/semantics_reference.jsonl`, and the distribution over
+seeds 1–12 in `docs/realism/results/sensitivity_matrix.jsonl`.
+
+| Measure | Reference (seed 42) | Seeds 1–12: median (range) |
+|---|---|---|
+| Categories meeting the margin target | 6 of 16 | 10 (7–14) |
+| Overall gross margin | 25.7% | 25.8% (24.9–27.0%) |
+| Discount rate (lowest–highest year) | 6.0% (4.6–7.7%) | 6.1% (4.5–7.1%) |
+| Lines over the discount cap, lowest category | 0% (Clothing & Apparel, cap 0.40) | |
+| Lines over the discount cap, highest category | 11.8% (Office & Stationery) | |
+| Subcategories over the return threshold, full period (per sale year) | 9 of 85 (11–16) | |
+| Subcategories meeting the assortment target | 41 of 85 | |
+| Stocked subcategories over the coverage target, December 2021 → 2025 | 40/85, 74/84, 64/84, 15/84, 13/85 | |
+| Sold products past their clearance threshold at 2025-12-31 | 6.5% | 6.5% (5.9–6.6%) |
+
+Margin attainment is measured on nominal amounts summed across currencies (see
+[Totals and ratios across currencies](#totals-and-ratios-across-currencies)).
+
+Seed 42 is one of the less favourable runs for margin: 6 categories meet their
+target against a median of 10 across seeds 1–12. The promotion schedule moves
+margin and the base seed hardly does (see the
+[realism README](realism/README.md#reference-dataset)).
+
+`TargetStockCoverageDays` was recalibrated in Phase 6 to the demand-driven
+inventory model (candidate K5: class bases of 105–145 days plus one times the
+subcategory's median lead time). The generated targets span 110–175 days
+(9 distinct values, median 135). About half of stocked subcategory-Decembers
+sit over target, and the share follows the demand trend: high in 2022–23,
+low in 2024–25. The warehouse
+unit-turnover target of about 49 days is shorter than any subcategory target;
+the generator holds about four months of stock because per-product demand is
+thin and lumpy.
+
+Attainment depends on the run. More sales per product (more rows or a smaller
+catalog) means products sell more often, so fewer reach the clearance threshold
+(0.3% at 4M sales rows, 0.5% with `catalog: contoso`, 0.3% at 2,500 products),
+while thin demand raises it (42% at 250K sales rows). The curated values are intentionally fixed; treat
+them as policy, not as a forecast of any particular run.
 
 ## Stores and workforce
 
