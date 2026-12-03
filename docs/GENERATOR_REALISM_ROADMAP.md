@@ -5,12 +5,10 @@ and the generator realism assessment. Evidence for every number here is in
 [realism results](realism/README.md); the experiments are reproducible with
 `scripts/realism/`.
 
-Status: Phases 1, 2 and 5a are complete; the Phase 3a and 4a designs are approved
-(2026-12-03); 3b and 4b are accepted (2026-12-03, 3b with its 3.6% reference
-stockout rate); 5b is implemented and awaits review of the new baselines.
-Phase 6 is a proposal. No inventory or
-promotion generation algorithm changes until its own design (Phase 3a, 4a) is
-reviewed.
+Status (2026-12-03): every phase is complete. Phases 1, 2 and 5a are done;
+the 3a and 4a designs are approved; 3b, 4b and 5b are accepted (3b with its 3.6%
+reference stockout rate); Phase 6 adopted K5; Phase 7 removed the legacy
+models. The tier-3 realism bands stay provisional (triaged, not enforced).
 
 ## Approved decisions
 
@@ -50,7 +48,7 @@ reviewed.
 | 3b | Opt-in demand-driven inventory model | Only when enabled | 3a, 5a | Accepted |
 | 4a | Promotion design document ([design](PROMOTION_MODEL_DESIGN.md)) | No | 1, 2 | Approved |
 | 4b | Opt-in planned-calendar promotion model | Only when enabled | 4a, 5a | Accepted |
-| 5b | Modern reference datasets and tier-4/5 expectations | No legacy change | 3b and/or 4b | Implemented; review of new baselines |
+| 5b | Modern reference datasets and tier-4/5 expectations | No legacy change | 3b and/or 4b | Accepted |
 | 6 | Taxonomy target reassessment | Coverage targets (K5) | 5b | Adopted |
 | 7 | Single model: legacy inventory and promotions removed | Yes (every run uses the modern models) | 6 | Done |
 
@@ -496,6 +494,13 @@ Legacy is expected to fail some tier-3 bands; that is the reason for the modern
 models, not a regression.
 
 ### 5b. Reference datasets
+
+**Review (2026-12-03): accepted.** Reviewed as re-baselined by Phase 7: the
+single reference `T42` regenerates from the current code and matches
+`tests/golden/reference.json` (`CONTOSOFORGE_REFERENCE_CHECK=1`), and the
+45-run matrix is inside all six provisional bands except the 250K-row run `V1`
+(coverage 7.2×, stockout 1.1%), the documented, pinned exception. The outcome
+below describes the two-reference state before Phase 7.
 
 **Outcome.**
 
