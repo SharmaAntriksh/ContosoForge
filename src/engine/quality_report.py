@@ -734,7 +734,11 @@ def _check_return_amount_integrity(
     *,
     atol: float = 0.005,
 ) -> None:
-    """Check that return event amounts reconcile to per-unit sales net price."""
+    """Check that each return event's per-unit price matches the sold line.
+
+    ``Returns.ReturnNetPrice`` is per unit, like ``Sales.NetPrice``; the return
+    amount is ``ReturnQuantity * ReturnNetPrice``.
+    """
     sales_cols = ["OrderNumber", "OrderLineNumber", "NetPrice"]
     return_line_col = (
         "OrderLineNumber" if "OrderLineNumber" in returns.columns else "LineNumber"
@@ -746,40 +750,37 @@ def _check_return_amount_integrity(
 
     sold = sales[sales_cols].drop_duplicates(
         ["OrderNumber", "OrderLineNumber"], keep="first")
-    returned = (
+    joined = (
         returns[return_cols].rename(columns={return_line_col: "LineNumber"})
-        .groupby(["OrderNumber", "LineNumber"], as_index=False, dropna=False)
-        .agg(
-            ReturnQuantity=("ReturnQuantity", "sum"),
-            ReturnAmount=("ReturnNetPrice", "sum"),
+        .merge(
+            sold,
+            left_on=["OrderNumber", "LineNumber"],
+            right_on=["OrderNumber", "OrderLineNumber"],
+            how="left",
         )
     )
-    joined = returned.merge(
-        sold,
-        left_on=["OrderNumber", "LineNumber"],
-        right_on=["OrderNumber", "OrderLineNumber"],
-        how="left",
-    )
     orphan_count = int(joined["NetPrice"].isna().sum())
-    expected = np.round(
-        joined["NetPrice"].to_numpy(dtype=np.float64)
-        * joined["ReturnQuantity"].to_numpy(dtype=np.float64),
-        2,
-    )
-    actual = np.round(joined["ReturnAmount"].to_numpy(dtype=np.float64), 2)
-    mismatch = ~np.isclose(actual, expected, rtol=0.0, atol=atol, equal_nan=False)
+    sold_price = joined["NetPrice"].to_numpy(dtype=np.float64)
+    return_price = joined["ReturnNetPrice"].to_numpy(dtype=np.float64)
+    qty = joined["ReturnQuantity"].to_numpy(dtype=np.float64)
+    mismatch = ~np.isclose(
+        np.round(return_price, 2), np.round(sold_price, 2),
+        rtol=0.0, atol=atol, equal_nan=False)
     mismatch_count = int(mismatch.sum())
     passed = orphan_count == 0 and mismatch_count == 0
     report.checks.append(CheckResult(
         name="Return amount reconciliation",
         passed=passed,
         message=(
-            "All returned lines reconcile to Sales.NetPrice x ReturnQuantity"
+            "All return events carry the sold line's per-unit Sales.NetPrice"
             if passed else
-            f"{mismatch_count} amount mismatch(es); {orphan_count} orphan line(s)"
+            f"{mismatch_count} price mismatch(es); {orphan_count} orphan line(s)"
         ),
         details=(
-            f"Actual={np.nansum(actual):.2f}; expected={np.nansum(expected):.2f}"
+            f"Return amount (ReturnQuantity x ReturnNetPrice)="
+            f"{np.nansum(qty * return_price):.2f}; "
+            f"expected (ReturnQuantity x Sales.NetPrice)="
+            f"{np.nansum(qty * sold_price):.2f}"
         ),
         category="Analytical Integrity",
     ))

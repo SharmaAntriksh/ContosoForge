@@ -29,8 +29,11 @@ observed customer activity metrics.
   `UnitCost * Quantity`.
 - `Sales.DiscountAmount` is a per-unit discount and satisfies
   `UnitPrice - DiscountAmount = NetPrice` after cent rounding.
-- `Returns.ReturnNetPrice` is the positive **return-event amount** calculated
-  from `Sales.NetPrice * ReturnQuantity`. Sum the field directly.
+- `Returns.ReturnNetPrice` is also **per unit**: it equals the sold line's
+  `Sales.NetPrice`, and every event of a split return carries the same value.
+  Return amount is `ReturnNetPrice * ReturnQuantity`, the same pattern as
+  Sales (`SUMX ( Returns, Returns[ReturnQuantity] * Returns[ReturnNetPrice] )`).
+  Summing `ReturnNetPrice` directly adds unit prices and is not an amount.
 - Prices are synthetic nominal amounts. The generator assigns the selling
   store's local `CurrencyKey` and uses the same product-month price schedule
   across stores without applying FX, so 100 JPY and 100 USD are both "100".
@@ -104,7 +107,7 @@ runs, not a currency-correct measure.
 | Return events | Count return-event rows. |
 | Returned lines | Count distinct returned `(OrderNumber, OrderLineNumber)` pairs. |
 | Returned units | Sum `ReturnQuantity` over eligible return events. |
-| Return amount | Sum `ReturnNetPrice` in the same currency as the sold lines. |
+| Return amount | Sum `ReturnNetPrice * ReturnQuantity` per event, in the same currency as the sold lines. |
 | Returned-line rate | Returned lines divided by sold lines in the same cohort. |
 | Returned-unit rate | Returned units divided by sold units in the same cohort. |
 

@@ -89,9 +89,9 @@ Sales return fact table. Generates return events linked to original sales orders
 | `returns.min_days_after_sale` | Minimum days between sale date and return date. | `1` |
 | `returns.max_days_after_sale` | Maximum days between sale date and return date. The Date dimension must cover the resulting event through `dates.post_sale_tail_days`. | `60` |
 
-`ReturnNetPrice` is a summable return-event amount (`Sales.NetPrice *
-ReturnQuantity`) despite its compatibility name. Sales price and discount fields
-remain per-unit measures; see [Analytical semantics](ANALYTICAL_SEMANTICS.md).
+`ReturnNetPrice` is per unit and equals the sold line's `Sales.NetPrice`; the
+return amount is `ReturnNetPrice * ReturnQuantity`, as with Sales line revenue
+(`NetPrice * Quantity`). See [Analytical semantics](ANALYTICAL_SEMANTICS.md).
 
 ---
 

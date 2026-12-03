@@ -235,7 +235,6 @@ def _resolve_returns_config(cfg, models_cfg) -> ReturnsResolved:
     returns_full_line_prob = _float_or(getattr(_ret_qty_cfg, "full_line_probability", 0.85), 0.85)
     returns_split_rate = _float_or(getattr(_ret_qty_cfg, "split_return_rate", 0.0), 0.0)
     returns_max_splits = _int_or(getattr(_ret_qty_cfg, "max_splits", 3), 3)
-    returns_reconcile_cents = _bool_or(getattr(_ret_qty_cfg, "reconcile_cents", False), False)
     returns_split_min_gap = _int_or(getattr(_ret_lag_cfg, "split_min_gap", 3), 3)
     returns_split_max_gap = _int_or(getattr(_ret_lag_cfg, "split_max_gap", 20), 20)
     returns_lag_distribution = _str_or(getattr(_ret_lag_cfg, "distribution", "triangular"), "triangular")
@@ -266,7 +265,6 @@ def _resolve_returns_config(cfg, models_cfg) -> ReturnsResolved:
         returns_full_line_prob=returns_full_line_prob,
         returns_split_rate=returns_split_rate,
         returns_max_splits=returns_max_splits,
-        returns_reconcile_cents=returns_reconcile_cents,
         returns_split_min_gap=returns_split_min_gap,
         returns_split_max_gap=returns_split_max_gap,
         returns_lag_distribution=returns_lag_distribution,
@@ -837,7 +835,6 @@ def generate_sales_fact(
         returns_full_line_prob=_returns.returns_full_line_prob,
         returns_split_rate=_returns.returns_split_rate,
         returns_max_splits=_returns.returns_max_splits,
-        returns_reconcile_cents=_returns.returns_reconcile_cents,
         returns_split_min_gap=_returns.returns_split_min_gap,
         returns_split_max_gap=_returns.returns_split_max_gap,
         returns_lag_distribution=_returns.returns_lag_distribution,
