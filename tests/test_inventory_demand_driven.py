@@ -467,10 +467,14 @@ def test_power_bi_declares_policy_columns_only_when_published(tmp_path, file_for
             assert tmdl.read_bytes() == source.read_bytes()
             continue
         raw = tmdl.read_bytes()
-        assert raw.count(b"\r\n") == raw.count(b"\n"), "template line endings preserved"
+        # The checkout decides the template's newlines (CRLF on Windows with
+        # autocrlf, LF on Linux); the injected blocks must follow the template.
+        crlf = b"\r\n" in source.read_bytes()
+        nl = "\r\n" if crlf else "\n"
+        assert raw.count(b"\r\n") == (raw.count(b"\n") if crlf else 0), "template line endings preserved"
         text = raw.decode("utf-8")
         for col in POLICY_COLUMNS:
-            assert f"\tcolumn {col}\r\n" in text and f"sourceColumn: {col}\r\n" in text
+            assert f"\tcolumn {col}{nl}" in text and f"sourceColumn: {col}{nl}" in text
             if file_format == "csv":
                 assert f'{{"{col}", Int64.Type}}' in text
         assert text.index("\tcolumn OrderUpToQuantity") < text.index("\tpartition Inventory = m")
