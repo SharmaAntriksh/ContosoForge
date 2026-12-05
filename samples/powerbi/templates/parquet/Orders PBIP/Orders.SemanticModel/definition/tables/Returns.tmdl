@@ -90,7 +90,7 @@ table Returns
 		dataType: double
 		formatString: \$#,0.###############;(\$#,0.###############);\$#,0.###############
 		lineageTag: 152bee8f-3569-4b5d-a11c-9f223d98554c
-		summarizeBy: sum
+		summarizeBy: none
 		sourceColumn: ReturnNetPrice
 
 		annotation SummarizationSetBy = Automatic

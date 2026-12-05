@@ -114,6 +114,7 @@ from src.dimensions.customers.helpers import (
 )
 from src.dimensions.customers.org_profile import generate_org_profile
 from src.dimensions.customers.profile_contract import reconcile_household_history, snapshot_profiles
+from src.dimensions.customers.referrals import add_referral_links
 from src.dimensions.customers.households import assign_households, head_indices_for_members
 from src.dimensions.customers.scd2 import (
     generate_scd2_versions,
@@ -1353,6 +1354,7 @@ def generate_synthetic_customers(cfg: Dict, parquet_dims_folder: Path,
         customers_df["Title"] = _titles
         profile_df, org_profile_df = snapshot_profiles(
             customers_df, profile_df, org_profile_df, geography, end_date)
+        customers_df = add_referral_links(customers_df, profile_df, geography, seed)
 
     if not _skip_post_phases:
         # GenderCode is derived only on the full (serial) path. Chunk workers
@@ -1695,6 +1697,7 @@ def _generate_parallel(cfg, parquet_dims_folder: Path, n_workers: int):
     customers_df["Title"] = _titles
     profile_df, org_profile_df = snapshot_profiles(
         customers_df, profile_df, org_profile_df, geography, end_date)
+    customers_df = add_referral_links(customers_df, profile_df, geography, seed)
 
     # GenderCode is derived after all post-phases (household matching consumed the
     # readable Gender labels above; SCD2 carried them through).
@@ -1717,7 +1720,7 @@ def run_customers(cfg: Dict, parquet_folder: Path):
     cust_cfg = cfg.customers
 
     version_cfg = dict(cust_cfg)
-    version_cfg["_schema_version"] = 12  # Persist household departures across versions
+    version_cfg["_schema_version"] = 13  # Customers.ReferredByCustomerID referral links
     version_cfg["_defaults"] = {
         "seed": cfg.defaults.seed, "random": cfg.defaults.random,
         "dates": cfg.defaults.dates.model_dump(),

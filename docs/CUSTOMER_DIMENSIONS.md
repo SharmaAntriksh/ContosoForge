@@ -64,6 +64,46 @@ Head after the original head departs. scd2.max_versions caps sampled personal
 versions. Additional household splits can take the total above this cap. Personal
 history runs through dataset end even when sales and subscriptions stop at churn.
 
+## Referral links
+
+Customers.ReferredByCustomerID holds the CustomerID of the customer who referred
+this one. It is set only for individuals whose CustomerProfile.ReferralSource
+names a person (Friend, Family or Colleague), and it is the same on every SCD2
+version of the referee. It is null for organizations, for ReferralSource "None",
+and when no earlier customer qualifies, such as the first customers in a country.
+
+The referrer is an individual who became a customer strictly before the referee
+and had not churned by the referee's CustomerStartDate. Every link therefore
+points to an earlier start date, so the links form a forest of referral trees
+with no cycles. A Family referral prefers a qualifying member of the referee's
+household. Other referrals draw from the same country, weighted by
+CustomerBaseWeight, so engaged customers refer more people. The links use their
+own random stream, so they do not change any other column.
+
+The link targets CustomerID, the durable entity key. CustomerID is not unique
+when customers.scd2 is enabled, so the SQL bundle indexes the column but does not
+declare a foreign key, and the Power BI model has no relationship for it.
+
+Walk a referral chain in SQL with a recursive CTE over current versions:
+
+```sql
+WITH chain AS (
+    SELECT CustomerID, ReferredByCustomerID, 0 AS Depth
+    FROM Customers WHERE IsCurrent = 1 AND ReferredByCustomerID IS NULL
+    UNION ALL
+    SELECT c.CustomerID, c.ReferredByCustomerID, chain.Depth + 1
+    FROM Customers AS c
+    JOIN chain ON c.ReferredByCustomerID = chain.CustomerID
+    WHERE c.IsCurrent = 1
+)
+SELECT Depth, COUNT(*) AS Customers FROM chain GROUP BY Depth ORDER BY Depth;
+```
+
+In DAX, `PATH ( Customer[CustomerID], Customer[ReferredByCustomerID] )` needs
+CustomerID to be unique. That holds with SCD2 disabled (the default). With SCD2
+enabled, build the path on a table with one row per CustomerID, such as the
+current versions.
+
 ## Temporal profiles and demographics
 
 Individuals must be adults at acquisition. Sampled DOB is bounded to the calendar

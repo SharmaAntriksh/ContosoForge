@@ -425,6 +425,15 @@ CUSTOMER_TITLE_DR_RATE = 0.04
 # Engagement / behavioral choice distributions (CustomerProfile columns).
 CUSTOMER_REFERRAL_SOURCE_LABELS = np.array(["None", "Friend", "Family", "Colleague"])
 CUSTOMER_REFERRAL_SOURCE_PROBS = np.array([0.50, 0.25, 0.13, 0.12])
+# Sources that name a person, so Customers.ReferredByCustomerID can link to them.
+CUSTOMER_PERSONAL_REFERRAL_SOURCES = ("Friend", "Family", "Colleague")
+# Salt for the referral-link random stream. It is drawn from its own stream so
+# adding referral links leaves every other customer column unchanged.
+CUSTOMER_REFERRAL_STREAM_SALT = 0x5EF3
+# Weighted draws that land on a referrer who had churned by the referee's start
+# are redrawn up to this many times (fast path); any referee still unmatched then
+# gets an exact draw over the still-active earlier customers.
+CUSTOMER_REFERRAL_MAX_REDRAWS = 8
 
 CUSTOMER_PAYMENT_METHOD_LABELS = np.array(
     ["Credit Card", "Debit Card", "Cash", "Digital Wallet", "Bank Transfer"]

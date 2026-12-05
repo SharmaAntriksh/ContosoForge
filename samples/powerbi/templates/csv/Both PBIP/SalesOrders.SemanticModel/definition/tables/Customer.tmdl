@@ -105,6 +105,15 @@ table Customer
 
 		annotation SummarizationSetBy = Automatic
 
+	column ReferredByCustomerID
+		dataType: int64
+		formatString: 0
+		lineageTag: f303cf8e-cace-55a3-8f4b-ea16ddfccc92
+		summarizeBy: none
+		sourceColumn: ReferredByCustomerID
+
+		annotation SummarizationSetBy = Automatic
+
 	column CustomerID
 		dataType: int64
 		formatString: 0
@@ -276,7 +285,7 @@ table Customer
 		source =
 				let
 				    Source = FxReadCSVFile ( "dimensions", "customers" ),
-				    ChangedType = Table.TransformColumnTypes(Source,{{"CustomerKey", Int64.Type}, {"CustomerID", Int64.Type}, {"VersionNumber", Int64.Type}, {"EffectiveStartDate", type date}, {"EffectiveEndDate", type date}, {"IsCurrent", Int64.Type}, {"CustomerName", type text}, {"DOB", type date}, {"Gender", type text}, {"EmailAddress", type text}, {"PhoneNumber", type text}, {"HomeAddress", type text}, {"WorkAddress", type text}, {"Latitude", type number}, {"Longitude", type number}, {"PostalCode", type text}, {"CustomerType", type text}, {"CompanyName", type text}, {"GeographyKey", Int64.Type}, {"HouseholdKey", Int64.Type}, {"HouseholdRole", type text}, {"LoyaltyTierKey", Int64.Type}, {"CustomerAcquisitionChannelKey", Int64.Type}, {"YearlyIncome", Int64.Type}, {"IncomeGroup", type text}, {"MaritalStatus", type text}, {"HomeOwnership", type text}, {"NumberOfChildren", Int64.Type}, {"CustomerStartDate", type date}, {"CustomerEndDate", type date}})
+				    ChangedType = Table.TransformColumnTypes(Source,{{"CustomerKey", Int64.Type}, {"CustomerID", Int64.Type}, {"VersionNumber", Int64.Type}, {"EffectiveStartDate", type date}, {"EffectiveEndDate", type date}, {"IsCurrent", Int64.Type}, {"CustomerName", type text}, {"DOB", type date}, {"Gender", type text}, {"EmailAddress", type text}, {"PhoneNumber", type text}, {"HomeAddress", type text}, {"WorkAddress", type text}, {"Latitude", type number}, {"Longitude", type number}, {"PostalCode", type text}, {"CustomerType", type text}, {"CompanyName", type text}, {"GeographyKey", Int64.Type}, {"HouseholdKey", Int64.Type}, {"HouseholdRole", type text}, {"LoyaltyTierKey", Int64.Type}, {"CustomerAcquisitionChannelKey", Int64.Type}, {"ReferredByCustomerID", Int64.Type}, {"YearlyIncome", Int64.Type}, {"IncomeGroup", type text}, {"MaritalStatus", type text}, {"HomeOwnership", type text}, {"NumberOfChildren", Int64.Type}, {"CustomerStartDate", type date}, {"CustomerEndDate", type date}})
 				in
 				    ChangedType
 

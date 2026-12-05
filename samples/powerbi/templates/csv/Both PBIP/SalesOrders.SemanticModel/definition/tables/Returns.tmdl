@@ -88,7 +88,7 @@ table Returns
 		dataType: decimal
 		formatString: \$#,0.###############;(\$#,0.###############);\$#,0.###############
 		lineageTag: 960bbb07-8532-45cc-a0be-e6c2de7189c0
-		summarizeBy: sum
+		summarizeBy: none
 		sourceColumn: ReturnNetPrice
 
 		annotation SummarizationSetBy = Automatic

@@ -682,6 +682,9 @@ INDEXES: tuple[Index, ...] = (
     _btree("Customers", "GeographyKey"),
     _btree("Customers", "LoyaltyTierKey", guarded=True),
     _btree("Customers", "CustomerAcquisitionChannelKey", guarded=True),
+    # Self-reference to the durable CustomerID (not unique under SCD2, so no FK);
+    # indexed for recursive referral-chain queries.
+    _btree("Customers", "ReferredByCustomerID", guarded=True),
     _btree("Stores", "GeographyKey", guarded=True),
     _btree("Stores", "WarehouseKey", guarded=True),
     _btree("Stores", "SuccessorStoreKey", guarded=True),
