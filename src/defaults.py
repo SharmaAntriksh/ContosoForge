@@ -1308,5 +1308,83 @@ def _validate_product_taxonomy_policy() -> None:
         raise ValidationError("TAXONOMY_COVERAGE_BASE_DAYS must cover every merchandise class")
 
 
+# =================================================================
+# Supplier sectors and product certifications
+# =================================================================
+
+PRODUCT_CERTIFICATIONS: tuple[str, ...] = ("CE", "UL", "ISO", "FDA")
+
+# Supplier sector -> (certification odds in PRODUCT_CERTIFICATIONS order, subcategories).
+# The rest of the odds is "None". Sector names appear in SupplierName.
+SUPPLIER_SECTORS: dict[str, tuple[tuple[float, ...], tuple[str, ...]]] = {
+    "Electronics": ((0.35, 0.30, 0.10, 0.0), (
+        "MP4&MP3", "Recorder", "Radio", "Recording Pen", "Headphones", "Bluetooth Headphones",
+        "Speakers", "Audio Accessories",
+        "Televisions", "VCD & DVD", "Home Theater System", "Car Video", "TV & Video Accessories",
+        "Laptops", "Netbooks", "Desktops", "Monitors", "Projectors & Screens",
+        "Printers, Scanners & Fax", "Computer Setup & Service", "Computers Accessories",
+        "Digital Cameras", "Digital SLR Cameras", "Film Cameras", "Camcorders",
+        "Cameras & Camcorders Accessories",
+        "Home & Office Phones", "Touch Screen Phones", "Smart phones & PDAs", "Cell phones Accessories",
+    )),
+    "Media": ((0.0, 0.0, 0.0, 0.0), ("Music CD", "Movie DVD", "Audio Books", "Download Games")),
+    "Toys": ((0.50, 0.0, 0.10, 0.0), ("Boxed Games", "Games Accessories")),
+    "Home": ((0.30, 0.45, 0.10, 0.0), (
+        "Washers & Dryers", "Refrigerators", "Water Heaters", "Lamps", "Air Conditioners", "Fans",
+    )),
+    "Kitchen": ((0.30, 0.45, 0.10, 0.0), ("Microwaves", "Coffee Machines")),
+    "Apparel": ((0.0, 0.0, 0.15, 0.0), (
+        "T-Shirts & Tops", "Pants & Jeans", "Jackets & Coats", "Dresses & Skirts", "Activewear",
+        "Footwear", "Fashion Accessories",
+    )),
+    "Foods": ((0.0, 0.0, 0.15, 0.60), (
+        "Snacks & Confectionery", "Canned & Packaged Goods", "Condiments & Sauces", "Frozen Foods",
+    )),
+    "Beverages": ((0.0, 0.0, 0.15, 0.60), ("Beverages", "Coffee & Tea")),
+    "Beauty": ((0.0, 0.0, 0.25, 0.35), ("Skincare", "Fragrances")),
+    "Personal Care": ((0.0, 0.0, 0.20, 0.45), ("Haircare", "Oral Care")),
+    "Pharma": ((0.0, 0.0, 0.15, 0.70), ("Vitamins & Supplements",)),
+    "Furniture": ((0.05, 0.0, 0.25, 0.0), (
+        "Living Room Furniture", "Bedroom Furniture", "Office Furniture", "Rugs & Carpets", "Home Décor",
+    )),
+    "Sports": ((0.25, 0.0, 0.15, 0.0), (
+        "Fitness Equipment", "Camping & Hiking", "Cycling", "Water Sports", "Team Sports",
+    )),
+    "Stationery": ((0.05, 0.0, 0.20, 0.0), (
+        "Paper & Notebooks", "Writing Instruments", "Desk Organizers", "Bags & Cases",
+    )),
+    "Garden": ((0.30, 0.20, 0.10, 0.0), (
+        "Power Tools", "Hand Tools", "Outdoor Furniture", "Grills & BBQ", "Garden Care",
+    )),
+    "Automotive": ((0.25, 0.0, 0.35, 0.0), (
+        "Car Care & Cleaning", "Interior Accessories", "Car Electronics", "Tires & Parts",
+    )),
+}
+
+# Odds for a subcategory that no sector lists.
+DEFAULT_CERTIFICATION_ODDS = (0.05, 0.0, 0.20, 0.0)
+
+# Share of suppliers per sector; sectors with more brands get more suppliers.
+SUPPLIER_SECTOR_WEIGHTS: dict[str, float] = {
+    "Electronics": 0.24, "Media": 0.04, "Toys": 0.06, "Home": 0.06, "Kitchen": 0.04,
+    "Apparel": 0.10, "Foods": 0.06, "Beverages": 0.04, "Beauty": 0.04, "Personal Care": 0.04,
+    "Pharma": 0.03, "Furniture": 0.06, "Sports": 0.06, "Stationery": 0.05, "Garden": 0.04,
+    "Automotive": 0.04,
+}
+
+
+def _validate_supplier_sectors() -> None:
+    """Import-time checks for the supplier sector tables."""
+    if set(SUPPLIER_SECTOR_WEIGHTS) != set(SUPPLIER_SECTORS) or abs(sum(SUPPLIER_SECTOR_WEIGHTS.values()) - 1.0) > 1e-9:
+        raise ValidationError("defaults.SUPPLIER_SECTOR_WEIGHTS must cover every sector and sum to 1.0")
+    names = [name for _, subcategories in SUPPLIER_SECTORS.values() for name in subcategories]
+    if len(names) != len(set(names)):
+        raise ValidationError("defaults.SUPPLIER_SECTORS lists a subcategory twice")
+    for sector, (odds, _) in SUPPLIER_SECTORS.items():
+        if len(odds) != len(PRODUCT_CERTIFICATIONS) or min(odds) < 0.0 or sum(odds) > 1.0:
+            raise ValidationError(f"defaults.SUPPLIER_SECTORS[{sector!r}] has invalid certification odds {odds}")
+
+
 _validate_product_taxonomy_policy()
+_validate_supplier_sectors()
 _validate_probability_arrays()

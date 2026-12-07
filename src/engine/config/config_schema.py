@@ -542,12 +542,46 @@ class ProductsSCD2Config(_Base):
 
 # -- Products --
 
+class _NewlyStrict(_Base):
+    """A section that accepted any key before it had a schema.
+
+    Configs packaged with existing datasets may hold such keys, so they are
+    dropped when reading one of those, and rejected otherwise.
+    """
+    @model_validator(mode="before")
+    @classmethod
+    def _drop_unknown_when_lenient(cls, data: Any, info: ValidationInfo) -> Any:
+        if _is_lenient(info) and isinstance(data, dict):
+            return {k: v for k, v in data.items() if k in cls.model_fields}
+        return data
+
+
+class SupplierAssignmentConfig(_NewlyStrict):
+    enabled: bool = True
+    # by_brand: a few suppliers per brand, in the trade the product belongs to.
+    strategy: Annotated[str, _one_of("by_brand", "by_base_product", "by_subcategory", "uniform")] = "by_brand"
+    seed: Optional[int] = None
+
+
+class SuppliersConfig(_NewlyStrict):
+    num_suppliers: Annotated[int, _int_between(1)] = 250
+    start_key: Annotated[int, _int_between(1)] = 1
+    seed: Optional[int] = None
+    override: Optional[Dict[str, Any]] = None  # override.seed
+    include_country: bool = True
+    include_reliability: bool = True
+    countries: Optional[List[str]] = None
+    parquet_compression: str = "snappy"
+    parquet_compression_level: Optional[int] = None
+
+
 class ProductsConfig(_Base):
     catalog: Literal["contoso", "synthetic", "all"] = "all"
     num_products: Optional[int] = None
     active_ratio: float = 0.98
     value_scale: float = 1.0
-    price_range: List[float] = [10.0, 3000.0]
+    # Limits on ListPrice. The shipped catalog runs from $0.95 to $5,412.
+    price_range: List[float] = [0.99, 5500.0]
     margin_range: List[float] = [0.20, 0.35]
     brand_normalize: bool = False
     brand_normalize_alpha: float = 0.35
@@ -555,9 +589,7 @@ class ProductsConfig(_Base):
     # precedence chain (override.seed -> defaults.seed -> fallback) applies
     # via resolve_seed(), so products honor the global seed and random mode.
     seed: Optional[int] = None
-    # SupplierKey assignment: {enabled, strategy, seed}.
-    # strategy is one of "by_base_product" (default), "by_subcategory", "uniform".
-    supplier_assignment: Optional[Dict[str, Any]] = None
+    supplier_assignment: Optional[SupplierAssignmentConfig] = None
     # Expanded pricing dict (populated by _expand_products_pricing)
     pricing: Optional[Dict[str, Any]] = None
     # SCD Type 2 settings (nested block)
@@ -946,7 +978,7 @@ class AppConfig(_Base):
     # Dimension configs with minimal models
     currency: Optional[CurrencyConfig] = None
     employee_store_assignments: Optional[Dict[str, Any]] = None
-    suppliers: Optional[Dict[str, Any]] = None
+    suppliers: Optional[SuppliersConfig] = None
     time: Optional[Dict[str, Any]] = None
     sales_channels: Optional[Dict[str, Any]] = None
     loyalty_tiers: Optional[Dict[str, Any]] = None

@@ -49,7 +49,7 @@ if str(REPO_ROOT) not in sys.path:
 # Config normalization (reuse pipeline's normalizers)
 # ---------------------------------------------------------------------------
 
-from src.engine.config.config import load_config as _load_pipeline_config
+from src.engine.config.config import drop_duplicate_pricing, load_config as _load_pipeline_config
 from src.exceptions import ConfigError
 
 # ---------------------------------------------------------------------------
@@ -208,7 +208,10 @@ def write_yaml_secure(path: Path, data: dict) -> None:
 def cfg_to_dict(obj) -> dict:
     """Convert an AppConfig (or plain dict) to a plain dict for YAML serialization."""
     if hasattr(obj, "model_dump"):
-        return obj.model_dump()
+        data = obj.model_dump()
+        if isinstance(data.get("products"), dict):
+            drop_duplicate_pricing(data["products"])
+        return data
     return obj if isinstance(obj, dict) else dict(obj)
 
 

@@ -4,6 +4,7 @@ from pathlib import Path
 from src.exceptions import DimensionError
 from src.utils.logging_utils import info, warn
 from .contoso_expander import _stratified_trim_indices
+from .families import add_family_key
 
 _SOURCE_DIR = Path("data/contoso_products")
 _CATALOG_SOURCES = {
@@ -15,6 +16,17 @@ _CATALOG_SOURCES = {
 # the Contoso house brand from dominating — 710 products vs Fabrikam's 267)
 _MAX_HOUSE_BRAND = 490
 _HOUSE_BRAND_NAME = "Contoso"
+
+
+def clean_text(df: pd.DataFrame) -> pd.DataFrame:
+    """Trim and single-space every text column; source names carry stray spaces."""
+    out = df.copy()
+    for col in out.columns:
+        if isinstance(out[col].dtype, pd.StringDtype) or out[col].dtype == object:
+            out[col] = out[col].map(
+                lambda v: " ".join(v.split()) if isinstance(v, str) else v
+            ).astype(out[col].dtype)
+    return out
 
 
 def _normalize_products(df: pd.DataFrame) -> pd.DataFrame:
@@ -126,7 +138,7 @@ def load_contoso_products(output_folder: Path, catalog: str = "all"):
             )
         df = df[df["Source"] == source_filter].copy()
 
-    df = _normalize_products(df)
+    df = add_family_key(_normalize_products(clean_text(df)))
 
     # House brand trim only when combining both sources
     if catalog == "all":

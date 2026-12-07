@@ -18,6 +18,7 @@ from src.facts.sales.sales_logic import State
 from src.facts.sales.sales_logic.weights import cdf_from_probs, normalize_cdf, pick_from_cdf
 from src.utils.logging_utils import warn
 from src.utils.hashing import hash_u01
+from src.utils.price_grid import close_cost, ending_offset, price_point
 
 
 # ===============================================================
@@ -126,7 +127,7 @@ def _choose_step(x: np.ndarray, band_max: np.ndarray, band_step: np.ndarray) -> 
 def _quantize(x: np.ndarray, step: np.ndarray, rounding: str) -> np.ndarray:
     """Quantize values to the nearest step boundary."""
     if rounding == "floor":
-        return np.floor(x / step) * step
+        return np.floor(x / step + 1e-9) * step
     return np.round(x / step) * step
 
 
@@ -308,7 +309,8 @@ def _load_appearance_cfg() -> dict:
         up_round = "floor"
     up_max, up_step = _parse_bands(
         up_cfg.get("bands", None),
-        default=[(100.0, 50.0), (1e18, 100.0)],
+        default=[(10.0, 0.10), (100.0, 1.0), (500.0, 5.0),
+                 (2000.0, 10.0), (5000.0, 25.0), (1e18, 50.0)],
     )
     up_end_vals, up_end_w = _parse_endings(
         up_cfg.get("endings", None), default_if_missing=True)
@@ -320,7 +322,7 @@ def _load_appearance_cfg() -> dict:
         uc_round = "nearest"
     uc_max, uc_step = _parse_bands(
         uc_cfg.get("bands", None),
-        default=[(100.0, 1.0), (500.0, 2.0), (2000.0, 5.0),
+        default=[(10.0, 0.05), (25.0, 0.25), (100.0, 1.0), (500.0, 2.0), (2000.0, 5.0),
                  (10000.0, 25.0), (1e18, 50.0)],
     )
     uc_end_vals, uc_end_w = _parse_endings(
@@ -333,7 +335,7 @@ def _load_appearance_cfg() -> dict:
         d_round = "floor"
     d_max, d_step = _parse_bands(
         d_cfg.get("bands", None),
-        default=[(10.0, 0.5), (100.0, 1.0), (1000.0, 5.0),
+        default=[(1.0, 0.05), (10.0, 0.5), (100.0, 1.0), (1000.0, 5.0),
                  (10000.0, 25.0), (1e18, 50.0)],
     )
 
@@ -401,6 +403,10 @@ def _snap_unit_price(up: np.ndarray, acfg: dict, *,
     transition gradually as inflation pushes them through a band rather
     than jumping all at once after a multi-year plateau.
 
+    The points are the catalog's (see ``src.utils.price_grid``), so a price that
+    has not drifted is posted at its ListPrice, and on average the snap neither
+    raises nor lowers prices.
+
     ``hash_round`` / ``hash_end`` (uniforms keyed by (product, month)) resolve
     the stochastic round and the ending deterministically, so every line of a
     (product, month) gets the same UnitPrice. See CLAUDE.md gotcha #26.
@@ -409,20 +415,19 @@ def _snap_unit_price(up: np.ndarray, acfg: dict, *,
         return up
 
     up = np.maximum(_as_f64(up), 0.0)
-    step = np.maximum(_choose_step(up, acfg["up_band_max"], acfg["up_band_step"]), 1.0)
+    step = _choose_step(up, acfg["up_band_max"], acfg["up_band_step"])
+    ending = _pick_ending(acfg["up_end_vals"], acfg["up_end_w"], hash_end)
+    offset = ending_offset(step, ending)
+    ratio = (up + offset) / step
 
     if acfg["up_round"] == "floor":
         # Stochastic rounding: round up with probability = fractional part
-        ratio = up / step
-        floor_val = np.floor(ratio)
-        frac = ratio - floor_val
-        anchor = np.where(hash_round < frac, (floor_val + 1) * step, floor_val * step)
+        units = np.floor(ratio + 1e-9)
+        units = units + (hash_round < ratio - units)
     else:
-        anchor = _quantize(up, step, acfg["up_round"])
+        units = np.round(ratio)
 
-    ending = _pick_ending(acfg["up_end_vals"], acfg["up_end_w"], hash_end)
-
-    return np.maximum(anchor + ending, 0.01)
+    return price_point(up, units, step, offset)
 
 
 def _snap_cost(uc: np.ndarray, acfg: dict, *, hash_end: np.ndarray) -> np.ndarray:
@@ -455,6 +460,11 @@ def _snap_cost(uc: np.ndarray, acfg: dict, *, hash_end: np.ndarray) -> np.ndarra
     return snapped
 
 
+def _snap_down_to_cents(snapped: np.ndarray, disc: np.ndarray) -> np.ndarray:
+    """*snapped*, or *disc* in whole cents where the step is too coarse for it."""
+    return np.where(snapped > 0.0, snapped, np.floor(disc * 100.0 + 1e-6) / 100.0)
+
+
 def _snap_discount(disc: np.ndarray, up: np.ndarray, acfg: dict) -> np.ndarray:
     """Snap discount amounts to banded increments.
 
@@ -462,7 +472,8 @@ def _snap_discount(disc: np.ndarray, up: np.ndarray, acfg: dict) -> np.ndarray:
     snapped), not from UnitPrice. Keying it to price floored a small markdown on
     a high-priced item down to a price-scaled step and zeroed it, silently
     breaking the reconcile guarantee that a promoted line carries a real
-    markdown. ``up`` is still used only to cap the snapped discount at the price.
+    markdown. For the same reason, a discount smaller than the first step stays
+    as it is, in cents. ``up`` is only used to cap the discount at the price.
     """
     if not acfg.get("enabled", False):
         return disc
@@ -470,8 +481,8 @@ def _snap_discount(disc: np.ndarray, up: np.ndarray, acfg: dict) -> np.ndarray:
     disc = np.maximum(_as_f64(disc), 0.0)
     up = np.maximum(_as_f64(up), 0.0)
 
-    step = np.maximum(_choose_step(disc, acfg["d_band_max"], acfg["d_band_step"]), 1.0)
-    snapped = _quantize(disc, step, acfg["d_round"])
+    step = _choose_step(disc, acfg["d_band_max"], acfg["d_band_step"])
+    snapped = _snap_down_to_cents(_quantize(disc, step, acfg["d_round"]), disc)
     return np.clip(snapped, 0.0, up)
 
 
@@ -716,11 +727,13 @@ def build_prices(order_dates, qty, price, *, promo_keys=None,
         else:
             _h_up_round = _h_up_end = _h_uc_end = None
 
-        up = np.maximum(base_up * factor, 0.0)
-        up = _snap_unit_price(up, appearance,
+        raw_up = np.maximum(base_up * factor, 0.0)
+        up = _snap_unit_price(raw_up, appearance,
                               hash_round=_h_up_round, hash_end=_h_up_end)
-        uc = np.minimum(np.maximum(base_uc * factor, 0.0), up)
-        uc = _snap_cost(uc, appearance, hash_end=_h_uc_end)
+        raw_uc = np.maximum(base_uc * factor, 0.0)
+        uc = _snap_cost(raw_uc, appearance, hash_end=_h_uc_end)
+        if appearance.get("enabled", False):
+            uc = close_cost(raw_uc, uc, up, raw_up)
         uc = np.minimum(uc, up)
 
     # ---- 4. Draw markdown discount from ladder ----
@@ -812,11 +825,8 @@ def build_prices(order_dates, qty, price, *, promo_keys=None,
             # value. Floor (not the configured round mode) so the snapped
             # discount never rises above the margin-safe ceiling and re-violates.
             if appearance.get("enabled", False):
-                step = np.maximum(
-                    _choose_step(safe, appearance["d_band_max"], appearance["d_band_step"]),
-                    1.0,
-                )
-                safe = np.floor(safe / step) * step
+                step = _choose_step(safe, appearance["d_band_max"], appearance["d_band_step"])
+                safe = _snap_down_to_cents(_quantize(safe, step, "floor"), safe)
             disc[mv] = np.round(np.maximum(safe, 0.0), 2)
             net[mv] = np.round(np.maximum(up[mv] - disc[mv], 0.0), 2)
     uc = np.round(uc, 2)

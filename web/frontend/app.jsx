@@ -18,7 +18,7 @@ function validate(config) {
   if (config.products > config.salesRows && config.salesRows > 0) warnings.push(`Products (${config.products.toLocaleString()}) exceed sales rows.`);
   if (config.customers > 0 && config.salesRows / config.customers < 1.5) warnings.push(`Low rows-per-customer ratio (${(config.salesRows / config.customers).toFixed(1)}).`);
   if (config.returnsEnabled && config.returnMaxDays < config.returnMinDays) errors.push("Return max days must not be below min days.");
-  if (config.marginMax <= config.marginMin) warnings.push("Max margin should exceed min margin.");
+  if (config.marginMax <= config.marginMin) errors.push("Max margin must exceed min margin.");
   if (config.subEnabled && config.subMaxSubscriptions < 1) errors.push("Subscriptions max must be >= 1.");
   if (config.subEnabled && config.subParticipationRate > 1) errors.push("Subscription participation rate must be <= 1.0.");
   if (config.transfersEnabled && config.transfersAnnualRate > 1) warnings.push("Transfer annual rate should be <= 1.0.");
@@ -686,16 +686,16 @@ function App() {
           {dimTab === "products" && <div style={{marginTop: 8}}>
             <Box title="Pricing">
               <R3>
-                <F label="Value scale" help="Multiplier on base product prices."><N value={cfg.valueScale} onChange={v => s("valueScale", v)} min={.01} max={10} step={.05} /></F>
-                <F label="Min unit price"><N value={cfg.minPrice} onChange={v => s("minPrice", v)} min={0} step={10} /></F>
+                <F label="Value scale" help="Multiplier on catalog prices, applied before the limits below."><N value={cfg.valueScale} onChange={v => s("valueScale", v)} min={.01} max={10} step={.05} /></F>
+                <F label="Min unit price"><N value={cfg.minPrice} onChange={v => s("minPrice", v)} min={0} step={1} /></F>
                 <F id="config-max-price" label="Max unit price"><N value={cfg.maxPrice} onChange={v => s("maxPrice", v)} min={1} step={50} /></F>
               </R3>
-              {cfg.maxPrice > cfg.minPrice && <Hint accent>Scaled range: ~{((cfg.minPrice || 0) * (cfg.valueScale || 1)).toLocaleString()} {"\u2192"} {((cfg.maxPrice || 0) * (cfg.valueScale || 1)).toLocaleString()}</Hint>}
+              {cfg.maxPrice > cfg.minPrice && <Hint accent>Prices below {(cfg.minPrice || 0).toLocaleString()} or above {(cfg.maxPrice || 0).toLocaleString()} move to the nearest price point inside that range.</Hint>}
             </Box>
             <Box title="Cost Margins">
               <R2>
-                <F label="Min margin %" help="Minimum cost margin as a fraction (e.g. 0.20 = 20%)."><N value={cfg.marginMin} onChange={v => s("marginMin", v)} min={0} max={1} step={.01} /></F>
-                <F label="Max margin %" help="Maximum cost margin as a fraction."><N value={cfg.marginMax} onChange={v => s("marginMax", v)} min={0} max={1} step={.01} /></F>
+                <F label="Min margin %" help="Minimum cost margin as a fraction (e.g. 0.20 = 20%)."><N value={cfg.marginMin} onChange={v => s("marginMin", v)} min={.01} max={.99} step={.01} /></F>
+                <F label="Max margin %" help="Maximum cost margin as a fraction."><N value={cfg.marginMax} onChange={v => s("marginMax", v)} min={.01} max={.99} step={.01} /></F>
               </R2>
               <Hint>Margin range: {((cfg.marginMin || 0) * 100).toFixed(0)}% {"\u2013"} {((cfg.marginMax || 0) * 100).toFixed(0)}%</Hint>
             </Box>

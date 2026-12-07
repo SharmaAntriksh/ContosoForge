@@ -11,24 +11,37 @@ against the part that owns them instead of following them.
 
 ## The parts
 
-| # | Part | Stage | Lines |
-|---|---|---|---:|
-| 1 | [Settings and command line](#part-1-settings-and-command-line) | Setup | 5,400 |
-| 2 | [Pipeline control and shared tools](#part-2-pipeline-control-and-shared-tools) | Setup | 4,900 |
-| 3 | [Customers and subscriptions](#part-3-customers-and-subscriptions) | Dimensions | 5,800 |
-| 4 | [Products and suppliers](#part-4-products-and-suppliers) | Dimensions | 4,200 |
-| 5 | [Stores, warehouses and employees](#part-5-stores-warehouses-and-employees) | Dimensions | 5,800 |
-| 6 | [Dates, currency, promotions and lookups](#part-6-dates-currency-promotions-and-lookups) | Dimensions | 3,600 |
-| 7 | [Sales: planning](#part-7-sales-planning) | Facts | 4,600 |
-| 8 | [Sales: building the rows](#part-8-sales-building-the-rows) | Facts | 7,600 |
-| 9 | [Sales: workers, returns and writing](#part-9-sales-workers-returns-and-writing) | Facts | 5,400 |
-| 10 | [Budget, inventory, wishlists and complaints](#part-10-budget-inventory-wishlists-and-complaints) | Facts | 6,000 |
-| 11 | [Packaging, Power BI and quality report](#part-11-packaging-power-bi-and-quality-report) | Output | 4,700 |
-| 12 | [SQL scripts and database import](#part-12-sql-scripts-and-database-import) | Output | 6,500 |
-| 13 | [Web interface](#part-13-web-interface) | Interface | 3,300 |
-| 14 | [Maintenance, realism and release scripts](#part-14-maintenance-realism-and-release-scripts) | Tooling | 6,500 |
+| Reviewed | # | Part | Stage | Lines |
+|:---:|---|---|---|---:|
+| ✅ | 1 | [Settings and command line](#part-1-settings-and-command-line) | Setup | 5,400 |
+| ✅ | 2 | [Pipeline control and shared tools](#part-2-pipeline-control-and-shared-tools) | Setup | 4,900 |
+| | 3 | [Customers and subscriptions](#part-3-customers-and-subscriptions) | Dimensions | 5,800 |
+| ✅ | 4 | [Products and suppliers](#part-4-products-and-suppliers) | Dimensions | 4,500 |
+| | 5 | [Stores, warehouses and employees](#part-5-stores-warehouses-and-employees) | Dimensions | 5,800 |
+| | 6 | [Dates, currency, promotions and lookups](#part-6-dates-currency-promotions-and-lookups) | Dimensions | 3,600 |
+| | 7 | [Sales: planning](#part-7-sales-planning) | Facts | 4,600 |
+| | 8 | [Sales: building the rows](#part-8-sales-building-the-rows) | Facts | 7,600 |
+| | 9 | [Sales: workers, returns and writing](#part-9-sales-workers-returns-and-writing) | Facts | 5,400 |
+| | 10 | [Budget, inventory, wishlists and complaints](#part-10-budget-inventory-wishlists-and-complaints) | Facts | 6,000 |
+| ✅ | 11 | [Packaging, Power BI and quality report](#part-11-packaging-power-bi-and-quality-report) | Output | 4,700 |
+| ✅ | 12 | [SQL scripts and database import](#part-12-sql-scripts-and-database-import) | Output | 6,500 |
+| | 13 | [Web interface](#part-13-web-interface) | Interface | 3,300 |
+| | 14 | [Maintenance, realism and release scripts](#part-14-maintenance-realism-and-release-scripts) | Tooling | 6,500 |
 
-Lines are approximate and count Python only.
+✅ means the part was reviewed and the agreed fixes are in. Lines are approximate
+and count Python only.
+
+## Still open
+
+Found during those reviews and not fixed or checked yet:
+
+- [ ] **Part 1:** the `stagnation` and `slow-decline` trends do not match their descriptions, because price inflation hides them. In a test, `stagnation` revenue grew 38% by year 5. A fix changes generated numbers.
+- [ ] **Part 2:** two configs with separate dimension folders share one cache record, so one can reuse the other's outdated data.
+- [ ] **Part 7:** a very small run (60 sales rows) crashes with `per_chunk_alloc too small`.
+- [ ] **Part 8:** with customer history on, a loyalty promotion can go to a customer who had no loyalty tier at the time (1 of 52 in a test).
+- [ ] **Part 10:** inventory holds stock for products that never pass through a warehouse: drop-shipped and digital ones. Services are already left out.
+- [ ] **Part 11:** refresh a packaged project in Power BI Desktop, including one with parquet merging off and one on a network folder.
+- [ ] **Part 12:** run a live PostgreSQL import, and a SQL Server import into a container.
 
 ## Suggested order
 
@@ -84,14 +97,14 @@ Who the customers are, how they change over time, and what they subscribe to.
 
 What is sold, how it is categorized, and what it costs.
 
-- **Files:** `src/dimensions/products/**`
+- **Files:** `src/dimensions/products/**`, `src/utils/price_grid.py` (part 8 uses it too)
 - **Also:** `data/contoso_products/`
 - **Takes in:** the source catalog and the pricing bands in `models.yaml`.
 - **Hands on:** products, product profile, categories and suppliers to promotions (6), sales (7 and 8) and inventory (10).
-- **Split further:** catalog (`catalog_builder.py`, the `contoso_*` files), `pricing.py`, `product_profile.py`, history (`scd2.py`), `taxonomy_policy.py`, `suppliers.py`.
+- **Split further:** catalog (`catalog_builder.py`, the `contoso_*` files), `pricing.py`, `product_profile.py`, history (`scd2.py`), `taxonomy_policy.py`, suppliers and certification (`suppliers.py`, `sourcing.py`), color families (`families.py`).
 - **Review for:** price and margin believable within each category, variants linked to the right base product, price history without gaps.
 - **Watch:** with product history on, `BaseProductID` matches `ProductID`, not `ProductKey`.
-- **Tests:** `test_products.py`, `test_product_scd2.py`, `test_product_taxonomy_policy.py`, `test_product_dimension_cache.py`
+- **Tests:** `test_products.py`, `test_product_realism.py`, `test_product_scd2.py`, `test_product_taxonomy_policy.py`, `test_product_dimension_cache.py`
 - **Read first:** [product taxonomy examples](PRODUCT_TAXONOMY_DAX_EXAMPLES.md)
 
 ## Part 5: Stores, warehouses and employees
@@ -232,6 +245,9 @@ Tools run separately from the generator. A normal generation run does not call t
 ---
 
 ## Keeping this map current
+
+After a part is reviewed and its fixes are in, tick it in the table and list anything
+left over under **Still open**.
 
 When a source or test file is added or moved, put it in one part. If a file seems
 to belong to two, give it to the part that writes the output and mention it under

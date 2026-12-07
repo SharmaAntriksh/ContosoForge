@@ -35,8 +35,8 @@ from src.dimensions.products.pricing import (
 from src.dimensions.products.product_profile import (
     enrich_products_attributes,
     apply_post_merge_enrichment,
-    _splitmix64,
 )
+from src.dimensions.products.families import _splitmix64
 from src.dimensions.products.generator import (
     _assign_supplier_keys,
     _NO_SUPPLIER_KEY,
@@ -562,9 +562,9 @@ class TestRoundToStep:
         # Each output should be a multiple of its band step within tolerance
         for v in out:
             assert v > 1.0  # well above penny floor
-            # divisible by 2.50 or 5.0 or 10.0 (matching DEFAULT_COST_BANDS)
+            # divisible by 0.25, 2.50, 5.0 or 10.0 (matching DEFAULT_COST_BANDS)
             assert any(abs((v / step) - round(v / step)) < 1e-9
-                       for step in (2.50, 5.0, 10.0))
+                       for step in (0.25, 2.50, 5.0, 10.0))
 
     def test_nan_preserved(self):
         out = _round_to_step(np.array([np.nan, 5.0]), DEFAULT_COST_BANDS)

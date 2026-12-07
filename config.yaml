@@ -95,8 +95,8 @@ returns:
 # ------------------------------------------------------------------
 products:
   active_ratio: 0.96
-  value_scale: 1                      # multiplier on all base prices
-  price_range: [20, 4000]             # [min, max] ListPrice
+  value_scale: 1                      # multiplier on all catalog prices
+  price_range: [0.99, 5500]           # [min, max] ListPrice; prices outside are capped
   margin_range: [0.15, 0.45]          # [min, max] cost margin pct
 
   brand_normalize: false               # pull brand prices toward global median

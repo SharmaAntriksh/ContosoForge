@@ -146,7 +146,7 @@ Each price column (`unit_price`, `unit_cost`, `discount`) has its own appearance
 
 | Key | Description | Options |
 |-----|-------------|---------|
-| `rounding` | How to round the price before applying the ending. | `floor` (round down), `nearest` (round to nearest), `ceil` (round up) |
+| `rounding` | How to round the price before applying the ending. | `floor` (round down), `nearest` (round to nearest) |
 
 #### Endings
 
@@ -165,12 +165,15 @@ Controls the step size for rounding based on the price magnitude. Cheaper items 
 
 ```yaml
 bands:
-  - { max: 100,  step: 1 }    # prices under $100: round to nearest $1
+  - { max: 10,   step: 0.10 } # up to $10: $1.29, $2.49, ...
+  - { max: 100,  step: 1 }    # $10-$100: round to nearest $1
   - { max: 500,  step: 5 }    # $100-$500: round to nearest $5
   - { max: 2000, step: 10 }   # $500-$2000: round to nearest $10
   - { max: 5000, step: 25 }   # $2000-$5000: round to nearest $25
   - { max: 1e18, step: 50 }   # above $5000: round to nearest $50
 ```
+
+With a step under 1, only the part of the ending that fits the step is used: step `0.10` with ending `0.99` gives prices ending in 9 cents. Keep small steps for low prices, or cheap items round to the same few values. Costs and discounts have their own low bands for the same reason. A discount smaller than its step stays in cents instead of rounding to zero, and a cost stays in cents when rounding would take too much of the margin.
 
 > **Important:** If you change appearance rules, run `--regen-dimensions products` to sync product dimension prices. Both the product dimension and sales-time pricing use the same price grid.
 

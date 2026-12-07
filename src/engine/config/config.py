@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import difflib
 import json
+import math
 from collections.abc import Mapping
 from datetime import date as _date
 from datetime import datetime as _datetime
@@ -463,64 +464,45 @@ def _fold_facts_enabled(cfg: Dict[str, Any]) -> Dict[str, Any]:
     return cfg
 
 
-def _expand_products_pricing(cfg: Dict[str, Any]) -> Dict[str, Any]:
-    """Expand simplified ``products`` knobs into the full ``products.pricing`` dict.
+# The simple products settings that products.pricing replaces.
+SIMPLE_PRICING_KEYS = (
+    "value_scale", "price_range", "margin_range", "brand_normalize", "brand_normalize_alpha",
+)
 
-    Simplified config::
 
-        products:
-          value_scale: 1
-          price_range: [10, 3000]
-          margin_range: [0.20, 0.35]
-          brand_normalize: true
+def _pricing_number(value: Any, label: str) -> float:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        number = math.nan
+    if not math.isfinite(number):
+        raise ConfigError(f"{label} must be a number, got {value!r}")
+    return number
 
-    Expands to the structure that ``apply_product_pricing()`` expects,
-    with hardcoded appearance bands and sensible defaults.
-    Section-level ``products.pricing`` wins if already present (backward compat).
-    """
-    products = cfg.get("products")
-    if not isinstance(products, Mapping):
-        return cfg
 
-    # If full pricing block already exists, leave it alone
-    if isinstance(products.get("pricing"), Mapping) and products["pricing"]:
-        return cfg
+def _pricing_pair(value: Any, label: str) -> Tuple[float, float]:
+    if not isinstance(value, (list, tuple)) or len(value) != 2:
+        raise ConfigError(f"{label} must be a 2-element list, got {value!r}")
+    return _pricing_number(value[0], label), _pricing_number(value[1], label)
 
-    pr = products.get("price_range", [10, 3000])
-    if not isinstance(pr, (list, tuple)) or len(pr) < 2:
-        raise ConfigError(f"products.price_range must be a 2-element list, got {pr!r}")
-    min_price, max_price = float(pr[0]), float(pr[1])
-    if min_price < 0:
-        raise ConfigError(f"products.price_range minimum must be >= 0, got {min_price}")
-    if max_price <= min_price:
-        raise ConfigError(
-            f"products.price_range maximum ({max_price}) must be > minimum ({min_price})"
-        )
 
-    mr = products.get("margin_range", [0.20, 0.35])
-    if not isinstance(mr, (list, tuple)) or len(mr) < 2:
-        raise ConfigError(f"products.margin_range must be a 2-element list, got {mr!r}")
-    min_margin, max_margin = float(mr[0]), float(mr[1])
-    if not (0.0 <= min_margin <= 1.0) or not (0.0 <= max_margin <= 1.0):
-        raise ConfigError(
-            f"products.margin_range values must be between 0 and 1, "
-            f"got [{min_margin}, {max_margin}]"
-        )
-    if max_margin < min_margin:
-        raise ConfigError(
-            f"products.margin_range maximum ({max_margin}) must be >= minimum ({min_margin})"
-        )
+def build_product_pricing(products: Mapping) -> Dict[str, Any]:
+    """The full ``products.pricing`` block that the simple settings stand for."""
+    from src.engine.config.config_schema import ProductsConfig
+    from src.utils.config_helpers import bool_or
 
-    brand_norm = bool(products.get("brand_normalize", True))
-    brand_norm_alpha = float(products.get("brand_normalize_alpha", 0.35))
-    value_scale = float(products.get("value_scale", 1))
-
-    products["pricing"] = {
+    simple = {
+        key: products.get(key, ProductsConfig.model_fields[key].default)
+        for key in SIMPLE_PRICING_KEYS
+    }
+    min_price, max_price = _pricing_pair(simple["price_range"], "products.price_range")
+    min_margin, max_margin = _pricing_pair(simple["margin_range"], "products.margin_range")
+    alpha = _pricing_number(simple["brand_normalize_alpha"], "products.brand_normalize_alpha")
+    return {
         "base": {
-            "value_scale": value_scale,
+            "value_scale": _pricing_number(simple["value_scale"], "products.value_scale"),
             "min_unit_price": min_price,
             "max_unit_price": max_price,
-            "rescale_to_range": True,
         },
         "cost": {
             "mode": "margin",
@@ -528,36 +510,144 @@ def _expand_products_pricing(cfg: Dict[str, Any]) -> Dict[str, Any]:
             "max_margin_pct": max_margin,
         },
         "brand_normalization": {
-            "enabled": brand_norm,
+            "enabled": bool_or(simple["brand_normalize"], False),
             "brand_col": "Brand",
-            "alpha": max(0.0, min(1.0, brand_norm_alpha)),
+            "alpha": _clamp01(alpha),
             "min_factor": 0.60,
             "max_factor": 1.60,
             "min_count": 10,
             "noise_sd": 0.0,
         },
+        # A run replaces these with models.yaml -> pricing.appearance.
         "appearance": {
             "snap_unit_price": True,
             "price_ending": 0.99,
             "price_bands": [
-                {"max": 100,  "step": 5},
-                {"max": 500,  "step": 10},
-                {"max": 2000, "step": 25},
-                {"max": 5000, "step": 50},
-                {"max": 1e18, "step": 100},
+                {"max": 10,   "step": 0.10},
+                {"max": 100,  "step": 1},
+                {"max": 500,  "step": 5},
+                {"max": 2000, "step": 10},
+                {"max": 5000, "step": 25},
+                {"max": 1e18, "step": 50},
             ],
             "round_unit_cost": True,
             "cost_bands": [
-                {"max": 100,   "step": 5},
-                {"max": 500,   "step": 10},
-                {"max": 2000,  "step": 25},
-                {"max": 10000, "step": 50},
-                {"max": 1e18,  "step": 100},
+                {"max": 10,    "step": 0.05},
+                {"max": 25,    "step": 0.25},
+                {"max": 100,   "step": 1},
+                {"max": 500,   "step": 5},
+                {"max": 2000,  "step": 10},
+                {"max": 10000, "step": 25},
+                {"max": 1e18,  "step": 50},
             ],
         },
     }
 
+
+def _check_product_pricing(pricing: Mapping, *, simple: bool) -> None:
+    """Reject prices and margins that product generation cannot use."""
+    base = pricing.get("base") or {}
+    cost = pricing.get("cost") or {}
+    brand = pricing.get("brand_normalization") or {}
+    for name, block in (("base", base), ("cost", cost), ("brand_normalization", brand)):
+        if not isinstance(block, Mapping):
+            raise ConfigError(f"products.pricing.{name} must be a mapping, got {block!r}")
+
+    def read(block: Mapping, section: str, key: str) -> Optional[float]:
+        value = block.get(key)
+        return None if value is None else _pricing_number(value, f"products.pricing.{section}.{key}")
+
+    scale = read(base, "base", "value_scale")
+    if scale is not None and scale <= 0:
+        label = "products.value_scale" if simple else "products.pricing.base.value_scale"
+        raise ConfigError(f"{label} must be greater than 0, got {scale}")
+
+    low, high = read(base, "base", "min_unit_price"), read(base, "base", "max_unit_price")
+    label = "products.price_range" if simple else "products.pricing.base min/max_unit_price:"
+    if low is not None and low < 0:
+        raise ConfigError(f"{label} minimum must be >= 0, got {low}")
+    if low is not None and high is not None and high <= low:
+        raise ConfigError(f"{label} maximum ({high}) must be > minimum ({low})")
+
+    low, high = read(cost, "cost", "min_margin_pct"), read(cost, "cost", "max_margin_pct")
+    label = "products.margin_range" if simple else "products.pricing.cost min/max_margin_pct:"
+    if low is not None and not 0.0 < low < 1.0 or high is not None and not 0.0 < high < 1.0:
+        raise ConfigError(f"{label} values must be between 0 and 1 (not 0 or 1), got [{low}, {high}]")
+    if low is not None and high is not None and high <= low:
+        raise ConfigError(f"{label} maximum ({high}) must be > minimum ({low})")
+
+
+def _warn_ignored_pricing_settings(products: Mapping) -> None:
+    """Name the simple settings that an explicit ``products.pricing`` overrules."""
+    present = [key for key in SIMPLE_PRICING_KEYS if key in products]
+    if not present:
+        return
+    pricing = products["pricing"]
+    simple = build_product_pricing(products)
+
+    def differs(section: str, *keys: str) -> bool:
+        block = pricing.get(section) or {}
+        return any(block.get(key) != simple[section][key] for key in keys)
+
+    conflicts = {
+        "value_scale": differs("base", "value_scale"),
+        "price_range": differs("base", "min_unit_price", "max_unit_price"),
+        "margin_range": differs("cost", "min_margin_pct", "max_margin_pct"),
+        "brand_normalize": differs("brand_normalization", "enabled"),
+        "brand_normalize_alpha": differs("brand_normalization", "alpha"),
+    }
+    ignored = [f"products.{key}" for key in present if conflicts[key]]
+    if ignored:
+        from src.utils.logging_utils import warn
+
+        warn(
+            f"Ignored because products.pricing is also set: {', '.join(ignored)}. "
+            "Remove products.pricing to use them."
+        )
+
+
+def _expand_products_pricing(cfg: Dict[str, Any]) -> Dict[str, Any]:
+    """Expand the simple ``products`` settings into ``products.pricing``.
+
+    Simple settings::
+
+        products:
+          value_scale: 1
+          price_range: [0.99, 5500]
+          margin_range: [0.20, 0.35]
+          brand_normalize: false
+
+    The price is the catalog price times ``value_scale``, limited to
+    ``price_range``. An explicit ``products.pricing`` block wins.
+    """
+    products = cfg.get("products")
+    if not isinstance(products, Mapping):
+        return cfg
+
+    explicit = isinstance(products.get("pricing"), Mapping) and bool(products["pricing"])
+    if not explicit:
+        products["pricing"] = build_product_pricing(products)
+    _check_product_pricing(products["pricing"], simple=not explicit)
+    if explicit:
+        _warn_ignored_pricing_settings(products)
     return cfg
+
+
+def drop_duplicate_pricing(products: Dict[str, Any]) -> None:
+    """Keep either the simple price settings or ``pricing``, for writing YAML.
+
+    With both in a file, ``pricing`` wins and edits to the simple settings would
+    be ignored.
+    """
+    pricing = products.get("pricing")
+    if not pricing:
+        return
+    try:
+        same = build_product_pricing(products) == pricing
+    except ConfigError:
+        same = False
+    for key in ("pricing",) if same else SIMPLE_PRICING_KEYS:
+        products.pop(key, None)
 
 
 def _normalize_sections(

@@ -7,6 +7,7 @@ import pandas as pd
 from src.defaults import SCD2_END_OF_TIME
 from src.utils import info
 
+from .families import family_keys
 from .pricing import snap_drifted_prices
 
 
@@ -23,7 +24,8 @@ def generate_scd2_versions(
 
     Fully vectorized — no per-product Python loops.  Each version represents
     a price revision period.  Version 1 keeps the original price; subsequent
-    versions apply cumulative drift.
+    versions apply cumulative drift.  Colors and variants of a product are
+    repriced together, so those that launch at one price keep one price.
 
     Returns a new DataFrame sorted by ProductID + VersionNumber, with
     ProductKey reassigned sequentially (1..N_total_rows).
@@ -43,23 +45,27 @@ def generate_scd2_versions(
     if max_possible_versions <= 1:
         return base_df
 
-    # How many versions each product gets (1-based). Geometric draw skews
+    # One draw per family, broadcast to its products.
+    families, fam = np.unique(family_keys(base_df), return_inverse=True)
+    F = len(families)
+
+    # How many versions each family gets (1-based). Geometric draw skews
     # the mass toward V1 (~60/24/10/6 across V1..V4 at default p=0.40),
     # mirroring real repricing cadence — most SKUs hold their launch price.
     p_stop = max(1e-3, 1.0 - revision_prob)  # geometric needs strictly >0
     n_versions = np.clip(
-        rng.geometric(p_stop, size=N).astype(np.int64),
+        rng.geometric(p_stop, size=F).astype(np.int64),
         1, max_possible_versions,
-    )
+    )[fam]
 
     # Random offset for first revision (months from start_date)
-    first_offsets = rng.integers(1, max(2, revision_freq), size=N, dtype=np.int64)
+    first_offsets = rng.integers(1, max(2, revision_freq), size=F, dtype=np.int64)[fam]
 
-    # Pre-generate all drift values for max_possible_versions-1 extra versions per product
+    # Pre-generate all drift values for max_possible_versions-1 extra versions per family
     # Shape: (N, max_possible_versions-1)
     n_extra_max = max_possible_versions - 1
     if n_extra_max > 0:
-        all_drifts = 1.0 + rng.uniform(-price_drift, price_drift, size=(N, n_extra_max))
+        all_drifts = 1.0 + rng.uniform(-price_drift, price_drift, size=(F, n_extra_max))[fam]
     else:
         all_drifts = np.empty((N, 0), dtype=np.float64)
 
@@ -136,6 +142,17 @@ def generate_scd2_versions(
     unit_costs = np.minimum(unit_costs, list_prices)
     result["ListPrice"] = np.round(list_prices, 2)
     result["UnitCost"] = np.round(unit_costs, 2)
+
+    # Snapping can return a small drift to the previous price. Such a row would
+    # be a version in which nothing changed, so drop it and number the rest.
+    unchanged = (
+        (result["ProductID"] == result["ProductID"].shift())
+        & (result["ListPrice"] == result["ListPrice"].shift())
+        & (result["UnitCost"] == result["UnitCost"].shift())
+    )
+    result = result[~unchanged].reset_index(drop=True)
+    result["VersionNumber"] = (result.groupby("ProductID").cumcount() + 1).astype(np.int32)
+    total_rows = len(result)
 
     # Sort by ProductID + VersionNumber
     result = result.sort_values(["ProductID", "VersionNumber"]).reset_index(drop=True)

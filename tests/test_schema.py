@@ -153,8 +153,8 @@ class TestModelsConfigFromYAML:
         m = ModelsConfig.from_raw_dict(raw_models)
         ap = m.models.pricing.appearance
         assert ap.enabled is True
-        assert len(ap.unit_price.bands) == 5
-        assert ap.unit_price.bands[0].max == 100
+        assert len(ap.unit_price.bands) == 6
+        assert ap.unit_price.bands[0].max == 10
 
     def test_brand_popularity_legacy_compatibility(self, raw_models):
         assert "brand_popularity" not in raw_models["models"]

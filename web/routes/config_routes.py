@@ -74,6 +74,31 @@ def _set_partition_enabled(sales, enabled: bool) -> None:
     sales.partitioning = {**nested, "enabled": enabled, "columns": list(columns)}
 
 
+def _set_product_pricing(products, v: dict) -> None:
+    """Write price fields to ``pricing``, which a run reads, and to the simple
+    settings, which the YAML editor shows."""
+    pricing = products.pricing
+    base, cost, brand = pricing["base"], pricing["cost"], pricing["brand_normalization"]
+    if "valueScale" in v:
+        base["value_scale"] = products.value_scale = _form_number(v, "valueScale", float)
+    if "minPrice" in v:
+        base["min_unit_price"] = _form_number(v, "minPrice", float)
+        products.price_range = [base["min_unit_price"], products.price_range[1]]
+    if "maxPrice" in v:
+        base["max_unit_price"] = _form_number(v, "maxPrice", float)
+        products.price_range = [products.price_range[0], base["max_unit_price"]]
+    if "marginMin" in v:
+        cost["min_margin_pct"] = _form_number(v, "marginMin", float)
+        products.margin_range = [cost["min_margin_pct"], products.margin_range[1]]
+    if "marginMax" in v:
+        cost["max_margin_pct"] = _form_number(v, "marginMax", float)
+        products.margin_range = [products.margin_range[0], cost["max_margin_pct"]]
+    if "brandNormalize" in v:
+        brand["enabled"] = products.brand_normalize = bool(v["brandNormalize"])
+    if "brandNormalizeAlpha" in v:
+        brand["alpha"] = products.brand_normalize_alpha = _form_number(v, "brandNormalizeAlpha", float)
+
+
 class ConfigYamlUpdate(BaseModel):
     yaml_text: str
 
@@ -161,8 +186,8 @@ def get_config():
         "custScd2MaxVersions": int(getattr(getattr(cust, "scd2", None), "max_versions", 4)),
         # Products detail (pricing/cost/brand_norm are plain dicts from products.pricing)
         "valueScale": float(_g(pricing, "value_scale", default=1.0)),
-        "minPrice": float(_g(pricing, "min_unit_price", default=10)),
-        "maxPrice": float(_g(pricing, "max_unit_price", default=3000)),
+        "minPrice": float(_g(pricing, "min_unit_price", default=0.99)),
+        "maxPrice": float(_g(pricing, "max_unit_price", default=5500)),
         "productActiveRatio": float(getattr(prods, "active_ratio", 0.94)),
         "marginMin": float(_g(cost, "min_margin_pct", default=0.20)),
         "marginMax": float(_g(cost, "max_margin_pct", default=0.35)),
@@ -348,15 +373,9 @@ def update_config(body: ConfigUpdate):
             if "custScd2ChangeRate" in v: cfg.customers.scd2.change_rate = _form_number(v, "custScd2ChangeRate", float)
             if "custScd2MaxVersions" in v: cfg.customers.scd2.max_versions = _form_number(v, "custScd2MaxVersions", int)
 
-        # Products detail (pricing is Dict[str, Any], so dict access is correct)
-        if "valueScale" in v: cfg.products.pricing["base"]["value_scale"] = _form_number(v, "valueScale", float)
-        if "minPrice" in v: cfg.products.pricing["base"]["min_unit_price"] = _form_number(v, "minPrice", float)
-        if "maxPrice" in v: cfg.products.pricing["base"]["max_unit_price"] = _form_number(v, "maxPrice", float)
+        # Products detail
         if "productActiveRatio" in v: cfg.products.active_ratio = _form_number(v, "productActiveRatio", float)
-        if "marginMin" in v: cfg.products.pricing["cost"]["min_margin_pct"] = _form_number(v, "marginMin", float)
-        if "marginMax" in v: cfg.products.pricing["cost"]["max_margin_pct"] = _form_number(v, "marginMax", float)
-        if "brandNormalize" in v: cfg.products.pricing["brand_normalization"]["enabled"] = bool(v["brandNormalize"])
-        if "brandNormalizeAlpha" in v: cfg.products.pricing["brand_normalization"]["alpha"] = _form_number(v, "brandNormalizeAlpha", float)
+        _set_product_pricing(cfg.products, v)
 
         # Products SCD2
         if any(k.startswith("prodScd2") for k in v):

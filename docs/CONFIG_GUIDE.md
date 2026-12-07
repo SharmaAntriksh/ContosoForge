@@ -109,9 +109,15 @@ Product dimension configuration: pricing, lifecycle, and SCD2 versioning.
 | Key | Description | Example |
 |-----|-------------|---------|
 | `products.active_ratio` | Fraction of products marked as active/sellable. Inactive products exist in the dimension but won't appear in new sales. | `0.96` |
-| `products.value_scale` | Global multiplier applied to all base product prices. Use >1 to inflate prices, <1 to deflate. Affects both ListPrice and UnitCost proportionally. | `1` |
-| `products.price_range` | `[min, max]` bounds for ListPrice after scaling. Products outside this range are clamped. | `[20, 4000]` |
-| `products.margin_range` | `[min, max]` cost margin as a fraction. 0.15 = 15% margin between UnitCost and ListPrice. Controls profitability distribution. | `[0.15, 0.45]` |
+| `products.value_scale` | Multiplier on every catalog price. `2` doubles ListPrice and UnitCost, up to the `price_range` maximum. Must be greater than 0. | `1` |
+| `products.price_range` | `[min, max]` ListPrice after scaling. Prices outside it move to the nearest price point inside it, so a minimum of `20` gives 20.99; prices inside it are not stretched. The shipped catalog runs from $0.95 to $5,412. | `[0.99, 5500]` |
+| `products.margin_range` | `[min, max]` margin as a fraction of ListPrice. 0.15 means UnitCost is 85% of ListPrice. Both values must be between 0 and 1. Rounding to price points can move a margin slightly outside the range. | `[0.15, 0.45]` |
+
+ListPrice is the catalog price times `value_scale`, rounded to the price points in `models.yaml` that fall within `price_range` (see [Appearance](MODELS_GUIDE.md#appearance)). A product's price does not depend on which catalog or how many products you select. Brand normalization, when on, is the exception: it moves prices toward the median of the selected products.
+
+Colors of one product share its margin, supplier, physical attributes and price history.
+
+The expert block `products.pricing` replaces all of these settings. If a file has both, `products.pricing` wins and the run warns about each setting it ignores. Set `products.pricing.base.rescale_to_range: true` to stretch catalog prices across the whole price range.
 
 ### Brand normalization
 
@@ -129,11 +135,35 @@ Product dimension configuration: pricing, lifecycle, and SCD2 versioning.
 | `products.scd2.price_drift` | Magnitude of price change per revision as a fraction. 0.20 = prices shift up to ~20% per revision. | `0.20` |
 | `products.scd2.max_versions` | Maximum version rows per product. Caps how many historical price points are tracked. | `4` |
 
+A revision that would leave both price and cost unchanged after rounding adds no row, so cheap products can have fewer versions.
+
 The first product version starts on `defaults.dates.start`. Later revisions use the same day of the target month, or its final day if that month is shorter. Changing the date window refreshes the cached product tables.
 
-### Supplier assignment
+### Suppliers
+
+| Key | Description | Default |
+|-----|-------------|---------|
+| `suppliers.num_suppliers` | Number of suppliers. | `250` |
+| `suppliers.include_country` | Fill the supplier's country. | `true` |
+| `suppliers.include_reliability` | Fill the supplier's reliability score. | `true` |
+| `suppliers.countries` | Countries to draw from. | Built-in list |
+| `products.supplier_assignment.strategy` | How products get a supplier; see below. | `by_brand` |
+| `products.supplier_assignment.enabled` | Link products to suppliers. | `true` |
+
+| Strategy | Result |
+|---|---|
+| `by_brand` | Each brand buys each kind of product from up to four suppliers in that trade. Private-label suppliers work only for the Contoso brand. |
+| `by_base_product` | Suppliers are dealt out by base product, whatever they make. |
+| `by_subcategory` | One supplier per subcategory, whatever it makes. |
+| `uniform` | Random supplier per product. |
+
+Unknown keys in either section are rejected.
 
 Set `products.supplier_assignment.enabled` to `false` to link every ProductProfile row to the `Unassigned` supplier (key `0`). This adds one row to Suppliers beyond the configured real supplier count. The unassigned row has no country or reliability score.
+
+### Services
+
+Products in the Computer Setup & Service subcategory have `FulfillmentType` and `ShippingClass` `Service`, no weight or size, and no inventory rows. They still sell like other products.
 
 ---
 

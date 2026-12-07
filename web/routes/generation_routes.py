@@ -34,7 +34,6 @@ from web.process_control import (
 from web.shared_state import (
     REPO_ROOT,
     _ANSI_RE,
-    _g,
     _job_lock,
     cfg_to_dict,
     run_config_errors,
@@ -161,13 +160,6 @@ def validate_config():
         warnings.append(f"Customers ({customers:,}) exceed sales rows.")
     if products > rows > 0:
         warnings.append(f"Products ({products:,}) exceed sales rows.")
-
-    # The run itself accepts an inverted price range.
-    pricing = _g(cfg, "products", "pricing", "base", default={})
-    lo = float(_g(pricing, "min_unit_price", default=10))
-    hi = float(_g(pricing, "max_unit_price", default=5000))
-    if hi <= lo:
-        errors.append("Max unit price must exceed min unit price.")
 
     return {"errors": errors, "warnings": warnings}
 

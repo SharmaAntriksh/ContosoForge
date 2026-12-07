@@ -45,6 +45,19 @@ def _load_profile_abc(parquet_dims: Path) -> Optional[Dict[str, np.ndarray]]:
     }
 
 
+def _drop_services(demand: pd.DataFrame, parquet_dims: Path) -> pd.DataFrame:
+    """Demand without services, which are sold but never held in stock."""
+    pp_path = parquet_dims / "product_profile.parquet"
+    if not pp_path.exists() or not {"ProductKey", "FulfillmentType"} <= set(pq.read_schema(str(pp_path)).names):
+        return demand
+    services = pq.read_table(
+        str(pp_path), columns=["ProductKey"], filters=[("FulfillmentType", "=", "Service")],
+    ).column("ProductKey").to_numpy()
+    if services.size == 0:
+        return demand
+    return demand[~demand["ProductKey"].isin(services)].reset_index(drop=True)
+
+
 def _rollup_demand_to_warehouse(
     demand: pd.DataFrame,
     parquet_dims: Path,
@@ -279,6 +292,12 @@ def run_inventory_pipeline(
         pk_to_pid = _load_pk_to_pid(parquet_dims)
         profile_abc = _recompute_abc_from_demand(demand, profile_abc, pk_to_pid)
         _update_product_profile_abc(parquet_dims, profile_abc)
+
+    demand = _drop_services(demand, parquet_dims)
+    if demand.empty:
+        info("Inventory snapshot generation: only services were sold, skipping")
+        return None
+    n_pairs = demand.groupby(["ProductKey", "WarehouseKey"]).ngroups
 
     result = _simulate_and_write(
         demand, parquet_dims, cfg, inv_out, file_format,
