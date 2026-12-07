@@ -125,16 +125,6 @@ def _small_config(source: Path, file_format: str) -> dict[str, Any]:
         "products": {"catalog": "synthetic", "rows": 100},
         "customers": 80,
         "stores": 8,
-        "promotions": {
-            "seasonal": 1,
-            "clearance": 1,
-            "limited": 1,
-            "flash": 1,
-            "volume": 1,
-            "loyalty": 1,
-            "bundle": 1,
-            "new_customer": 1,
-        },
     }
 
     defaults = raw.setdefault("defaults", {})
