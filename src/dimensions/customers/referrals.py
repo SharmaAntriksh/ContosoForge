@@ -12,11 +12,12 @@ Rules:
   churned by the referee's start date. Because every link points to an earlier
   start date, the links form a forest: no customer can refer themselves,
   directly or through a chain.
-- A Family referral prefers a qualifying member of the referee's household
-  (as of the referee's first version).
+- A Family referral prefers a qualifying member of the referee's household.
 - Other referrals, and Family referrals with no qualifying household member,
   draw from individuals in the same country, weighted by CustomerBaseWeight,
   so engaged customers refer more people.
+- Household and country are compared as of the referee's start date. Under SCD2
+  a referrer who had already moved away or left the household does not match.
 - The link is null when no earlier customer qualifies, for example for the
   earliest customers in a country.
 
@@ -37,95 +38,123 @@ from src.defaults import (
 
 REFERRAL_COLUMN = "ReferredByCustomerID"
 _INSERT_AFTER = "CustomerAcquisitionChannelKey"
+_ONE_DAY = np.timedelta64(1, "D")
 
 
-def _entity_frame(customers: pd.DataFrame, profile: pd.DataFrame,
-                  geography: pd.DataFrame) -> pd.DataFrame:
-    """One row per CustomerID with the attributes referral matching needs."""
-    first = (customers.sort_values(["CustomerID", "EffectiveStartDate"], kind="stable")
-             .drop_duplicates("CustomerID"))
+def _person_versions(customers: pd.DataFrame, profile: pd.DataFrame,
+                     geography: pd.DataFrame) -> pd.DataFrame:
+    """One row per version of each individual, in (CustomerID, version) order.
+
+    ``Since``..``Until`` (inclusive) are the referee start dates for which the
+    version can be the referrer: after the customer's own start date, while the
+    version is effective, and before the customer churns. Versions of a customer
+    do not overlap, so at most one of them qualifies for any referee.
+    """
+    rows = (customers.loc[customers["CustomerType"] != "Organization"]
+            .sort_values(["CustomerID", "EffectiveStartDate"], kind="stable"))
+
+    def dates(column: str) -> np.ndarray:
+        return pd.to_datetime(rows[column]).to_numpy("datetime64[ns]")
+
+    start = dates("CustomerStartDate")
     country_by_geo = geography.set_index("GeographyKey")["Country"]
-    entities = pd.DataFrame({
-        "CustomerID": first["CustomerID"].to_numpy(dtype="int64"),
-        "IsPerson": (first["CustomerType"] != "Organization").to_numpy(),
-        "Start": pd.to_datetime(first["CustomerStartDate"]).to_numpy("datetime64[ns]"),
-        "End": pd.to_datetime(first["CustomerEndDate"]).to_numpy("datetime64[ns]"),
-        "HouseholdKey": first["HouseholdKey"].to_numpy(dtype="int64"),
-        "Weight": np.clip(first["CustomerBaseWeight"].to_numpy(dtype="float64"), 1e-9, None),
-        "Country": first["GeographyKey"].map(country_by_geo).fillna("").to_numpy(dtype=object),
+    versions = pd.DataFrame({
+        "CustomerID": rows["CustomerID"].to_numpy(dtype="int64"),
+        "Start": start,
+        "Since": np.maximum(dates("EffectiveStartDate"), start + _ONE_DAY),
+        # fmin ignores NaT, so an open CustomerEndDate leaves the version's end.
+        "Until": np.fmin(dates("EffectiveEndDate"), dates("CustomerEndDate")),
+        "HouseholdKey": rows["HouseholdKey"].to_numpy(dtype="int64"),
+        "Weight": np.clip(rows["CustomerBaseWeight"].to_numpy(dtype="float64"), 1e-9, None),
+        "Country": rows["GeographyKey"].map(country_by_geo).fillna("").to_numpy(dtype=object),
     })
     if "ReferralSource" in profile.columns and not profile.empty:
         source = profile.drop_duplicates("CustomerID").set_index("CustomerID")["ReferralSource"]
-        entities["Source"] = entities["CustomerID"].map(source).to_numpy(dtype=object)
+        versions["Source"] = versions["CustomerID"].map(source).to_numpy(dtype=object)
     else:
-        entities["Source"] = None
-    return entities
-
-
-def _active_at(end: np.ndarray, when: np.ndarray) -> np.ndarray:
-    """True where a customer with end date *end* had not churned by *when*."""
-    return np.isnat(end) | (end >= when)
+        versions["Source"] = None
+    return versions
 
 
 def _family_links(rng: np.random.Generator, referees: pd.DataFrame,
-                  people: pd.DataFrame) -> pd.Series:
+                  versions: pd.DataFrame) -> pd.Series:
     """Pick a qualifying household member for each Family referee."""
     family = referees.loc[referees["Source"] == "Family", ["CustomerID", "Start", "HouseholdKey"]]
     if family.empty:
         return pd.Series(dtype="int64")
-    candidates = people[["CustomerID", "Start", "End", "HouseholdKey"]].rename(
-        columns={"CustomerID": "CustomerID_r", "Start": "Start_r", "End": "End_r"})
+    candidates = versions[["CustomerID", "Since", "Until", "HouseholdKey"]].rename(
+        columns={"CustomerID": "ReferrerID"})
     pairs = family.merge(candidates, on="HouseholdKey")
-    qualifies = ((pairs["CustomerID_r"] != pairs["CustomerID"])
-                 & (pairs["Start_r"] < pairs["Start"])
-                 & _active_at(pairs["End_r"].to_numpy(), pairs["Start"].to_numpy()))
-    pairs = pairs.loc[qualifies].sort_values(["CustomerID", "CustomerID_r"], kind="stable")
+    # Since is after the candidate's own start, so a referee never matches itself.
+    pairs = pairs.loc[(pairs["Since"] <= pairs["Start"]) & (pairs["Start"] <= pairs["Until"])]
     if pairs.empty:
         return pd.Series(dtype="int64")
+    pairs = pairs.sort_values(["CustomerID", "ReferrerID"], kind="stable")
     pairs = pairs.assign(_u=rng.random(len(pairs)))
     chosen = pairs.sort_values(["CustomerID", "_u"], kind="stable").drop_duplicates("CustomerID")
-    return pd.Series(chosen["CustomerID_r"].to_numpy(), index=chosen["CustomerID"].to_numpy())
+    return pd.Series(chosen["ReferrerID"].to_numpy(), index=chosen["CustomerID"].to_numpy())
+
+
+def _exact_draws(rng: np.random.Generator, since: np.ndarray, until: np.ndarray,
+                 weight: np.ndarray, when: np.ndarray) -> np.ndarray:
+    """Weighted draw of a qualifying pool row for each date in *when* (-1 if none).
+
+    *since* must be sorted. Dates are visited in order and the qualifying rows
+    are carried forward, so the work is bounded by the number of distinct dates
+    rather than the number of draws, and rows that expired are not rescanned.
+    """
+    picks = np.full(when.size, -1, dtype="int64")
+    draws = rng.random(when.size)
+    order = np.argsort(when, kind="stable")
+    unique_dates, first = np.unique(when[order], return_index=True)
+    qualifying = np.empty(0, dtype="int64")
+    added = 0
+    for date, members in zip(unique_dates, np.split(order, first[1:])):
+        reached = int(np.searchsorted(since, date, side="right"))
+        qualifying = np.concatenate([qualifying, np.arange(added, reached)])
+        qualifying = qualifying[until[qualifying] >= date]
+        added = reached
+        if qualifying.size:
+            cum_weight = np.cumsum(weight[qualifying])
+            chosen = np.searchsorted(cum_weight, draws[members] * cum_weight[-1], side="right")
+            picks[members] = qualifying[np.minimum(chosen, qualifying.size - 1)]
+    return picks
 
 
 def _country_links(rng: np.random.Generator, referees: pd.DataFrame,
-                   people: pd.DataFrame) -> pd.Series:
+                   versions: pd.DataFrame) -> pd.Series:
     """Weighted draw of an earlier, still-active customer in the same country."""
     links = []
     for country in sorted(referees["Country"].unique()):
-        pool = people.loc[people["Country"] == country].sort_values(
-            ["Start", "CustomerID"], kind="stable")
+        pool = versions.loc[versions["Country"] == country].sort_values(
+            ["Since", "CustomerID"], kind="stable")
         sub = referees.loc[referees["Country"] == country]
-        pool_start = pool["Start"].to_numpy()
-        pool_end = pool["End"].to_numpy()
-        pool_ids = pool["CustomerID"].to_numpy()
-        cum_weight = np.cumsum(pool["Weight"].to_numpy())
-        sub_start = sub["Start"].to_numpy()
-        # Number of pool members who started strictly before each referee.
-        earlier = np.searchsorted(pool_start, sub_start, side="left")
-        result = np.full(len(sub), -1, dtype="int64")
-        todo = np.flatnonzero(earlier > 0)
+        since = pool["Since"].to_numpy()
+        until = pool["Until"].to_numpy()
+        weight = pool["Weight"].to_numpy()
+        cum_weight = np.cumsum(weight)
+        when = sub["Start"].to_numpy()
+        # Number of pool rows whose window opened by each referee's start.
+        opened = np.searchsorted(since, when, side="right")
+        picks = np.full(len(sub), -1, dtype="int64")
+        todo = np.flatnonzero(opened > 0)
         for _ in range(CUSTOMER_REFERRAL_MAX_REDRAWS):
             if todo.size == 0:
                 break
-            limit = earlier[todo] - 1
+            limit = opened[todo] - 1
             target = rng.random(todo.size) * cum_weight[limit]
             pick = np.minimum(np.searchsorted(cum_weight, target, side="right"), limit)
-            ok = _active_at(pool_end[pick], sub_start[todo])
-            result[todo[ok]] = pool_ids[pick[ok]]
+            ok = until[pick] >= when[todo]
+            picks[todo[ok]] = pick[ok]
             todo = todo[~ok]
-        # Rare leftovers kept hitting churned customers. Draw exactly from the
-        # earlier customers still active at their start, so a link is null only
-        # when no earlier customer in the country qualifies.
-        for index in todo:
-            limit = int(earlier[index])
-            active = np.flatnonzero(_active_at(pool_end[:limit], sub_start[index]))
-            if active.size:
-                weights = np.diff(np.r_[0.0, cum_weight[:limit]])[active]
-                result[index] = pool_ids[active[
-                    min(int(np.searchsorted(np.cumsum(weights), rng.random() * weights.sum(),
-                                            side="right")), active.size - 1)]]
-        found = result >= 0
-        links.append(pd.Series(result[found], index=sub["CustomerID"].to_numpy()[found]))
+        # Leftovers kept hitting customers who had churned or moved away. Draw
+        # exactly from the rows that qualify, so a link is null only when no
+        # earlier customer in the country does.
+        if todo.size:
+            picks[todo] = _exact_draws(rng, since, until, weight, when[todo])
+        found = picks >= 0
+        links.append(pd.Series(pool["CustomerID"].to_numpy()[picks[found]],
+                               index=sub["CustomerID"].to_numpy()[found]))
     if not links:
         return pd.Series(dtype="int64")
     return pd.concat(links)
@@ -141,13 +170,14 @@ def add_referral_links(customers: pd.DataFrame, profile: pd.DataFrame,
     """
     customers = customers.drop(columns=[REFERRAL_COLUMN], errors="ignore")
     rng = np.random.default_rng(np.random.SeedSequence([int(seed), CUSTOMER_REFERRAL_STREAM_SALT]))
-    entities = _entity_frame(customers, profile, geography)
-    people = entities.loc[entities["IsPerson"]]
+    versions = _person_versions(customers, profile, geography)
+    # A customer's first version holds their household and country when they joined.
+    people = versions.drop_duplicates("CustomerID")
     referees = people.loc[people["Source"].isin(CUSTOMER_PERSONAL_REFERRAL_SOURCES)]
 
-    family = _family_links(rng, referees, people)
+    family = _family_links(rng, referees, versions)
     remaining = referees.loc[~referees["CustomerID"].isin(family.index)]
-    links = pd.concat([family, _country_links(rng, remaining, people)])
+    links = pd.concat([family, _country_links(rng, remaining, versions)])
 
     values = pd.array(customers["CustomerID"].map(links), dtype="Int64")
     position = (customers.columns.get_loc(_INSERT_AFTER) + 1

@@ -136,6 +136,11 @@ def test_snapshot_history_and_temporal_contracts(customer_inputs, scd):
 @pytest.mark.parametrize("scd", [False, True])
 def test_referral_links_point_to_earlier_active_individuals(customer_inputs, scd):
     cfg, folder, geo = customer_inputs
+    # Two countries in one region, so SCD2 moves can cross a border.
+    geo.loc[geo.City == "Hamburg", ["City", "State", "Country"]] = ["Paris", "Paris", "France"]
+    geo.to_parquet(folder / "geography.parquet", index=False)
+    cfg.customers.total_customers = 3000
+    cfg.customers.pct_us, cfg.customers.pct_eu = 10, 60
     cfg.customers.scd2.enabled = scd
     cfg.customers.scd2.change_rate = 1
     customers, profiles, _, _ = generate_synthetic_customers(cfg, folder)
@@ -159,34 +164,36 @@ def test_referral_links_point_to_earlier_active_individuals(customer_inputs, scd
         referrer.CustomerEndDate.to_numpy() >= linked.CustomerStartDate.to_numpy())
     assert still_active.all()
     assert source.reindex(linked.index).isin(["Friend", "Family", "Colleague"]).all()
-    # Non-family referrals stay in the referee's country.
-    country = entity.GeographyKey.map(geo.set_index("GeographyKey").Country)
-    non_family = linked.index[source.reindex(linked.index).ne("Family").to_numpy()]
-    assert (country.loc[non_family].to_numpy()
-            == country.loc[entity.loc[non_family, "ReferredByCustomerID"].astype("int64")].to_numpy()).all()
-    # A Family referee with an eligible earlier household member is linked to one.
-    family = linked.loc[source.reindex(linked.index).eq("Family").to_numpy()]
-    same_household = (entity.loc[family.ReferredByCustomerID.astype("int64"), "HouseholdKey"].to_numpy()
-                      == family.HouseholdKey.to_numpy())
-    for customer_id, row in family.loc[~same_household].iterrows():
-        members = entity.loc[(entity.HouseholdKey == row.HouseholdKey) & (entity.index != customer_id)]
-        eligible = (members.CustomerStartDate < row.CustomerStartDate) & (
-            members.CustomerEndDate.isna() | (members.CustomerEndDate >= row.CustomerStartDate))
-        assert not eligible.any()
+    # Country and household are compared as of the referee's start date. The
+    # oracle scans every version that qualifies for each personal referral.
+    countries = customers.GeographyKey.map(geo.set_index("GeographyKey").Country)
+    versions = customers.assign(Country=countries).loc[customers.CustomerType == "Individual"]
+    if scd:
+        assert versions.groupby("CustomerID").Country.nunique().gt(1).any()
+    personal = entity.loc[source.reindex(entity.index).isin(["Friend", "Family", "Colleague"]).to_numpy()]
+    home = versions.drop_duplicates("CustomerID").set_index("CustomerID").Country
+    household_links = 0
+    for customer_id, row in personal.iterrows():
+        when = row.CustomerStartDate
+        eligible = versions.loc[(versions.CustomerStartDate < when)
+                                & (versions.CustomerEndDate.isna() | (versions.CustomerEndDate >= when))
+                                & (versions.EffectiveStartDate <= when) & (versions.EffectiveEndDate >= when)]
+        members = eligible.loc[eligible.HouseholdKey == row.HouseholdKey]
+        if source.loc[customer_id] == "Family" and len(members):
+            eligible = members
+            household_links += 1
+        else:
+            eligible = eligible.loc[eligible.Country == home.loc[customer_id]]
+        # Null only when nobody qualifies; otherwise the link is one who does.
+        if eligible.empty:
+            assert pd.isna(row.ReferredByCustomerID), customer_id
+        else:
+            assert row.ReferredByCustomerID in set(eligible.CustomerID), customer_id
+    assert household_links
     # No referral source, or an organization, means no link.
     unlinked = entity.loc[entity.CustomerType.eq("Organization")
                           | source.reindex(entity.index).eq("None").to_numpy()]
     assert unlinked.ReferredByCustomerID.isna().all()
-    # A personal referral is null only when no earlier, still-active individual
-    # in the same country exists (independent oracle, not the generator's draw).
-    people = entity.loc[entity.CustomerType == "Individual"]
-    missing = people.loc[people.ReferredByCustomerID.isna()
-                         & source.reindex(people.index).isin(["Friend", "Family", "Colleague"]).to_numpy()]
-    for customer_id, row in missing.iterrows():
-        peers = people.loc[country.loc[people.index].eq(country.loc[customer_id]).to_numpy()]
-        qualifies = (peers.CustomerStartDate < row.CustomerStartDate) & (
-            peers.CustomerEndDate.isna() | (peers.CustomerEndDate >= row.CustomerStartDate))
-        assert not qualifies.any(), customer_id
 
 
 def test_referral_link_found_when_heavy_candidates_have_churned():
@@ -199,7 +206,8 @@ def test_referral_link_found_when_heavy_candidates_have_churned():
     end = pd.Series([pd.Timestamp("2012-01-01")] * (n - 2) + [pd.NaT, pd.NaT])
     customers = pd.DataFrame({
         "CustomerKey": range(1, n + 1), "CustomerID": range(1, n + 1),
-        "EffectiveStartDate": start, "CustomerType": "Individual",
+        "EffectiveStartDate": start, "EffectiveEndDate": pd.Timestamp("2099-12-31"),
+        "CustomerType": "Individual",
         "CustomerStartDate": start, "CustomerEndDate": end,
         "HouseholdKey": range(1, n + 1), "GeographyKey": 1,
         "CustomerBaseWeight": [1000.0] * (n - 2) + [1e-9, 1.0],
@@ -212,6 +220,27 @@ def test_referral_link_found_when_heavy_candidates_have_churned():
         out = add_referral_links(customers, profile, geography, seed)
         assert out.ReferredByCustomerID.iloc[-1] == n - 1
         assert out.ReferredByCustomerID.iloc[:-1].isna().all()
+
+
+def test_referral_exact_draws_follow_weights_and_validity():
+    from src.dimensions.customers.referrals import _exact_draws
+    day = pd.date_range("2020-01-01", periods=10).to_numpy()
+    since = day[[0, 0, 3, 6]]
+    until = day[[1, 9, 4, 9]]
+    weight = np.array([1.0, 1.0, 3.0, 1.0])
+    # Unsorted dates, each repeated: the qualifying rows differ on every date.
+    expected = {8: [1, 3], 1: [0, 1], 4: [1, 2], 5: [1]}
+    when = np.tile(day[list(expected)], 5000)
+    picks = _exact_draws(np.random.default_rng(1), since, until, weight, when)
+    for date, rows in expected.items():
+        drawn = picks[when == day[date]]
+        share = np.bincount(drawn, minlength=4) / drawn.size
+        target = np.zeros(4)
+        target[rows] = weight[rows] / weight[rows].sum()
+        assert set(drawn) == set(rows)
+        np.testing.assert_allclose(share, target, atol=0.03)
+    nobody = _exact_draws(np.random.default_rng(1), since[2:], until[2:], weight[2:], day[[5, 0]])
+    assert nobody.tolist() == [-1, -1]
 
 
 def test_referral_links_leave_other_columns_unchanged(customer_inputs):

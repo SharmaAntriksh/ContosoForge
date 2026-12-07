@@ -1720,7 +1720,7 @@ def run_customers(cfg: Dict, parquet_folder: Path):
     cust_cfg = cfg.customers
 
     version_cfg = dict(cust_cfg)
-    version_cfg["_schema_version"] = 13  # Customers.ReferredByCustomerID referral links
+    version_cfg["_schema_version"] = 14  # Referral links match household/country as of the referee start
     version_cfg["_defaults"] = {
         "seed": cfg.defaults.seed, "random": cfg.defaults.random,
         "dates": cfg.defaults.dates.model_dump(),
