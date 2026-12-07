@@ -1117,10 +1117,16 @@ class QuantityModelConfig(_Base):
 
 # -- Pricing --
 
+def _check_factor_clip(value: List[float]) -> List[float]:
+    if len(value) != 2 or not all(0 <= v < float("inf") for v in value) or max(value) <= 0:
+        raise ValueError(f"must be [min, max], two numbers >= 0 with a maximum above 0; got {value}")
+    return value
+
+
 class InflationConfig(_Base):
     annual_rate: float = 0.05
     month_volatility_sigma: float = 0.012
-    factor_clip: List[float] = [1.00, 1.30]
+    factor_clip: Annotated[List[float], AfterValidator(_check_factor_clip)] = [1.00, 1.30]
     volatility_seed: int = 123
     apply_with_scd2: bool = True
 

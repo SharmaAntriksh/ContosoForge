@@ -478,6 +478,11 @@ def _build_month_plan(
     )
 
 
+# Order numbers each chunk can always hand out per day. Eight times the average
+# is too few when the average is a handful of orders or less.
+_MIN_ORDERS_PER_CHUNK_DAY = 32
+
+
 def _design_order_id_space(date_pool, total_rows, total_chunks):
     """Design the day-based OrderNumber ID space.
 
@@ -491,7 +496,7 @@ def _design_order_id_space(date_pool, total_rows, total_chunks):
     _n_days = int(_dp.size) if _dp.size else 1
     _safety = 8.0
     per_chunk_alloc = int(ceil(total_rows / max(1, _n_days) * _safety / max(1, total_chunks)))
-    per_chunk_alloc = max(per_chunk_alloc, 1)
+    per_chunk_alloc = max(per_chunk_alloc, min(_MIN_ORDERS_PER_CHUNK_DAY, int(total_rows)), 1)
     day_stride = per_chunk_alloc * total_chunks
 
     _INT32_MAX = 2_147_483_647

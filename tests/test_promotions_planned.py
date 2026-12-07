@@ -305,7 +305,7 @@ def test_products_rebuild_cascades_to_promotions(tmp_path, monkeypatch):
     invalidated: list = []
     specs = [replace(spec, run_fn=lambda cfg, path: None) for spec in dimensions_runner.DIM_SPECS]
     monkeypatch.setattr(dimensions_runner, "DIM_SPECS", specs)
-    monkeypatch.setattr(dimensions_runner, "delete_version", invalidated.append)
+    monkeypatch.setattr(dimensions_runner, "delete_version", lambda name, folder: invalidated.append(name))
 
     dimensions_runner.generate_dimensions(AppConfig(), tmp_path, force_regenerate={"products"})
     assert "promotions" in invalidated

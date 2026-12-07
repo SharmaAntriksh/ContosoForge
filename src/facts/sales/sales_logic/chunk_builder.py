@@ -2207,6 +2207,9 @@ def build_chunk_table(
             ) if _organization_on else None,
         )
 
+        # SCD2: version-specific CustomerKey effective on each line's OrderDate.
+        customer_version_keys = _remap_customer_scd2(customer_keys_out, _order_epoch_days)
+
         _pcat = getattr(State, "product_category_key", None)
         promo_keys, promo_in_scope = assign_planned_promotions(
             order_starts=order_starts,
@@ -2214,6 +2217,7 @@ def build_chunk_table(
             order_dates=order_dates,
             channel_keys=sales_channel_key_arr,
             customer_keys=customer_keys_out,
+            customer_version_keys=customer_version_keys,
             line_category=(_pcat[prod_idx] if _pcat is not None else None),
             qty=qty,
             promo_keys_all=promo_keys_all,
@@ -2282,8 +2286,7 @@ def build_chunk_table(
         cols["OrderNumber"] = order_ids_int
         cols["OrderLineNumber"] = line_num
 
-        # SCD2: remap IsCurrent CustomerKey → version-specific CustomerKey using actual OrderDate
-        customer_keys_out = _remap_customer_scd2(customer_keys_out, _order_epoch_days)
+        customer_keys_out = customer_version_keys
 
         cols["CustomerKey"] = customer_keys_out
         cols["ProductKey"] = product_keys

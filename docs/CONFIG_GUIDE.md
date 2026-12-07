@@ -161,9 +161,11 @@ Unknown keys in either section are rejected.
 
 Set `products.supplier_assignment.enabled` to `false` to link every ProductProfile row to the `Unassigned` supplier (key `0`). This adds one row to Suppliers beyond the configured real supplier count. The unassigned row has no country or reliability score.
 
-### Services
+### Products that are not stocked
 
-Products in the Computer Setup & Service subcategory have `FulfillmentType` and `ShippingClass` `Service`, no weight or size, and no inventory rows. They still sell like other products.
+Products with `FulfillmentType` `DropShip`, `Digital` or `Service` sell like other products but never pass through a warehouse. They have no inventory rows, and their reorder point and safety stock are 0.
+
+Products in the Computer Setup & Service subcategory are services: `FulfillmentType` and `ShippingClass` are `Service`, and they have no weight or size.
 
 ---
 

@@ -5,6 +5,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from src.defaults import NOT_STOCKED_FULFILLMENT
 from src.exceptions import ValidationError
 
 from .families import family_keys, key_uniform as _base_uniform
@@ -708,6 +709,7 @@ def apply_post_merge_enrichment(df: pd.DataFrame, seed: int) -> pd.DataFrame:
     # demand and perception columns are per product (base).
     fam = family_keys(out)
     is_service = (out["FulfillmentType"] == "Service").to_numpy(dtype=bool)
+    not_stocked = out["FulfillmentType"].isin(NOT_STOCKED_FULFILLMENT).to_numpy(dtype=bool)
 
     # --- BrandTier from ListPrice (rank-based) ---
     up = pd.to_numeric(out.get("ListPrice", 0.0), errors="coerce").to_numpy(dtype=np.float64, copy=False)
@@ -798,21 +800,19 @@ def apply_post_merge_enrichment(df: pd.DataFrame, seed: int) -> pd.DataFrame:
 
     # Reorder point ~ avg daily demand x lead time. Scale the popularity-based
     # velocity (0-1) into realistic units/day so ROP lands in the tens-to-low-
-    # thousands instead of single digits (the inventory engine consumes these
-    # directly). Digital/zero-lead items collapse to the floor — they don't
-    # need replenishment.
+    # thousands instead of single digits. Products never held in stock get 0.
     _DAILY_DEMAND_MAX = 60.0  # units/day for a top-popularity product
     daily_demand = velocity_est * _DAILY_DEMAND_MAX
     lead_arr = out["LeadTimeDays"].to_numpy(dtype=np.int64, copy=False)
     u_rop = _base_uniform(b_u64, seed, 0x6A6A6A6A)[inv]
     rop_base = daily_demand * lead_arr * (0.8 + 0.4 * u_rop)
     ReorderPointUnits = np.clip(rop_base.astype("int64"), 10, 20000)
-    ReorderPointUnits = np.where(is_service, 0, ReorderPointUnits)
+    ReorderPointUnits = np.where(not_stocked, 0, ReorderPointUnits)
     out["ReorderPointUnits"] = pd.Series(ReorderPointUnits, index=out.index).astype("int32")
 
     u_ss = _base_uniform(b_u64, seed, 0x7A7A7A7A)[inv]
     SafetyStockUnits = np.clip((ReorderPointUnits * (0.2 + u_ss * 0.3)).astype("int64"), 5, 6000)
-    SafetyStockUnits = np.where(is_service, 0, SafetyStockUnits)
+    SafetyStockUnits = np.where(not_stocked, 0, SafetyStockUnits)
     out["SafetyStockUnits"] = pd.Series(SafetyStockUnits, index=out.index).astype("int32")
 
     # --- Market & Customer Perception (BrandTier-dependent) ---

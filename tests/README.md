@@ -24,6 +24,7 @@ All filenames in the table are under `tests/`. Pass the relevant files to
 |---|---|
 | Config/coercion | `test_config_loader.py`, `test_schema.py`, `test_state.py` |
 | Run order, `--clean`, `--only sales`, interrupted builds | `test_run_safety.py`, `test_version_store.py`, `test_integration.py` |
+| Tiny runs, no returns, customer tier changes | `test_run_edge_cases.py` |
 | Sales worker boundary | `test_sales_contract.py`, `test_worker_cfg_validation.py`, `test_state.py` |
 | Sales sampling / determinism | `test_sales_determinism_workers.py`, `test_sales_determinism_chunksize.py`, `test_sales_snapshot.py` |
 | CPU-independent generation / tied ranks | `test_cpu_determinism.py` (fresh processes with native and baseline NumPy CPU dispatch) |
@@ -139,9 +140,10 @@ These are different checks:
 
 Reuse `tests/sales_gen.py` (`small_config`, `run_pipeline_stage`, `load_sales`)
 for small pipeline tests. It reads the real YAML defaults, patches scale and
-paths, and supplies fixed seeds. Use temporary output/dimension directories and
-isolate `src.versioning.version_store.VERSION_DIR` when exercising versioning;
-do not overwrite the developer's dimension cache or generated datasets.
+paths, and supplies fixed seeds. Use temporary output/dimension directories; do not
+overwrite the developer's dimension cache or generated datasets. `conftest.py` keeps
+cache records out of `data/versioning`. Tests of versioning itself also point
+`src.versioning.version_store.VERSION_DIR` at a folder of their own.
 
 A behavior-preserving edit must leave stored fingerprints unchanged. When an
 intentional generation change moves output, first inspect the affected cells

@@ -19,10 +19,11 @@ models:
                                     # directional (extend over time):
                                     #   steady-growth | strong-growth | gradual-growth
                                     #   hockey-stick | decline | new-market-entry
+                                    #   slow-decline | plateau
                                     # cyclical (repeat every 10 years):
                                     #   boom-and-bust | recession-recovery | seasonal-dominant
-                                    #   plateau | volatile | double-dip
-                                    #   seasonal-with-growth | slow-decline | stagnation
+                                    #   volatile | double-dip
+                                    #   seasonal-with-growth | stagnation
   # ================================================================
   # QUANTITY — items per order (basket size)
   # ================================================================

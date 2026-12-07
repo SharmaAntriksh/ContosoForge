@@ -27,7 +27,11 @@ from src.facts.shared.writers import write_fact_table
 
 from .accumulator import InventoryAccumulator
 from .writer import _cast_snapshot_date
-from src.defaults import INVENTORY_PARALLEL_THRESHOLD as _PARALLEL_THRESHOLD, FACT_MAX_PARALLEL_CHUNKS
+from src.defaults import (
+    INVENTORY_PARALLEL_THRESHOLD as _PARALLEL_THRESHOLD,
+    FACT_MAX_PARALLEL_CHUNKS,
+    NOT_STOCKED_FULFILLMENT,
+)
 
 
 def _load_profile_abc(parquet_dims: Path) -> Optional[Dict[str, np.ndarray]]:
@@ -45,17 +49,17 @@ def _load_profile_abc(parquet_dims: Path) -> Optional[Dict[str, np.ndarray]]:
     }
 
 
-def _drop_services(demand: pd.DataFrame, parquet_dims: Path) -> pd.DataFrame:
-    """Demand without services, which are sold but never held in stock."""
+def _drop_not_stocked(demand: pd.DataFrame, parquet_dims: Path) -> pd.DataFrame:
+    """Demand for the products that pass through a warehouse."""
     pp_path = parquet_dims / "product_profile.parquet"
     if not pp_path.exists() or not {"ProductKey", "FulfillmentType"} <= set(pq.read_schema(str(pp_path)).names):
         return demand
-    services = pq.read_table(
-        str(pp_path), columns=["ProductKey"], filters=[("FulfillmentType", "=", "Service")],
+    not_stocked = pq.read_table(
+        str(pp_path), columns=["ProductKey"], filters=[("FulfillmentType", "in", NOT_STOCKED_FULFILLMENT)],
     ).column("ProductKey").to_numpy()
-    if services.size == 0:
+    if not_stocked.size == 0:
         return demand
-    return demand[~demand["ProductKey"].isin(services)].reset_index(drop=True)
+    return demand[~demand["ProductKey"].isin(not_stocked)].reset_index(drop=True)
 
 
 def _rollup_demand_to_warehouse(
@@ -293,10 +297,7 @@ def run_inventory_pipeline(
         profile_abc = _recompute_abc_from_demand(demand, profile_abc, pk_to_pid)
         _update_product_profile_abc(parquet_dims, profile_abc)
 
-    demand = _drop_services(demand, parquet_dims)
-    if demand.empty:
-        info("Inventory snapshot generation: only services were sold, skipping")
-        return None
+    demand = _drop_not_stocked(demand, parquet_dims)
     n_pairs = demand.groupby(["ProductKey", "WarehouseKey"]).ngroups
 
     result = _simulate_and_write(
@@ -351,20 +352,19 @@ def _simulate_and_write(
     product partitions reproduce the single-process rows exactly.
     """
     from .demand_driven import (
-        DemandDrivenParams, build_inputs, csv_int_columns, simulate,
+        DemandDrivenParams, build_inputs, csv_int_columns, empty_snapshot, simulate,
         snapshot_columns, subset_inputs, _demand_driven_worker_task,
     )
 
     params = DemandDrivenParams.from_cfg(cfg)
-    inputs = build_inputs(demand, parquet_dims, cfg, params)
+    inputs = build_inputs(demand, parquet_dims, cfg, params) if len(demand) else None
     cols = list(snapshot_columns(params.publish_policy_columns))
-    products = np.unique(inputs["pk"])
+    products = np.unique(inputs["pk"]) if inputs is not None else np.empty(0, dtype=np.int64)
     n_cpus = max(1, cpu_count() - 1)
     if workers is not None and workers >= 1:
         n_cpus = min(n_cpus, workers)
 
-    if n_pairs < _PARALLEL_THRESHOLD or len(products) < 2 or n_cpus < 2:
-        snapshots, diag = simulate(inputs, params)
+    def write_single(snapshots: pd.DataFrame) -> Dict[str, Any]:
         artifacts = _write_inventory(
             snapshots, inv_out, "inventory_snapshot", file_format,
             partition_by=partition_by, csv_chunk_size=write_chunk_rows,
@@ -383,6 +383,9 @@ def _simulate_and_write(
             "stockout_pct": round(stockouts / n_rows * 100, 2) if n_rows else 0.0,
             "artifacts": artifacts,
         }
+
+    if n_pairs < _PARALLEL_THRESHOLD or len(products) < 2 or n_cpus < 2:
+        return write_single(empty_snapshot(params) if inputs is None else simulate(inputs, params)[0])
 
     from src.utils.pool import PoolRunSpec, iter_imap_unordered
 
@@ -412,27 +415,30 @@ def _simulate_and_write(
         total_stockout += result["stockout_sum"]
         created_files.extend(str(path) for path in result.get("files", []))
 
-    if total_rows > 0:
-        chunk_files = sorted(inv_out.glob("inventory_chunk_*.parquet"))
-        if file_format == "deltaparquet":
-            _merge_chunks_to_delta(
-                chunk_files=chunk_files, inv_out=inv_out,
-                partition_by=partition_by or [], delete_chunks=delete_chunks,
-            )
-            try:
-                inv_out.rmdir()
-            except OSError:
-                pass
-        elif merge_enabled and file_format == "parquet":
-            _merge_inventory_chunks(
-                chunk_files=chunk_files, merged_path=inv_out / merge_file,
-                delete_chunks=delete_chunks, compression=compression,
-            )
+    if total_rows == 0:
+        # No worker wrote a file, e.g. when the dates are too short to stock anything.
+        return write_single(empty_snapshot(params))
+
+    chunk_files = sorted(inv_out.glob("inventory_chunk_*.parquet"))
+    if file_format == "deltaparquet":
+        _merge_chunks_to_delta(
+            chunk_files=chunk_files, inv_out=inv_out,
+            partition_by=partition_by or [], delete_chunks=delete_chunks,
+        )
+        try:
+            inv_out.rmdir()
+        except OSError:
+            pass
+    elif merge_enabled and file_format == "parquet":
+        _merge_inventory_chunks(
+            chunk_files=chunk_files, merged_path=inv_out / merge_file,
+            delete_chunks=delete_chunks, compression=compression,
+        )
 
     return {
         "rows": total_rows,
         "product_warehouse_pairs": n_pairs,
-        "stockout_pct": round(total_stockout / total_rows * 100, 2) if total_rows else 0.0,
+        "stockout_pct": round(total_stockout / total_rows * 100, 2),
         "chunks": len(tasks),
         "artifacts": sorted(created_files) if file_format == "csv" else [],
     }

@@ -107,6 +107,13 @@ def _load_customers(
     else:
         cust_df = cust_df_full.drop(columns=["IsCurrent"], errors="ignore")
 
+    # Tier per CustomerKey for every version: promotions use the tier on the order date.
+    customer_loyalty_tier_by_key = None
+    if "LoyaltyTierKey" in cust_df_full.columns:
+        _all_keys = _as_np(cust_df_full["CustomerKey"], np.int32)
+        customer_loyalty_tier_by_key = np.zeros(int(_all_keys.max()) + 1, dtype=np.int32)
+        customer_loyalty_tier_by_key[_all_keys] = _as_np(cust_df_full["LoyaltyTierKey"], np.int32)
+
     # Free the full DataFrame — cust_df now holds the filtered pool
     del cust_df_full
 
@@ -116,15 +123,6 @@ def _load_customers(
     if "Gender" in cust_df.columns:
         customer_gender_by_pool = (
             cust_df["Gender"].fillna("Unknown").astype(str).to_numpy(dtype=object)
-        )
-
-    customer_loyalty_tier_by_key = None
-    if "LoyaltyTierKey" in cust_df.columns:
-        customer_loyalty_tier_by_key = np.zeros(
-            int(customer_keys.max()) + 1, dtype=np.int32,
-        )
-        customer_loyalty_tier_by_key[customer_keys] = _as_np(
-            cust_df["LoyaltyTierKey"], np.int32,
         )
 
     # Segment lookups are dense by CustomerKey because the chunk builder works

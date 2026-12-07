@@ -78,5 +78,5 @@ def run_warehouses(cfg: AppConfig, parquet_folder: Path) -> None:
     # rebuild — it rewrites both files and re-stamps this version.
     from src.dimensions.stores import run_stores  # lazy: avoid an import cycle
 
-    delete_version("stores")
+    delete_version("stores", parquet_folder)
     run_stores(cfg, parquet_folder)

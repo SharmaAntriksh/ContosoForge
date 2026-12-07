@@ -245,8 +245,10 @@ def _maybe_build_returns(
 
     _task_require_cols(source_table, RETURNS_REQUIRED_DETAIL_COLS, ctx="Returns build requires")
 
+    # An empty table is still written: a run without a single return must package
+    # an empty Returns table, not fail on a missing one.
     returns_seed = chunk_seed ^ 0x5A5A_1234
-    returns_table = build_sales_returns_from_detail(
+    return build_sales_returns_from_detail(
         source_table,
         chunk_seed=returns_seed,
         cfg=returns_cfg,
@@ -257,7 +259,6 @@ def _maybe_build_returns(
             State, "product_defect_risk_by_key", None,
         ),
     )
-    return returns_table if returns_table.num_rows > 0 else None
 
 
 def build_header_from_detail(detail: pa.Table, *, validate_invariants: bool = True) -> pa.Table:

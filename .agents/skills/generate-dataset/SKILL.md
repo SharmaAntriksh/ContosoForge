@@ -90,6 +90,7 @@ for "make the charts look like X".
 | `decline` | Steady erosion | Shrinking (high churn) |
 | `new-market-entry` | Near-zero then accelerating | Very slow then ramping |
 | `slow-decline` | Gentle ~10%/yr drop | Gradual erosion |
+| `plateau` | Growth for 4 years, then flat | Growth then stable |
 
 **Cyclical presets (repeat every 10 years):**
 
@@ -99,10 +100,11 @@ for "make the charts look like X".
 | `recession-recovery` | U-shape dip | Stable (dip from orders) |
 | `seasonal-dominant` | Flat trend, strong seasonal | Flat with seasonal waves |
 | `seasonal-with-growth` | Growth + retail seasonality | Growing with seasonal waves |
-| `plateau` | Growth then flatline | Growth then stable |
 | `volatile` | Wild year-to-year swings | Flat with noise |
 | `double-dip` | Two downturns | Gradual decline |
-| `stagnation` | Perfectly flat | Perfectly flat (no churn) |
+| `stagnation` | Flat | Nearly flat (no churn) |
+
+`stagnation`, `slow-decline`, `plateau` and `seasonal-dominant` describe revenue: sales volume is lowered as prices rise, so the shape holds at any `pricing.inflation` setting. The other presets describe sales volume, and inflation adds to their revenue. Your own `year_level_factors.values` always set sales volume.
 
 Each preset bundles `year_level_factors`, `row_share_of_growth`, `noise_std`,
 `shock_probability`, `monthly_seasonality`, plus embedded `lifecycle` (acquisition,
@@ -209,7 +211,7 @@ Post-generation compaction: `python scripts/optimize_delta.py <path>` /
 
 ## Gotchas that bite during generation
 
-- **Dimension versioning:** each dim has `data/versioning/<name>.version.json`
+- **Dimension versioning:** each dim has `data/versioning/<dims folder>-<id>/<name>.version.json`
   storing a SHA-256 of its config section. Dims only regenerate when that hash
   changes, the file/parquet is missing, or `--regen-dimensions` forces it. **If a
   config edit "did nothing," the version hash probably didn't change** — force with

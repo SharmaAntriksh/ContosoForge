@@ -76,14 +76,14 @@ configurations. Evaluate any results file:
 On the stored matrix every run is inside every band except `V1` (250K sales
 rows), which is outside two:
 
-- **Coverage** 355 days, 7.2× the warehouse target (band up to 3×). At a
+- **Coverage** 360 days, 7.3× the warehouse target (band up to 3×). At a
   quarter of the reference density most stock points sell a few units a year,
   and whole-unit order-up-to levels hold about a year of stock for them.
 - **Monthly stockout rate** 1.1% (band from 3%), the other side of the same
   overstock.
 
 This is a property of thin demand, not a defect to fix in the model: coverage
-falls steadily with density (355 / 129 / 74 days at 250K / 1M / 4M rows) and
+falls steadily with density (360 / 130 / 75 days at 250K / 1M / 4M rows) and
 the 4M run is inside every band. `test_realism_tools.py` pins the two verdicts
 (`KNOWN_OUTSIDE`), so a new outside verdict fails the suite until it is
 triaged and documented here.
@@ -103,9 +103,9 @@ retired legacy models, whose figures are frozen in
 |---|---|---|---|
 | Discount rate | 6.1% (4.5–7.1%) | 9.5% (8.4–10.3%) | Spread at least half of legacy: 2.7 vs 1.8 points |
 | Within-run year range of the discount rate | 1.3 points (worst 3.3) | 4.3 points (worst 9.6) | Falls |
-| Aggregate coverage | 129 days (123–132) | 211 days (197–225) | Spread no wider than legacy: 8.5 vs 27.5 days |
-| Monthly stockout rate | 3.6% (3.4–3.9%) | 7.5% (7.1–8.1%) | Spread no wider than legacy: 0.5 vs 1.0 points |
-| `ReorderFlag` rate | 30.2% (29.7–31.0%) | 100% | |
+| Aggregate coverage | 129 days (124–132) | 211 days (197–225) | Spread no wider than legacy: 8.3 vs 27.5 days |
+| Monthly stockout rate | 3.5% (3.3–3.8%) | 7.5% (7.1–8.1%) | Spread no wider than legacy: 0.5 vs 1.0 points |
+| `ReorderFlag` rate | 30.2% (29.8–31.1%) | 100% | |
 | Gross margin | 25.2% (24.5–26.5%) | 23.0% (22.3–24.1%) | |
 | Categories meeting their margin target (of 16) | 7 (4–11) | 1 (0–3) | |
 | Return unit rate | 7.6% | 7.6% | |
@@ -131,7 +131,7 @@ sweep itself stays in the matrix (`--only` the T specs).
 | The promotions seed sets the discount rate; the base seed hardly does | Across 12 promotion schedules (base fixed) the rate spans 4.4–7.0%; across 12 base seeds (promotions fixed) 5.9–6.1% |
 | A promotion-only change leaves inventory unchanged | Every P run has the same Inventory rows, coverage and flags as `T42` |
 | Years within one run are steady | Within-run year range: median 1.3 points, worst 3.3 |
-| Coverage falls with demand per stock point | 355 / 129 / 74 days at 250K / 1M / 4M sales rows; 79–83 days with 2,500-product catalogs or a 2-year horizon at 1M rows |
+| Coverage falls with demand per stock point | 360 / 130 / 75 days at 250K / 1M / 4M sales rows; 79–84 days with 2,500-product catalogs or a 2-year horizon at 1M rows |
 | `ReorderFlag` carries signal | 30% of rows at the reference (18–38% across the monthly runs), against 100% under the retired legacy model |
 
 For the two-model comparisons behind the inventory and promotion designs, see

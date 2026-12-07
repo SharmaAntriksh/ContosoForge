@@ -51,6 +51,16 @@ class GroupSeparatorPlugin:
             self._tw.sep("─", label, bold=True)
 
 
+@pytest.fixture(scope="session", autouse=True)
+def _private_version_records(tmp_path_factory):
+    """Keep the cache records of test runs out of the project's data folder."""
+    from src.versioning import version_store
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(version_store, "VERSION_DIR", tmp_path_factory.mktemp("versions"))
+        yield
+
+
 def pytest_configure(config):
     config.pluginmanager.register(GroupSeparatorPlugin(), "group-separator")
 

@@ -42,7 +42,7 @@ def _has_policy_columns(path: Path, columns) -> bool:
 
 
 def _write_versioned(name: str, df: pd.DataFrame, path: Path, version_key: dict) -> None:
-    delete_version(name)
+    delete_version(name, path.parent)
     write_parquet_with_date32(df, path)
     save_version(name, version_key, path)
 

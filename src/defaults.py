@@ -1312,6 +1312,10 @@ def _validate_product_taxonomy_policy() -> None:
 # Supplier sectors and product certifications
 # =================================================================
 
+# FulfillmentType values that are sold but never held in a warehouse (suppliers
+# ship drop-shipped orders). Such products have no inventory or reorder point.
+NOT_STOCKED_FULFILLMENT = ("Digital", "DropShip", "Service")
+
 PRODUCT_CERTIFICATIONS: tuple[str, ...] = ("CE", "UL", "ISO", "FDA")
 
 # Supplier sector -> (certification odds in PRODUCT_CERTIFICATIONS order, subcategories).

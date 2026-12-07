@@ -457,8 +457,8 @@ RETURN
 **Is there anything to clear?** A product past its threshold has three
 possible inventory states at the as-of snapshot: stock on hand, an Inventory
 record with zero on hand, or no Inventory record at all (C-class or short
-history, never stocked). At seed 42 on 2025-12-31 only 34% of flagged products
-have stock; the other 66% have no Inventory record. A clearance *candidate*
+history, never stocked). At seed 42 on 2025-12-31 only 35% of flagged products
+have stock; the other 65% have no Inventory record. A clearance *candidate*
 needs stock:
 
 ```DAX
@@ -547,7 +547,7 @@ defined in [Analytical semantics](ANALYTICAL_SEMANTICS.md#coverage):
 
 | Metric | Use | Seed 42, full catalog |
 |---|---|---|
-| Aggregate coverage | Run-level realism | 129 days |
+| Aggregate coverage | Run-level realism | 130 days |
 | Subcategory coverage (below) | Compare with `TargetStockCoverageDays` | median 110 days at the last snapshot |
 | Product-warehouse coverage | Diagnose slow movers | median 157 days |
 
@@ -628,8 +628,8 @@ VAR Months = DISTINCTCOUNT ( Inventory[SnapshotDate] )
 RETURN DIVIDE ( [Inventory COGS], [Average Inventory Value] ) * DIVIDE ( 12, Months )
 ```
 
-At seed 42 the median warehouse's financial turnover is 1.34 against a unit
-turnover of 1.30: the stock on hand and the units sold cost about the same per
+At seed 42 the median warehouse's financial turnover is 1.27 against a unit
+turnover of 1.26: the stock on hand and the units sold cost about the same per
 unit, on average.
 `Products[UnitCost]` is the dimension's cost; use the month's posted
 `Sales[UnitCost]` if cost history matters.

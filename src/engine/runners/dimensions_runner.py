@@ -582,7 +582,7 @@ def generate_dimensions(
                 f.unlink()
 
         for n in sorted(force_set):
-            delete_version(n)
+            delete_version(n, parquet_dims_folder)
 
     regenerated: Dict[str, bool] = {}
 
@@ -616,7 +616,7 @@ def generate_dimensions(
                 # matching warehouses and their version.
                 for dep in sorted(dependents[spec.name]):
                     if (spec.name, dep) != ("stores", "warehouses"):
-                        delete_version(dep)
+                        delete_version(dep, parquet_dims_folder)
 
         # stores co-produces warehouses.parquet in its single write (WarehouseKey
         # stamped inline), so a stores regen already refreshed the warehouse
@@ -638,7 +638,7 @@ def generate_dimensions(
             if not any(regenerated.get(dep) for dep in spec.deps):
                 continue
             info(f"{spec.name} re-running: an upstream dependency regenerated")
-            delete_version(spec.name)
+            delete_version(spec.name, parquet_dims_folder)
             cfg_run = _cfg_for_dimension(cfg, spec.cfg_key)
             if spec.inject_global_dates:
                 _inject_global_dates(cfg_run, spec.cfg_key, global_dates)

@@ -43,6 +43,7 @@ def assign_planned_promotions(
     promo_audience_group=None,
     promo_salience_all=None,
     precedence="tiers",
+    customer_version_keys=None,
     customer_loyalty_tier_by_key=None,
     customer_start_day_by_key=None,
     customer_new_promo_end_by_key=None,
@@ -60,6 +61,9 @@ def assign_planned_promotions(
     (``deepest``) or any (``salience``), then a salience-weighted pick hashed
     on ``OrderNumber``. Every draw is counter-based, so the result is a pure
     function of the order and independent of chunk/worker layout.
+
+    ``customer_version_keys`` are the customer rows valid on the order date
+    (default ``customer_keys``); the loyalty tier is read from them.
 
     Lines must be grouped by order (``order_starts`` marks line 1). Returns
     ``(keys, in_scope)``: the per-line PromotionKey (the order's key on every
@@ -142,8 +146,9 @@ def assign_planned_promotions(
     new = np.zeros(first.size, dtype=bool)
     if ck is not None and customer_loyalty_tier_by_key is not None:
         lt = np.asarray(customer_loyalty_tier_by_key, dtype=np.int32)
-        ok = (ck >= 0) & (ck < len(lt))
-        loyal[ok] = lt[ck[ok]] > 0
+        vk = ck if customer_version_keys is None else np.asarray(customer_version_keys, dtype=np.int64)[first]
+        ok = (vk >= 0) & (vk < len(lt))
+        loyal[ok] = lt[vk[ok]] > 0
     if ck is not None and customer_start_day_by_key is not None and customer_new_promo_end_by_key is not None:
         st = np.asarray(customer_start_day_by_key, dtype=np.int64)
         en = np.asarray(customer_new_promo_end_by_key, dtype=np.int64)

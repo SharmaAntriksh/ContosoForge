@@ -265,7 +265,7 @@ def test_dependents_lose_their_version_as_soon_as_upstream_changes(tmp_path, mon
         raise KeyboardInterrupt
 
     runs = {"geography": write, "customers": stop}
-    monkeypatch.setattr(dimensions_runner, "delete_version", dropped.append)
+    monkeypatch.setattr(dimensions_runner, "delete_version", lambda name, folder: dropped.append(name))
     monkeypatch.setattr(dimensions_runner, "DIM_SPECS", [
         replace(s, run_fn=runs.get(s.name, lambda cfg, folder: None))
         for s in dimensions_runner.DIM_SPECS
@@ -282,6 +282,34 @@ def test_changed_hash_drops_the_old_version(tmp_path, versions):
     version_store.save_version("x", {"v": "A"}, out)
     assert version_store.should_regenerate("x", {"v": "B"}, out)
     assert version_store.should_regenerate("x", {"v": "A"}, out)
+
+
+def test_each_dimension_folder_has_its_own_record(tmp_path, versions):
+    """Config A, then B with another folder and setting, then A with B's setting."""
+    a, b = tmp_path / "a" / "x.parquet", tmp_path / "b" / "x.parquet"
+    for path, setting in ((a, "A"), (b, "B")):
+        path.parent.mkdir()
+        path.write_bytes(b"data")
+        version_store.save_version("x", {"v": setting}, path)
+    assert not version_store.should_regenerate("x", {"v": "A"}, a)
+    assert not version_store.should_regenerate("x", {"v": "B"}, b)
+    assert version_store.should_regenerate("x", {"v": "B"}, a)
+
+
+def test_second_config_does_not_reuse_outdated_dimensions(ws, tmp_path):
+    ws.run(only="dimensions")
+    old = ws.table("stores")
+
+    first_folder = ws.cfg["sales"]["parquet_folder"]
+    ws.cfg["sales"]["parquet_folder"] = str(tmp_path / "other_dims")
+    ws.cfg["defaults"]["seed"] = 7
+    ws.run(only="dimensions")
+    expected = pd.read_parquet(tmp_path / "other_dims" / "stores.parquet")
+    assert not old.equals(expected)
+
+    ws.cfg["sales"]["parquet_folder"] = first_folder
+    ws.run(only="dimensions")
+    pd.testing.assert_frame_equal(ws.table("stores"), expected)
 
 
 # ---------------------------------------------------------------------------

@@ -462,7 +462,7 @@ def simulate(inputs: Dict[str, Any], params: DemandDrivenParams) -> Tuple[pd.Dat
     n, R = route.shape
     diag = {"transferred": 0, "exited": 0}
     if n == 0 or T == 0:
-        return _empty(params), diag
+        return empty_snapshot(params), diag
 
     # ---- stock points: unique (product, stocking warehouse) over all reviews
     pk = inputs["pk"]
@@ -471,7 +471,7 @@ def simulate(inputs: Dict[str, Any], params: DemandDrivenParams) -> Tuple[pd.Dat
     keys = np.unique(np.stack([sp_pk_all[valid], route[valid]], axis=1), axis=0) if valid.any() else np.zeros((0, 2), np.int64)
     n_sp = len(keys)
     if n_sp == 0:
-        return _empty(params), diag
+        return empty_snapshot(params), diag
     sp_pk = keys[:, 0].astype(np.int64)
     sp_wk = keys[:, 1].astype(np.int64)
     sp_key = sp_pk * 100_000 + sp_wk
@@ -718,7 +718,7 @@ def simulate(inputs: Dict[str, Any], params: DemandDrivenParams) -> Tuple[pd.Dat
 
     ri, ci = np.nonzero(o_active)
     if ri.size == 0:
-        return _empty(params), diag
+        return empty_snapshot(params), diag
     years = abs_month // 12
     months = abs_month % 12 + 1
     dates = pd.to_datetime(pd.DataFrame({"year": years, "month": months, "day": 1}))
@@ -794,8 +794,12 @@ def aggregate_quarterly(df: pd.DataFrame) -> pd.DataFrame:
     return agg[list(BASE_COLUMNS + POLICY_COLUMNS)]
 
 
-def _empty(params: DemandDrivenParams) -> pd.DataFrame:
-    return pd.DataFrame(columns=list(snapshot_columns(params.publish_policy_columns)))
+def empty_snapshot(params: DemandDrivenParams) -> pd.DataFrame:
+    """No rows, but typed like a real snapshot: writers reject untyped columns."""
+    dtypes = {"SnapshotDate": "datetime64[ns]", "ReorderFlag": bool, "StockoutFlag": bool}
+    return pd.DataFrame({
+        c: pd.Series(dtype=dtypes.get(c, np.int32)) for c in snapshot_columns(params.publish_policy_columns)
+    })
 
 
 def compute_demand_driven_snapshots(
@@ -804,7 +808,7 @@ def compute_demand_driven_snapshots(
     """Single-process entry point: build inputs and simulate every product."""
     params = params or DemandDrivenParams.from_cfg(cfg)
     if demand.empty:
-        return _empty(params)
+        return empty_snapshot(params)
     inputs = build_inputs(demand, parquet_dims, cfg, params)
     df, _ = simulate(inputs, params)
     return df

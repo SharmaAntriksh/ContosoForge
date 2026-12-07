@@ -134,7 +134,8 @@ Joining raw events repeats sold revenue and quantity on multi-event lines.
   than nominal when minimum-net-price or margin constraints cap the discount.
 - Date, product/category, channel, loyalty, and exact new-customer-window rules
   are eligibility constraints; promotion salience affects selection among
-  eligible promotions only.
+  eligible promotions only. Loyalty offers need a tier on the order date, also
+  when customer history changes the tier later.
 - `Promotions.PromotionCategory` is the channel scope: `Store` (physical
   channels), `Online` (digital channels) and `Region` (all channels).
 
@@ -191,7 +192,8 @@ the stored values are in [realism results](realism/README.md).
 ### Grain, dates and additivity
 
 - One row per `(ProductKey, WarehouseKey, SnapshotDate)` for **stock points**:
-  the warehouse where a product is stocked. Each January (and in the first
+  the warehouse where a product is stocked. Drop-shipped, digital and service
+  products (`ProductProfile.FulfillmentType`) are never stocked. Each January (and in the first
   month) a product-warehouse pair that sold under
   `inventory.stocking.pool_below_units_per_month` over the trailing 12 months
   is served from its continent's hub (the largest warehouse), so the hub's
@@ -199,7 +201,7 @@ the stored values are in [realism results](realism/README.md).
   has demand in `stocking.activation_demand_months` (3) of the last 12 months,
   and products leave when they fall outside `inventory.abc_filter` (A and B by
   default) at a review. ABC classes are ranked each review from demand observed
-  so far. At the reference: 879,630 rows over 33,336 stock points.
+  so far. At the reference: 816,493 rows over 30,012 stock points.
 - `SnapshotDate` is the **first day of the snapshot period** (the month, or the
   quarter at quarterly grain). It labels the period; it is not an as-of date.
 - **Balances** are at the period end: `QuantityOnHand`, `QuantityOnOrder`,
@@ -285,7 +287,7 @@ and the sold mix have different cost profiles.
 
 | Metric | Definition | Reference | Use |
 |---|---|---|---|
-| Aggregate coverage | Σ `QuantityOnHand` ÷ (Σ `QuantitySold` ÷ days per period), over all rows | 129 days | Run-level realism; compare runs |
+| Aggregate coverage | Σ `QuantityOnHand` ÷ (Σ `QuantitySold` ÷ days per period), over all rows | 130 days | Run-level realism; compare runs |
 | Subcategory coverage | Subcategory on hand at a snapshot ÷ average daily units sold over the three snapshot months ending there | Median 110 days at the last snapshot (83 stocked subcategories) | Compare with `ProductSubcategory.TargetStockCoverageDays` |
 | Product-warehouse coverage | Per stock point, mean on hand ÷ mean daily units sold | Median 157 days | Diagnose slow movers |
 
@@ -293,7 +295,7 @@ All three take stock and demand from Inventory, so products, locations and
 periods match (see the taxonomy measurement rules below). Coverage is a
 point-in-time ratio in days; it is not the reciprocal of turnover except in a
 steady state. Coverage falls as demand per stock point grows: across the
-sensitivity matrix it is 355 days at 250K sales rows, 129 at 1M and 74 at 4M,
+sensitivity matrix it is 360 days at 250K sales rows, 130 at 1M and 75 at 4M,
 because whole-unit order-up-to levels hold months of stock for a product that
 sells a few units a year.
 
@@ -369,9 +371,9 @@ Measurement rules:
 
   | State | Meaning | Share of flagged products, seed 42 at 2025-12-31 |
   |---|---|---|
-  | Stock on hand | `QuantityOnHand > 0` at the snapshot | 34% |
+  | Stock on hand | `QuantityOnHand > 0` at the snapshot | 35% |
   | Zero on hand | An Inventory record with `QuantityOnHand = 0` | 0% |
-  | No Inventory record | Never stocked: outside `abc_filter` (C-class) or never active (demand in fewer than 3 of the trailing 12 months) | 66% |
+  | No Inventory record | Never stocked: drop-shipped, digital or a service, outside `abc_filter` (C-class), or never active (demand in fewer than 3 of the trailing 12 months) | 65% |
 
   A clearance *candidate* is a product that sold before, is past its
   `NoSaleClearanceDays`, and has stock on hand at the as-of snapshot. Because
@@ -397,7 +399,7 @@ seeds 1–12 in `docs/realism/results/sensitivity_matrix.jsonl`.
 | Lines over the discount cap, highest category | 13.3% (Health & Beauty) | |
 | Subcategories over the return threshold, full period (per sale year) | 10 of 85 (14–20) | |
 | Subcategories meeting the assortment target | 41 of 85 | |
-| Stocked subcategories over the coverage target, December 2021 → 2025 | 40/84, 76/84, 61/83, 17/83, 19/83 | |
+| Stocked subcategories over the coverage target, December 2021 → 2025 | 38/83, 76/83, 60/83, 19/83, 19/83 | |
 | Sold products past their clearance threshold at 2025-12-31 | 6.7% | 6.5% (6.2–6.8%) |
 
 Margin attainment is measured on nominal amounts summed across currencies (see

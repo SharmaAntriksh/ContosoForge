@@ -29,6 +29,9 @@ import copy
 from collections.abc import Mapping
 from typing import Any, Dict, List, Optional
 
+import numpy as np
+import pandas as pd
+
 from src.engine.config.config_schema import CustomersDemandConfig, MacroDemandConfig
 from src.exceptions import ConfigError
 from src.utils.config_merge import pydantic_to_explicit_dict, deep_merge
@@ -423,6 +426,7 @@ _TREND_PRESETS: Dict[str, Dict[str, Any]] = {
     # seasonal-dominant — Nearly flat trend, strong seasonal swings.
     #                     THIS is the only preset where seasonality
     #                     IS the story. ~2x peak-to-trough ratio.
+    #                     The factors are revenue (see _REVENUE_TRENDS).
     # ------------------------------------------------------------------
     "seasonal-dominant": {
         "base_level": 1.0,
@@ -472,22 +476,21 @@ _TREND_PRESETS: Dict[str, Dict[str, Any]] = {
     },
 
     # ------------------------------------------------------------------
-    # plateau — Growth for 4 years, then revenue flatlines.
-    #           Plateau-phase factors DECLINE to offset inflation so
-    #           revenue stays flat rather than drifting up.
+    # plateau — Growth for 4 years, then revenue flatlines: the factors
+    #           are revenue (see _REVENUE_TRENDS).
     # ------------------------------------------------------------------
     "plateau": {
         "base_level": 1.0,
         "yearly_growth": 0.0,
         "year_level_factors": {
-            "mode": "repeat",
-            "values": [1.0, 1.18, 1.40, 1.65, 1.51, 1.37, 1.24, 1.13, 1.03, 0.93],
+            "mode": "once",
+            "values": [1.0, 1.30, 1.60, 1.95, 1.95, 1.95, 1.95, 1.95, 1.95, 1.95],
         },
         "monthly_seasonality": "flat",
         "noise_std": 0.05,
         "shock_probability": 0.05,
         "shock_impact": [-0.12, 0.08],
-        "row_share_of_growth": 0.70,
+        "row_share_of_growth": 1.0,
         "early_month_cap": {
             "enabled": True,
             "max_rows_per_customer": 25,
@@ -716,14 +719,16 @@ _TREND_PRESETS: Dict[str, Dict[str, Any]] = {
     # ------------------------------------------------------------------
     # slow-decline — Gentle, steady erosion over time. Softer than
     #                "decline" — more like a brand slowly losing relevance
-    #                rather than collapsing. ~10%/yr revenue drop.
+    #                rather than collapsing. ~10%/yr revenue drop: the
+    #                factors are revenue (see _REVENUE_TRENDS).
     # ------------------------------------------------------------------
     "slow-decline": {
         "base_level": 1.0,
         "yearly_growth": 0.0,
         "year_level_factors": {
-            "mode": "repeat",
-            "values": [1.0, 0.91, 0.83, 0.75, 0.68, 0.62, 0.56, 0.51, 0.47, 0.42],
+            "mode": "once",
+            "values": [1.0, 0.90, 0.81, 0.73, 0.66, 0.59, 0.53, 0.48, 0.43, 0.39,
+                        0.35, 0.31, 0.28, 0.25, 0.23, 0.21, 0.19, 0.17, 0.15, 0.14],
         },
         "monthly_seasonality": "flat",
         "noise_std": 0.04,
@@ -759,10 +764,8 @@ _TREND_PRESETS: Dict[str, Dict[str, Any]] = {
     },
 
     # ------------------------------------------------------------------
-    # stagnation — Truly flat revenue from day one. Factors stay at 1.0
-    #              because inflation naturally offsets the baseline demand
-    #              decay from customer lifecycle churn, producing flat
-    #              revenue. No growth, no decline.
+    # stagnation — Truly flat revenue from day one. No growth, no decline:
+    #              the factors are revenue (see _REVENUE_TRENDS).
     # ------------------------------------------------------------------
     "stagnation": {
         "base_level": 1.0,
@@ -803,6 +806,14 @@ _TREND_PRESETS: Dict[str, Dict[str, Any]] = {
 }
 
 VALID_TRENDS = frozenset(_TREND_PRESETS.keys())
+
+# Presets whose year_level_factors state revenue, not sales volume. Resolving one
+# divides them by the configured price inflation, so revenue has the stated shape
+# at any inflation setting. The other presets have volume factors.
+# The number of years is fixed for normal date ranges: the temporal mix reads the
+# whole list, so a later end date must not change it.
+_REVENUE_TRENDS = frozenset({"plateau", "seasonal-dominant", "slow-decline", "stagnation"})
+_MIN_REVENUE_TREND_YEARS = 30
 
 # Backward compatibility: map deprecated customers.profile names to trend presets.
 _PROFILE_TO_TREND: Dict[str, Optional[str]] = {
@@ -865,6 +876,45 @@ def _apply_first_year_pct(fyr: float, lifecycle: dict, demand: CustomersDemandCo
 
     demand.new_customer_share = round(0.04 + remaining * 0.12, 3)
     demand.max_new_fraction_per_month = round(0.02 + remaining * 0.06, 3)
+
+
+def _dataset_months(cfg) -> int:
+    """Calendar months in the configured date range, or 0 without one."""
+    dates = getattr(getattr(cfg, "defaults", None), "dates", None)
+    if dates is None or not dates.start or not dates.end:
+        return 0
+    start, end = pd.Timestamp(dates.start), pd.Timestamp(dates.end)
+    return (end.year - start.year) * 12 + end.month - start.month + 1
+
+
+def _sales_prices_inflate(inflation, cfg) -> bool:
+    """Whether sales apply *inflation*. With product price history they do not."""
+    if inflation is None or not inflation.apply_with_scd2:
+        return False
+    scd2 = getattr(getattr(cfg, "products", None), "scd2", None)
+    has_history = (
+        scd2 is not None and scd2.enabled
+        and scd2.max_versions > 1 and scd2.revision_probability > 0 and scd2.price_drift > 0
+        and _dataset_months(cfg) > scd2.revision_frequency
+    )
+    return not has_history
+
+
+def _volume_factors(revenue_factors: dict, inflation, n_years: int) -> dict:
+    """Yearly sales volume that gives *revenue_factors* under price inflation."""
+    values = np.asarray(revenue_factors["values"], dtype=np.float64)
+    years = np.arange(n_years)
+    if revenue_factors["mode"] == "repeat":
+        revenue = values[years % values.size]
+    else:
+        revenue = values[np.minimum(years, values.size - 1)]
+
+    lo, hi = sorted(float(v) for v in inflation.factor_clip)
+    months = np.arange(n_years * 12)
+    rate = float(np.clip(float(inflation.annual_rate), -0.5, 2.0))  # as in the pricing pipeline
+    price = np.clip((1.0 + rate) ** (months / 12.0), lo, hi)
+    price = price.reshape(-1, 12).mean(axis=1)
+    return {"mode": "once", "values": (revenue * price[0] / price).tolist()}
 
 
 # ================================================================
@@ -948,6 +998,15 @@ def resolve_trend_preset(
 
     # Resolve seasonality to a concrete 12-value list
     preset["monthly_seasonality"] = _resolve_seasonality(preset, overrides)
+
+    own_factors = overrides.get("year_level_factors") or {}
+    if trend_name in _REVENUE_TRENDS and not {"values", "factor_values"} & set(own_factors):
+        inflation = getattr(getattr(models_cfg, "pricing", None), "inflation", None)
+        if _sales_prices_inflate(inflation, cfg):
+            preset["year_level_factors"] = _volume_factors(
+                {**preset["year_level_factors"], **own_factors}, inflation,
+                max(_MIN_REVENUE_TREND_YEARS, -(-_dataset_months(cfg) // 12)),
+            )
 
     # Remove intermediate keys not part of MacroDemandConfig fields
     overrides.pop("trend", None)

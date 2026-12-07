@@ -566,8 +566,8 @@ def _check_product_pricing(pricing: Mapping, *, simple: bool) -> None:
     label = "products.price_range" if simple else "products.pricing.base min/max_unit_price:"
     if low is not None and low < 0:
         raise ConfigError(f"{label} minimum must be >= 0, got {low}")
-    if low is not None and high is not None and high <= low:
-        raise ConfigError(f"{label} maximum ({high}) must be > minimum ({low})")
+    if high is not None and high <= (low or 0.0):
+        raise ConfigError(f"{label} maximum ({high}) must be > minimum ({low or 0})")
 
     low, high = read(cost, "cost", "min_margin_pct"), read(cost, "cost", "max_margin_pct")
     label = "products.margin_range" if simple else "products.pricing.cost min/max_margin_pct:"

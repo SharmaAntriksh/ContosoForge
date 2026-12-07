@@ -18,8 +18,9 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from src.engine.config.config_schema import MacroDemandConfig  # noqa: E402
-from src.exceptions import SalesError  # noqa: E402
+from src.engine.config.config_schema import MacroDemandConfig, ModelsInnerConfig  # noqa: E402
+from src.engine.runners.pipeline_runner import load_run_config  # noqa: E402
+from src.exceptions import ConfigError, SalesError  # noqa: E402
 from src.facts.sales.prep.temporal_mix_plan import (  # noqa: E402
     TEMPORAL_MIX_LAYER_INTENSITY,
 )
@@ -28,7 +29,7 @@ from src.facts.sales.sales_models.temporal_mix_diagnostics import (  # noqa: E40
     RankPersistenceMetrics,
     rank_persistence_metrics,
 )
-from src.utils.trend_presets import get_trend_defaults  # noqa: E402
+from src.utils.trend_presets import resolve_trend_preset  # noqa: E402
 
 
 _TREND_FAMILIES = (
@@ -54,13 +55,26 @@ class AxisObservation:
     years: np.ndarray
 
 
-def _resolved_trend(name: str) -> MacroDemandConfig:
-    raw = get_trend_defaults(name)
-    raw.pop("lifecycle", None)
-    raw.pop("customers", None)
-    if isinstance(raw.get("monthly_seasonality"), str):
-        raw.pop("monthly_seasonality")
-    return MacroDemandConfig.model_validate(raw)
+def _run_config(dataset: Path):
+    """The dataset's own settings, or the project's if those cannot be used."""
+    try:
+        folder = dataset / "config"
+        return load_run_config(str(folder / "config.yaml"), str(folder / "models.yaml"))
+    except (ConfigError, OSError, ValueError):
+        print("The dataset's settings are missing or from another version; using the project's settings.")
+        return load_run_config(str(REPO_ROOT / "config.yaml"), str(REPO_ROOT / "models.yaml"))
+
+
+def _resolved_trends(dataset: Path) -> dict[str, MacroDemandConfig]:
+    """The trends as a run with the dataset's settings would use them."""
+    cfg, run_models = _run_config(dataset)
+    trends = {}
+    for name in _TREND_FAMILIES:
+        models = ModelsInnerConfig.model_validate({"macro_demand": {"trend": name}})
+        models.pricing = run_models.pricing
+        resolve_trend_preset(models, cfg=cfg)
+        trends[name] = models.macro_demand
+    return trends
 
 
 def _load_sales_axes(dataset: Path) -> tuple[dict[str, AxisObservation], pd.Series]:
@@ -149,7 +163,7 @@ def _projected_metrics(
     axis: str,
     observation: AxisObservation,
     monthly_totals: pd.Series,
-    trend_name: str,
+    trend: MacroDemandConfig,
     seed: int,
 ) -> RankPersistenceMetrics:
     baseline = observation.annual_values.sum(axis=0)
@@ -163,7 +177,7 @@ def _projected_metrics(
         names,
         baseline,
         len(monthly_totals),
-        _resolved_trend(trend_name),
+        trend,
         seed,
         intensity_scale=_AXIS_INTENSITY[axis],
     )
@@ -198,6 +212,8 @@ def main() -> int:
     dataset = args.dataset.expanduser().resolve()
     observations, monthly_totals = _load_sales_axes(dataset)
 
+    trends = _resolved_trends(dataset)
+
     print(f"Dataset: {dataset}")
     print(
         f"Window: {monthly_totals.index.min()} to {monthly_totals.index.max()} "
@@ -211,12 +227,12 @@ def main() -> int:
         )
         print(f"\n{axis} ({len(observation.names)} entities)")
         print(f"  observed       {_format_metrics(actual)}")
-        for trend_name in _TREND_FAMILIES:
+        for trend_name, trend in trends.items():
             projected = _projected_metrics(
                 axis,
                 observation,
                 monthly_totals,
-                trend_name,
+                trend,
                 args.seed,
             )
             print(f"  {trend_name:14} {_format_metrics(projected)}")

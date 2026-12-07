@@ -20,7 +20,7 @@ from src.dimensions.products.suppliers import generate_suppliers_table, run_supp
 from src.engine.config.config import build_product_pricing, drop_duplicate_pricing, load_config
 from src.engine.config.config_schema import AppConfig
 from src.exceptions import ConfigError
-from src.facts.inventory.runner import _drop_services
+from src.facts.inventory.runner import _drop_not_stocked
 from src.facts.sales.sales_models import pricing_pipeline as pp
 
 CATALOG = "data/contoso_products/products.parquet"
@@ -230,12 +230,18 @@ def test_services_are_not_goods(catalog):
     assert (catalog["FulfillmentType"] == "Service").sum() == len(services)
 
 
-def test_services_are_never_in_stock(tmp_path):
-    demand = pd.DataFrame({"ProductKey": [1, 2, 3, 2], "QuantitySold": 1})
-    assert _drop_services(demand, tmp_path) is demand
-    pd.DataFrame({"ProductKey": [1, 2, 3], "FulfillmentType": ["Stocked", "Service", "3PL"]}).to_parquet(
-        tmp_path / "product_profile.parquet")
-    assert _drop_services(demand, tmp_path)["ProductKey"].tolist() == [1, 3]
+def test_products_that_skip_the_warehouse_are_never_in_stock(catalog, tmp_path):
+    demand = pd.DataFrame({"ProductKey": [1, 2, 3, 4, 5, 2], "QuantitySold": 1})
+    assert _drop_not_stocked(demand, tmp_path) is demand
+    pd.DataFrame({
+        "ProductKey": [1, 2, 3, 4, 5], "FulfillmentType": ["Stocked", "Service", "3PL", "DropShip", "Digital"],
+    }).to_parquet(tmp_path / "product_profile.parquet")
+    assert _drop_not_stocked(demand, tmp_path)["ProductKey"].tolist() == [1, 3]
+
+    stocked = catalog["FulfillmentType"].isin(["Stocked", "3PL"])
+    assert 0.8 < stocked.mean() < 0.95
+    for col in ("ReorderPointUnits", "SafetyStockUnits"):
+        assert (catalog.loc[stocked, col] > 0).all() and (catalog.loc[~stocked, col] == 0).all(), col
 
 
 def test_certifications_fit_the_product(catalog):
@@ -292,6 +298,7 @@ def _config_file(tmp_path, **sections):
     ({"price_range": [50, 10]}, "price_range"),
     ({"price_range": [1, float("nan")]}, "price_range"),
     ({"pricing": {"base": {"value_scale": 0}}}, "value_scale"),
+    ({"pricing": {"base": {"max_unit_price": 0}}}, "max_unit_price"),
     ({"pricing": {"cost": {"min_margin_pct": 0.4, "max_margin_pct": 0.2}}}, "max_margin_pct"),
     ({"pricing": {"brand_normalization": True}}, "brand_normalization must be a mapping"),
 ])

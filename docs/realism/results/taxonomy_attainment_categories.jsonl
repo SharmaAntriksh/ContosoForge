@@ -28,7 +28,7 @@
 {"name": "T02", "model": "current", "seed": 2, "CategoryKey": 12, "Category": "Home & Furniture", "gm": 0.2698270584655905, "TargetGrossMarginPct": 0.26, "over_cap_share": 0.013967730538216936, "MaxDiscountPct": 0.3}
 {"name": "T02", "model": "current", "seed": 2, "CategoryKey": 13, "Category": "Sports & Outdoors", "gm": 0.2715591283338771, "TargetGrossMarginPct": 0.25, "over_cap_share": 0.0031982063667386536, "MaxDiscountPct": 0.35}
 {"name": "T02", "model": "current", "seed": 2, "CategoryKey": 14, "Category": "Office & Stationery", "gm": 0.2626306740015343, "TargetGrossMarginPct": 0.27, "over_cap_share": 0.030725903423833936, "MaxDiscountPct": 0.25}
-{"name": "T02", "model": "current", "seed": 2, "CategoryKey": 15, "Category": "Garden & Outdoor Living", "gm": 0.275429902791699, "TargetGrossMarginPct": 0.25, "over_cap_share": 0.0037919041638489036, "MaxDiscountPct": 0.35}
+{"name": "T02", "model": "current", "seed": 2, "CategoryKey": 15, "Category": "Garden & Outdoor Living", "gm": 0.2754300751371629, "TargetGrossMarginPct": 0.25, "over_cap_share": 0.0037919041638489036, "MaxDiscountPct": 0.35}
 {"name": "T02", "model": "current", "seed": 2, "CategoryKey": 16, "Category": "Automotive", "gm": 0.25495531853917497, "TargetGrossMarginPct": 0.26, "over_cap_share": 0.011104742799828055, "MaxDiscountPct": 0.3}
 {"name": "T03", "model": "current", "seed": 3, "CategoryKey": 1, "Category": "Audio", "gm": 0.255607679932498, "TargetGrossMarginPct": 0.26, "over_cap_share": 0.026027397260273973, "MaxDiscountPct": 0.3}
 {"name": "T03", "model": "current", "seed": 3, "CategoryKey": 2, "Category": "TV and Video", "gm": 0.22732762212578494, "TargetGrossMarginPct": 0.25, "over_cap_share": 0.025244905759056985, "MaxDiscountPct": 0.3}
@@ -56,7 +56,7 @@
 {"name": "T04", "model": "current", "seed": 4, "CategoryKey": 8, "Category": "Home Appliances", "gm": 0.27423770493934174, "TargetGrossMarginPct": 0.25, "over_cap_share": 0.028064284000959464, "MaxDiscountPct": 0.3}
 {"name": "T04", "model": "current", "seed": 4, "CategoryKey": 9, "Category": "Clothing & Apparel", "gm": 0.2545575616030823, "TargetGrossMarginPct": 0.28, "over_cap_share": 0.0, "MaxDiscountPct": 0.4}
 {"name": "T04", "model": "current", "seed": 4, "CategoryKey": 10, "Category": "Food & Beverage", "gm": 0.2600916022042902, "TargetGrossMarginPct": 0.27, "over_cap_share": 0.10078727882142022, "MaxDiscountPct": 0.2}
-{"name": "T04", "model": "current", "seed": 4, "CategoryKey": 11, "Category": "Health & Beauty", "gm": 0.271428732880872, "TargetGrossMarginPct": 0.28, "over_cap_share": 0.04108172011230974, "MaxDiscountPct": 0.25}
+{"name": "T04", "model": "current", "seed": 4, "CategoryKey": 11, "Category": "Health & Beauty", "gm": 0.2714291445489527, "TargetGrossMarginPct": 0.28, "over_cap_share": 0.04108172011230974, "MaxDiscountPct": 0.25}
 {"name": "T04", "model": "current", "seed": 4, "CategoryKey": 12, "Category": "Home & Furniture", "gm": 0.2306008042277744, "TargetGrossMarginPct": 0.26, "over_cap_share": 0.03885468959407582, "MaxDiscountPct": 0.3}
 {"name": "T04", "model": "current", "seed": 4, "CategoryKey": 13, "Category": "Sports & Outdoors", "gm": 0.2634504497445902, "TargetGrossMarginPct": 0.25, "over_cap_share": 0.01113583875708587, "MaxDiscountPct": 0.35}
 {"name": "T04", "model": "current", "seed": 4, "CategoryKey": 14, "Category": "Office & Stationery", "gm": 0.2672108304077495, "TargetGrossMarginPct": 0.27, "over_cap_share": 0.03604198089492207, "MaxDiscountPct": 0.25}
@@ -128,7 +128,7 @@
 {"name": "T08", "model": "current", "seed": 8, "CategoryKey": 16, "Category": "Automotive", "gm": 0.2447870273492544, "TargetGrossMarginPct": 0.26, "over_cap_share": 0.004816824966078697, "MaxDiscountPct": 0.3}
 {"name": "T09", "model": "current", "seed": 9, "CategoryKey": 1, "Category": "Audio", "gm": 0.2520219843113801, "TargetGrossMarginPct": 0.26, "over_cap_share": 0.03324795666998385, "MaxDiscountPct": 0.3}
 {"name": "T09", "model": "current", "seed": 9, "CategoryKey": 2, "Category": "TV and Video", "gm": 0.23860268216398306, "TargetGrossMarginPct": 0.25, "over_cap_share": 0.033880053015241884, "MaxDiscountPct": 0.3}
-{"name": "T09", "model": "current", "seed": 9, "CategoryKey": 3, "Category": "Computers", "gm": 0.24694704174707516, "TargetGrossMarginPct": 0.24, "over_cap_share": 0.07166642948626725, "MaxDiscountPct": 0.25}
+{"name": "T09", "model": "current", "seed": 9, "CategoryKey": 3, "Category": "Computers", "gm": 0.24694702624829368, "TargetGrossMarginPct": 0.24, "over_cap_share": 0.07166642948626725, "MaxDiscountPct": 0.25}
 {"name": "T09", "model": "current", "seed": 9, "CategoryKey": 4, "Category": "Cameras and camcorders", "gm": 0.23150335912561415, "TargetGrossMarginPct": 0.25, "over_cap_share": 0.028051037303983638, "MaxDiscountPct": 0.3}
 {"name": "T09", "model": "current", "seed": 9, "CategoryKey": 5, "Category": "Cell phones", "gm": 0.23645293557316505, "TargetGrossMarginPct": 0.24, "over_cap_share": 0.06110132158590308, "MaxDiscountPct": 0.25}
 {"name": "T09", "model": "current", "seed": 9, "CategoryKey": 6, "Category": "Music, Movies and Audio Books", "gm": 0.23001875984181908, "TargetGrossMarginPct": 0.28, "over_cap_share": 0.010348842223276271, "MaxDiscountPct": 0.35}
@@ -144,7 +144,7 @@
 {"name": "T09", "model": "current", "seed": 9, "CategoryKey": 16, "Category": "Automotive", "gm": 0.266265138009371, "TargetGrossMarginPct": 0.26, "over_cap_share": 0.03771226935234875, "MaxDiscountPct": 0.3}
 {"name": "T10", "model": "current", "seed": 10, "CategoryKey": 1, "Category": "Audio", "gm": 0.2554245748183097, "TargetGrossMarginPct": 0.26, "over_cap_share": 0.0167465257326605, "MaxDiscountPct": 0.3}
 {"name": "T10", "model": "current", "seed": 10, "CategoryKey": 2, "Category": "TV and Video", "gm": 0.2553439362112436, "TargetGrossMarginPct": 0.25, "over_cap_share": 0.01928777188661128, "MaxDiscountPct": 0.3}
-{"name": "T10", "model": "current", "seed": 10, "CategoryKey": 3, "Category": "Computers", "gm": 0.2665180600685363, "TargetGrossMarginPct": 0.24, "over_cap_share": 0.06250059976776992, "MaxDiscountPct": 0.25}
+{"name": "T10", "model": "current", "seed": 10, "CategoryKey": 3, "Category": "Computers", "gm": 0.266518057468499, "TargetGrossMarginPct": 0.24, "over_cap_share": 0.06250059976776992, "MaxDiscountPct": 0.25}
 {"name": "T10", "model": "current", "seed": 10, "CategoryKey": 4, "Category": "Cameras and camcorders", "gm": 0.25287662369597386, "TargetGrossMarginPct": 0.25, "over_cap_share": 0.019084286164722283, "MaxDiscountPct": 0.3}
 {"name": "T10", "model": "current", "seed": 10, "CategoryKey": 5, "Category": "Cell phones", "gm": 0.26932328095471414, "TargetGrossMarginPct": 0.24, "over_cap_share": 0.04678803096882193, "MaxDiscountPct": 0.25}
 {"name": "T10", "model": "current", "seed": 10, "CategoryKey": 6, "Category": "Music, Movies and Audio Books", "gm": 0.2612464750416026, "TargetGrossMarginPct": 0.28, "over_cap_share": 0.0031077961285739656, "MaxDiscountPct": 0.35}

@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import pandas as pd
+import pytest
 
+from src.versioning import version_store
 from src.versioning.version_store import (
     _compute_hash,
     delete_version,
@@ -11,6 +13,11 @@ from src.versioning.version_store import (
     save_version,
     should_regenerate,
 )
+
+
+@pytest.fixture(autouse=True)
+def _private_records(tmp_path, monkeypatch):
+    monkeypatch.setattr(version_store, "VERSION_DIR", tmp_path / "versions")
 
 
 # ===================================================================
@@ -125,7 +132,7 @@ class TestShouldRegenerate:
         try:
             assert should_regenerate(dim_name, {"version": 2}, parquet) is True
         finally:
-            delete_version(dim_name)
+            delete_version(dim_name, tmp_path)
 
     def test_unchanged_config_returns_false(self, tmp_path):
         parquet = tmp_path / "test.parquet"
@@ -137,7 +144,7 @@ class TestShouldRegenerate:
         try:
             assert should_regenerate(dim_name, cfg, parquet) is False
         finally:
-            delete_version(dim_name)
+            delete_version(dim_name, tmp_path)
 
 
 # ===================================================================
@@ -152,13 +159,13 @@ class TestVersionLifecycle:
         save_version(dim_name, {"x": 42}, parquet)
 
         try:
-            loaded = load_version(dim_name)
+            loaded = load_version(dim_name, tmp_path)
 
             assert loaded is not None
             assert "config_hash" in loaded
             assert loaded["config_hash"] == _compute_hash({"x": 42})
         finally:
-            delete_version(dim_name)
+            delete_version(dim_name, tmp_path)
 
     def test_delete_existing(self, tmp_path):
         parquet = tmp_path / "dim.parquet"
@@ -166,11 +173,11 @@ class TestVersionLifecycle:
         dim_name = "__test_delete__"
         save_version(dim_name, {"x": 1}, parquet)
 
-        assert delete_version(dim_name) is True
-        assert load_version(dim_name) is None
+        assert delete_version(dim_name, tmp_path) is True
+        assert load_version(dim_name, tmp_path) is None
 
-    def test_delete_nonexistent(self):
-        assert delete_version("__test_nonexistent_dim__") is False
+    def test_delete_nonexistent(self, tmp_path):
+        assert delete_version("__test_nonexistent_dim__", tmp_path) is False
 
-    def test_load_nonexistent(self):
-        assert load_version("__test_nonexistent_dim__") is None
+    def test_load_nonexistent(self, tmp_path):
+        assert load_version("__test_nonexistent_dim__", tmp_path) is None

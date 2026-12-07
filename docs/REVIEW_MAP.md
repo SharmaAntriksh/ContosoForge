@@ -35,12 +35,6 @@ and count Python only.
 
 Found during those reviews and not fixed or checked yet:
 
-- [ ] **Part 1:** the `stagnation` and `slow-decline` trends do not match their descriptions, because price inflation hides them. In a test, `stagnation` revenue grew 38% by year 5. A fix changes generated numbers.
-- [ ] **Part 2:** two configs with separate dimension folders share one cache record, so one can reuse the other's outdated data.
-- [ ] **Part 7:** a very small run (60 sales rows) crashes with `per_chunk_alloc too small`.
-- [ ] **Part 8:** with customer history on, a loyalty promotion can go to a customer who had no loyalty tier at the time (1 of 52 in a test).
-- [ ] **Part 10:** inventory holds stock for products that never pass through a warehouse: drop-shipped and digital ones. Services are already left out.
-- [ ] **Part 11:** refresh a packaged project in Power BI Desktop, including one with parquet merging off and one on a network folder.
 - [ ] **Part 12:** run a live PostgreSQL import, and a SQL Server import into a container.
 
 ## Suggested order
@@ -77,7 +71,7 @@ What runs, in what order, what is reused from last time, and the helpers everyon
 - **Takes in:** validated settings from part 1.
 - **Hands on:** run order, cache decisions, published column lists (`static_schemas.py`), shared memory and process pools.
 - **Review for:** stale dimensions being reused, missing dependencies between dimensions, published schemas that disagree with what is generated.
-- **Tests:** `test_integration.py`, `test_dimension_loader.py`, `test_version_store.py`, `test_run_safety.py`, `test_utils.py`, `test_pool.py`, `test_hashing.py`, `test_output_utils_delta.py`, `test_cpu_determinism.py`, `test_determinism.py`, `test_gotchas_and_guards.py`
+- **Tests:** `test_integration.py`, `test_dimension_loader.py`, `test_version_store.py`, `test_run_safety.py`, `test_run_edge_cases.py`, `test_utils.py`, `test_pool.py`, `test_hashing.py`, `test_output_utils_delta.py`, `test_cpu_determinism.py`, `test_determinism.py`, `test_gotchas_and_guards.py`
 - **Read first:** [pipeline flowchart](PIPELINE_FLOWCHART.md)
 
 ## Part 3: Customers and subscriptions

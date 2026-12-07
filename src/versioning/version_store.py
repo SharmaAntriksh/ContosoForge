@@ -1,5 +1,6 @@
 import json
 import hashlib
+import os
 from collections.abc import Mapping
 from pathlib import Path
 
@@ -64,23 +65,29 @@ def frame_content_hash(df: "pd.DataFrame", columns) -> str:
     return f"{','.join(present)}:{len(df)}:{xor:016x}:{total:016x}"
 
 
-def _version_file(name: str) -> Path:
-    """Return version file path for the dimension."""
-    return VERSION_DIR / f"{name}.version.json"
+def _version_file(name: str, folder: Path) -> Path:
+    """Return the version file path for the dimension saved in *folder*.
+
+    Each dimension folder has its own records: configs with separate folders
+    would otherwise judge their files by whichever config ran last.
+    """
+    folder = Path(folder).resolve()
+    digest = hashlib.sha256(os.path.normcase(folder).encode("utf-8")).hexdigest()[:12]
+    return VERSION_DIR / f"{folder.name}-{digest}" / f"{name}.version.json"
 
 
-def delete_version(name: str) -> bool:
-    """Delete the version file for a dimension. Returns True if file existed."""
-    vf = _version_file(name)
+def delete_version(name: str, folder: Path) -> bool:
+    """Delete a dimension's version file. Returns True if it existed."""
+    vf = _version_file(name, folder)
     if vf.exists():
         vf.unlink()
         return True
     return False
 
 
-def load_version(name: str):
-    """Load the version metadata for a dimension."""
-    vf = _version_file(name)
+def load_version(name: str, folder: Path):
+    """Load the version metadata for the dimension saved in *folder*."""
+    vf = _version_file(name, folder)
     if not vf.exists():
         return None
     try:
@@ -102,7 +109,8 @@ def save_version(name: str, cfg_section, output_path: Path):
     - config hash (same as before)
     - parquet mtime (useful for debugging)
     """
-    vf = _version_file(name)
+    vf = _version_file(name, output_path.parent)
+    vf.parent.mkdir(parents=True, exist_ok=True)
 
     data = {
         "config_hash": _compute_hash(cfg_section),
@@ -130,7 +138,7 @@ def should_regenerate(name: str, cfg_section, parquet_path: Path) -> bool:
         return True
 
     # Load old version
-    old = load_version(name)
+    old = load_version(name, parquet_path.parent)
     if old is None:
         return True
 
@@ -139,7 +147,7 @@ def should_regenerate(name: str, cfg_section, parquet_path: Path) -> bool:
 
     # Condition C: Config changed
     if old.get("config_hash") != new_hash:
-        delete_version(name)
+        delete_version(name, parquet_path.parent)
         return True
 
     return False

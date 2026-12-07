@@ -32,6 +32,7 @@ Controls the overall demand shape via a **trend preset**. Each preset defines a 
 | `decline` | Steady erosion | Shrinking (high churn) |
 | `new-market-entry` | Near-zero then accelerating | Very slow then ramping |
 | `slow-decline` | Gentle ~10%/yr drop | Gradual erosion |
+| `plateau` | Growth for 4 years, then flat | Growth then stable |
 
 **Cyclical presets** (repeat every 10 years):
 
@@ -41,10 +42,11 @@ Controls the overall demand shape via a **trend preset**. Each preset defines a 
 | `recession-recovery` | U-shape dip | Stable (dip from orders) |
 | `seasonal-dominant` | Flat trend, strong seasonal | Flat with seasonal waves |
 | `seasonal-with-growth` | Growth + retail seasonality | Growing with seasonal waves |
-| `plateau` | Growth then flatline | Growth then stable |
 | `volatile` | Wild year-to-year swings | Flat with noise |
 | `double-dip` | Two downturns | Gradual decline |
-| `stagnation` | Perfectly flat | Perfectly flat (no churn) |
+| `stagnation` | Flat | Nearly flat (no churn) |
+
+`stagnation`, `slow-decline`, `plateau` and `seasonal-dominant` describe revenue: sales volume is lowered as prices rise, so the shape holds at any `pricing.inflation` setting. The other presets describe sales volume, and inflation adds to their revenue. Your own `year_level_factors.values` always set sales volume.
 
 Each preset internally controls: `year_level_factors`, `row_share_of_growth`, `noise_std`, `shock_probability`, `monthly_seasonality`, `bootstrap_months`, `early_month_cap`, and embedded `lifecycle` (acquisition curve, churn, initial customer spread) + `customers` (participation ratios, discovery, seasonal spikes) sub-dicts.
 
@@ -100,7 +102,7 @@ Simulates gradual price increases over time. Each product's `UnitPrice` drifts u
 |-----|-------------|---------|
 | `pricing.inflation.annual_rate` | Annual inflation rate applied to unit prices. 0.10 = 10% per year. Compounded monthly — a product priced at $100 in year 1 costs ~$110 in year 2. | `0.10` |
 | `pricing.inflation.month_volatility_sigma` | Monthly noise on the inflation factor. Adds micro-variation so prices don't increase in a perfectly smooth line. | `0.015` |
-| `pricing.inflation.factor_clip` | `[min, max]` bounds on the cumulative inflation factor. Prevents prices from deflating below the floor or inflating beyond the ceiling. `[1.00, 1.50]` = prices can rise up to 50% but never drop below the original. | `[1.00, 1.50]` |
+| `pricing.inflation.factor_clip` | `[min, max]` bounds on the cumulative inflation factor. Prevents prices from deflating below the floor or inflating beyond the ceiling. `[1.00, 1.50]` = prices can rise up to 50% but never drop below the original. Must be two numbers, with a maximum above 0. | `[1.00, 1.50]` |
 | `pricing.inflation.volatility_seed` | Random seed for inflation noise. Change this to get a different inflation trajectory with the same parameters. | `123` |
 
 ### Markdown

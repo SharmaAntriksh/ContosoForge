@@ -383,7 +383,7 @@ def load_product_dimension(config, output_folder: Path, *, log_skip: bool = True
 
     # Invalidate the old stamp before replacing either half of the pair so
     # a retry with the prior config also rebuilds after an interrupted write.
-    delete_version("products")
+    delete_version("products", parquet_path.parent)
     write_parquet_with_date32(products_df, parquet_path, cast_all_datetime=True)
     write_parquet_with_date32(profile_df, profile_path, cast_all_datetime=True)
 
@@ -489,7 +489,8 @@ def _version_key(p: dict, seed: int) -> dict:
         # v13: colors of a product share attributes and cost, services are not
         # goods, suppliers and certifications fit the product, fine price steps.
         # v14: price limits on price points, one price history per color family.
-        "enrichment_v": 14,
+        # v15: no reorder point or safety stock for products never held in stock.
+        "enrichment_v": 15,
         # Auto-detect edits to enrichment data tables (archetypes + gender/age
         # profiles) so they trigger regen without a manual enrichment_v bump.
         "enrichment_constants_hash": _enrichment_constants_hash(),
