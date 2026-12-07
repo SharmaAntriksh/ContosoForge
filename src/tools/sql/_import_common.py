@@ -27,6 +27,18 @@ _COLORS = {
     "RESET": "\033[0m",
 }
 
+def make_output_safe() -> None:
+    """Never let a character the output cannot show stop an import.
+
+    Piped output on Windows uses the ANSI code page, so printing e.g. an arrow
+    or a customer's name could otherwise raise UnicodeEncodeError mid-import.
+    """
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if callable(reconfigure):
+            reconfigure(errors="replace")
+
+
 _USE_COLOR = hasattr(sys.stdout, "isatty") and sys.stdout.isatty()
 
 
@@ -142,6 +154,37 @@ def _extract_tables_from_create_sql(sql_file: Path) -> list[str]:
             out.append(table)
 
     return out
+
+
+_LOAD_PATH_RE = re.compile(r"(\bFROM\s+N?')((?:[^']|'')*)(')", flags=re.IGNORECASE)
+
+
+def rebase_load_paths(sql_text: str, run_dir: Path, server_dir: str | None = None) -> str:
+    """Point a load script's data files at ``run_dir``.
+
+    Generated scripts hold the absolute paths of the folder the dataset was
+    created in. A moved or copied dataset must load its own files, not whatever
+    is still at the old place. Paths outside ``dimensions``/``facts`` are kept.
+    Raises FileNotFoundError when the dataset lacks a file the script loads.
+
+    ``server_dir`` is the same folder as the database server sees it, e.g. a
+    mount inside a container. Files are still looked up in ``run_dir``.
+    """
+    def _rebase(match: re.Match[str]) -> str:
+        parts = re.split(r"[\\/]", match.group(2).replace("''", "'"))
+        roots = [i for i, part in enumerate(parts[:-1]) if part.lower() in ("dimensions", "facts")]
+        if not roots:
+            return match.group(0)
+        path = Path(run_dir).resolve().joinpath(*parts[roots[-1]:])
+        if not path.is_file():
+            raise FileNotFoundError(f"CSV not found: {path}. The dataset folder is incomplete.")
+        target = str(path)
+        if server_dir:
+            sep = "/" if "/" in server_dir else "\\"
+            target = sep.join([server_dir.rstrip("\\/"), *parts[roots[-1]:]])
+        return match.group(1) + target.replace("'", "''") + match.group(3)
+
+    return _LOAD_PATH_RE.sub(_rebase, sql_text)
 
 
 def _short_path(p: Path, *, base: Path | None = None) -> str:

@@ -44,7 +44,7 @@ $pwd = Read-Host -AsSecureString "SQL password"
 
 > SQL Authentication requires Mixed Mode to be enabled on the SQL Server instance.
 
-### Defensive load (validate every row against PKs/FKs as it lands)
+### Defensive load (reject duplicate keys as they land)
 ```powershell
 .\scripts\run_sql_server_import.ps1 `
   -RunPath ".\generated_datasets\<your-run-folder>" `
@@ -52,7 +52,7 @@ $pwd = Read-Host -AsSecureString "SQL password"
   -Database SalesDebug `
   -TrustedConnection
 ```
-No PK flags = constraints stay active during load. Fails fast on bad data.
+No PK flags = primary keys stay active during load, so duplicates stop it at once. Foreign keys and value rules are checked right after the load (see [Constraint checks](#constraint-checks)).
 
 ### Smallest possible final database (no PKs/FKs after load)
 ```powershell
@@ -143,6 +143,7 @@ On spinning disks, parallel workers cause seek thrashing. Use 2 workers max.
 | `-DropPKBeforeLoad $true` | Drop PKs and FKs **before** the data load. Removes per-row validation overhead. Definitions saved to `[admin].[_PK_Backup]`. |
 | `-RestorePKAfterLoad $true` | Restore PKs and FKs from `[admin].[_PK_Backup]` after load (and after CCI apply). Requires `-DropPKBeforeLoad $true`. Cannot be combined with `-DropPK $true`. |
 | `-DropPK $true` | Drop PKs and FKs **after** load (analytics-only end state, smallest DB). Keeps constraints active during the load. |
+| `-ServerDataPath` | The `-RunPath` folder as SQL Server sees it, when it runs in a container or on another machine. See [Which files are loaded](#which-files-are-loaded). |
 | `-LoadWorkers <N>` | Parallel `BULK INSERT` worker count for multi-chunk fact tables (default `4`). Each worker holds its own pyodbc connection. |
 | `-Verify` | Run post-import data integrity checks (executes `verify.RunAll`) |
 | `-IdentifierCase` | `pascal` (default) or `snake`. `pascal` runs the PascalCase scripts packaged with the run. `snake` re-renders the DDL/constraints/views/indexes/load in `lower_snake_case` from the run's config before importing (cosmetic on case-insensitive SQL Server; the CSV data files are never touched). `snake` skips the PascalCase-only verification diagnostics, so it pairs with `-Verify` as a no-op. Runs generated before `config/sql_generation.json` existed re-render from the packaged `config.yaml` and warn if the run used CLI overrides (e.g. `--sales-rows`) at generation. |
@@ -169,11 +170,40 @@ For a 200M-row Sales fact table on a typical NVMe box with 8 cores, the fast-loa
 
 ## Why `-DropPKBeforeLoad $true` is faster than `-DropPK $true`
 
-`-DropPK $true` drops constraints **after** the load. During the load, SQL Server still validates every row against PKs (uniqueness checks on the clustered index) and every FK (lookup into the parent dimension). At scale, this dominates load time — the BULK INSERT is no longer bandwidth-bound, it's CPU-bound on validation.
+`-DropPK $true` drops constraints **after** the load. During the load, SQL Server still maintains every primary key index, and parallel loads into one table wait for each other. `BULK INSERT` itself skips foreign keys; the importer checks them after the load.
 
-`-DropPKBeforeLoad $true` drops constraints **before** the load, turning each target table into a heap with no FK relationships. `BULK INSERT` then runs at raw write speed. The restore step (`-RestorePKAfterLoad $true`) re-adds PKs and FKs from `[admin].[_PK_Backup]` after the data is in place — at this point SQL Server can validate against fully-populated tables in bulk, which is much faster than row-by-row validation during load.
+`-DropPKBeforeLoad $true` drops constraints **before** the load, turning each target table into a heap with no FK relationships. `BULK INSERT` then runs at raw write speed. The restore step (`-RestorePKAfterLoad $true`) re-adds PKs and FKs from `[admin].[_PK_Backup]` after the data is in place — at this point SQL Server can validate against fully-populated tables in bulk, which is much faster than maintaining the indexes row by row.
 
 The trade-off: if the data has bad rows (duplicates, orphan FKs), you find out at restore time rather than load time. For trusted generator output this is fine. For untrusted/edited CSVs, prefer the defensive variant.
+
+---
+
+## Constraint checks
+
+`BULK INSERT` does not check foreign keys or CHECK constraints and leaves them "not trusted", which also stops the optimizer from using them. After loading, the importer checks every one of them, so they end up trusted. With `-RestorePKAfterLoad $true`, restoring the keys checks them.
+
+If a key or rule does not hold, or a key cannot be restored, the import still runs the remaining steps, then fails with exit code 1 and names each one. The rows stay in the database so you can investigate. Definitions of keys that were not restored stay in `[admin].[_PK_Backup]`.
+
+---
+
+## Which files are loaded
+
+The importer loads the CSV files inside the folder given as `-RunPath`, even when the dataset was moved or copied after generation. If one is missing, it stops before creating the database.
+
+SQL Server opens the files itself. If it runs in a container or on another machine, it needs the same folder too, usually under a different path. Give that path as `-ServerDataPath` (in the web wizard: **Dataset folder on the server**, under the advanced options):
+
+```powershell
+.\scripts\run_sql_server_import.ps1 `
+  -RunPath ".\generated_datasets\<your-run-folder>" `
+  -ServerDataPath "/data/<your-run-folder>" `
+  -Server "localhost,1433" `
+  -Database Sales `
+  -User sa -Password $pwd
+```
+
+This example fits a container started with `-v "<repo>\generated_datasets:/data"`. Paths you edited in the load scripts are not used; this option replaces them.
+
+If you run the packaged `sql/sqlserver/load` scripts by hand instead, they still hold the original folder's absolute paths.
 
 ---
 
@@ -229,7 +259,7 @@ The import generates stored procedures in the `admin` and `verify` schemas for o
 Drop the database first, or use a different `-Database` name.
 
 **`BULK INSERT` fails with code-page errors**
-Generated CSVs are UTF-8. Make sure your SQL Server collation supports Unicode (modern installs do by default). The generated `BULK INSERT` statements use `CODEPAGE = '65001'`.
+Generated CSVs are UTF-8. The generated `BULK INSERT` statements use `CODEPAGE = '65001'`, and columns with accents or symbols (product, place and currency names, addresses) are `NVARCHAR`, so they load correctly under any collation. Datasets generated before this change use `VARCHAR` there and show `₹` as `?`; generate them again to fix it.
 
 **`-RestorePKAfterLoad $true` fails with duplicate-key errors**
 The data has duplicate PKs. This is the trade-off of pre-dropping constraints — bad rows aren't caught until restore. Investigate the source CSVs, fix, and retry. For repeated debugging cycles, switch to defensive load (no PK flags).

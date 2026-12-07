@@ -6,8 +6,6 @@ against dimensions from other settings, and switches that left old data behind.
 from __future__ import annotations
 
 import copy
-import json
-import re
 import shutil
 from dataclasses import replace
 from types import SimpleNamespace
@@ -18,7 +16,6 @@ import yaml
 
 from src.engine.config.config import load_config
 from src.engine.config.config_schema import AppConfig, ModelsConfig
-from src.engine.powerbi_packaging import attach_pbip_project, resolve_pbip_template_root
 from src.engine.runners import dimensions_runner, pipeline_runner
 from src.engine.runners.pipeline_runner import PipelineOverrides, run_pipeline
 from src.exceptions import ConfigError
@@ -416,35 +413,3 @@ def test_retired_fiscal_offset_still_loads(offset, month):
 def test_accepted_compression_can_be_written(tmp_path, codec):
     AppConfig.from_raw_dict({"sales": {"total_rows": 1, "compression": codec}})
     pd.DataFrame({"a": [1]}).to_parquet(tmp_path / "t.parquet", compression=codec)
-
-
-@pytest.mark.parametrize("file_format", ["csv", "parquet"])
-@pytest.mark.parametrize("sales_output", ["sales", "sales_order", "both"])
-def test_power_bi_project_matches_the_monthly_rates_switch(tmp_path, file_format, sales_output):
-    template = resolve_pbip_template_root(file_format=file_format, sales_output=sales_output)
-    files = {}
-    for monthly in (True, False):
-        final = tmp_path / str(monthly)
-        (final / "dimensions").mkdir(parents=True)
-        if monthly:
-            (final / "dimensions" / f"exchange_rates_monthly.{file_format}").write_bytes(b"")
-        attach_pbip_project(final, template, pbip_dst_name="Project")
-        model = next((final / "Project").glob("*.SemanticModel"))
-        files[monthly] = {
-            p.relative_to(model).as_posix(): p.read_text(encoding="utf-8")
-            for p in model.rglob("*") if p.is_file()
-        }
-
-    table = "definition/tables/ExchangeRateMonthly.tmdl"
-    assert set(files[True]) - set(files[False]) == {table}
-    assert not [
-        name for name, text in files[False].items()
-        if re.search("exchange_?rates?_?monthly", text, re.IGNORECASE)
-    ]
-    # Only the monthly table's two relationships went, and the daily table stayed.
-    count = {k: v["definition/relationships.tmdl"].count("relationship ") for k, v in files.items()}
-    assert count[False] == count[True] - 2
-    assert "ref table ExchangeRate\n" in files[False]["definition/model.tmdl"]
-    order = re.search(r"PBI_QueryOrder = (.*)", files[False]["definition/model.tmdl"]).group(1)
-    assert "ExchangeRate" in json.loads(order)
-    json.loads(files[False]["diagramLayout.json"])

@@ -295,6 +295,8 @@ identical. Required changes:
   That is a new, generic packaging step. It would also cover the Sales template,
   which then declared `OrderNumber` even when the order columns were omitted.
   That option has since been removed, so Sales always carries `OrderNumber`.
+  Done: `src/engine/powerbi_model_sync.py` matches every table and column to the
+  packaged files.
 
 ## Configuration
 

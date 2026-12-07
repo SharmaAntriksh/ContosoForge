@@ -244,12 +244,19 @@ class TestDrainResults:
             _drain_results(_DeferredErrorCursor())
 
 
+@pytestmark_pyodbc
 def test_pk_restore_uses_shared_total_elapsed_spinner(monkeypatch):
     calls = []
 
     class Cursor(_NoResultCursor):
-        def execute(self, statement):
-            calls.append(statement)
+        def execute(self, statement, *params):
+            calls.append((statement, *params) if params else statement)
+            if statement == "ADD PK_Sales":
+                raise pyodbc.IntegrityError("23000", "[23000] [SQL Server]duplicate key (1)")
+
+        def fetchall(self):
+            assert "_PK_Backup" in calls[-1]
+            return [(1, "PK_Sales", "Sales", "ADD PK_Sales"), (2, "PK_Late", "Stores", "ADD PK_Late")]
 
     def fake_spinner(label, work, *, elapsed_from):
         calls.append((label, elapsed_from))
@@ -260,9 +267,12 @@ def test_pk_restore_uses_shared_total_elapsed_spinner(monkeypatch):
         fake_spinner,
     )
 
-    _restore_primary_keys_with_progress(Cursor(), elapsed_from=123.0)
+    missing = _restore_primary_keys_with_progress(Cursor(), elapsed_from=123.0)
 
-    assert calls == [
+    # A failed key is tried again to learn why; one that now works is done.
+    assert missing == ["PK_Sales on Sales: duplicate key (1)"]
+    assert calls[-1] == ("DELETE FROM [admin].[_PK_Backup] WHERE id = ?", 2)
+    assert calls[:2] == [
         ("Restoring Primary Keys & Foreign Keys", 123.0),
         "EXEC [admin].[ManagePrimaryKeys] @Action = 'RESTORE'",
     ]

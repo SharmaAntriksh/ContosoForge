@@ -84,6 +84,7 @@ def test_existing_sql_server_request_contract_remains_default(tmp_path: Path) ->
         password="do-not-log-me",
         apply_cci=True,
         verify=True,
+        server_data_path="/data/my run",
     )
 
     command, env = routes._build_import_command(request, tmp_path)
@@ -92,6 +93,7 @@ def test_existing_sql_server_request_contract_remains_default(tmp_path: Path) ->
     assert request.engine == "sqlserver"
     assert "run_sql_server_import.py" in rendered
     assert "--apply-cci" in command
+    assert "--server-data-path=/data/my run" in command
     assert "--verify" in command
     assert "--password-env" in command
     assert "do-not-log-me" not in rendered

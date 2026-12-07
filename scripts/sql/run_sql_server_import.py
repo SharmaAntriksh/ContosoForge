@@ -9,6 +9,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]  # scripts/sql/ -> scripts -> re
 sys.path.insert(0, str(REPO_ROOT))
 
 from src.exceptions import PipelineError
+from src.tools.sql._import_common import make_output_safe
 from src.tools.sql.sql_helpers import odbc_brace as _odbc_brace
 from src.tools.sql.sql_server_import import (
     import_sql_server,
@@ -110,6 +111,15 @@ def main() -> int:
         "--run-path",
         required=True,
         help="Path to generator run output folder containing SQL scripts",
+    )
+    parser.add_argument(
+        "--server-data-path",
+        default=None,
+        help=(
+            "The --run-path folder as SQL Server itself sees it, when that differs "
+            "from this machine: a mount in a container (/data/my-run) or a share "
+            "(\\\\pc\\share\\my-run). SQL Server opens the CSV files from there."
+        ),
     )
     parser.add_argument(
         "--identifier-case",
@@ -245,6 +255,7 @@ def main() -> int:
     )
 
     args = parser.parse_args()
+    make_output_safe()
 
     _install_graceful_stop()
 
@@ -313,6 +324,7 @@ def main() -> int:
                 load_workers=int(args.load_workers),
                 manage_recovery=not bool(args.no_recovery_management),
                 sql_root_override=sql_root_override,
+                server_data_path=args.server_data_path,
             )
 
     except KeyboardInterrupt:

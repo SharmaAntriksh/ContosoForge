@@ -36,6 +36,7 @@ function SqlImport({ onBack }) {
   const [dropPk, setDropPk] = useState(false);
   const [verify, setVerify] = useState(false);
   const [odbcDriver, setOdbcDriver] = useState("");
+  const [serverDataPath, setServerDataPath] = useState("");
 
   /* PostgreSQL connection settings */
   const [pgHost, setPgHost] = useState("localhost");
@@ -223,6 +224,7 @@ function SqlImport({ onBack }) {
         drop_pk: isPostgres ? false : dropPk,
         verify: isPostgres ? pgVerify : verify,
         odbc_driver: isPostgres ? null : (odbcDriver || null),
+        server_data_path: isPostgres ? null : (serverDataPath.trim() || null),
         identifier_case: isPostgres ? pgIdentifierCase : "pascal",
         load_workers: isPostgres ? Number(pgLoadWorkers) : 1,
       }),
@@ -500,6 +502,11 @@ function SqlImport({ onBack }) {
               </select>
             </div>
           )}
+          <div className="import-field">
+            <label htmlFor="sql-server-data-path">Dataset folder on the server</label>
+            <input id="sql-server-data-path" value={serverDataPath} onChange={event => setServerDataPath(event.target.value)} placeholder="/data/my-dataset" className="import-input" disabled={isRunning} />
+            <small>Only for SQL Server in a container or on another machine. Enter this dataset's folder as the server sees it.</small>
+          </div>
           <ImportCheck id="sql-apply-cci" checked={applyCci} onChange={event => setApplyCci(event.target.checked)} title="Apply columnstore indexes" help="Optimizes large analytical scans; adds roughly 30–60 seconds." disabled={isRunning} />
           <ImportCheck id="sql-drop-pk" checked={dropPk} onChange={event => setDropPk(event.target.checked)} title="Drop primary and foreign keys" help="Reduces storage, but removes relational integrity after loading." disabled={isRunning} />
           <ImportCheck id="sql-verify" describedBy="sql-verify-help" checked={verify} onChange={event => setVerify(event.target.checked)} title="Run the verification scorecard" help="Reports PASS or FAIL for each post-import check." disabled={isRunning} />
@@ -616,6 +623,7 @@ function SqlImport({ onBack }) {
       applyCci ? "Columnstore indexes" : "Relational indexes",
       dropPk ? "Keys removed after load" : "Keys retained",
       verify ? "Verification scorecard" : "Verification skipped",
+      ...(serverDataPath.trim() ? [`Server folder: ${serverDataPath.trim()}`] : []),
     ];
 
   const renderJobOutput = () => (

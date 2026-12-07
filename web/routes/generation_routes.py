@@ -211,12 +211,12 @@ def _run_pipeline_thread(job: dict, cfg_snapshot: dict, models_snapshot: dict, r
                 if job["status"] != "running":
                     return
                 job["command"] = " ".join(cmd)
-            env = {**os.environ, "PYTHONUNBUFFERED": "1"}
+            env = {**os.environ, "PYTHONUNBUFFERED": "1", "PYTHONIOENCODING": "utf-8"}
             timed_out = threading.Event()
             stop_timers = []
             proc = subprocess.Popen(
                 cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                text=True, bufsize=1, env=env, cwd=str(REPO_ROOT),
+                encoding="utf-8", errors="replace", bufsize=1, env=env, cwd=str(REPO_ROOT),
                 **process_group_popen_kwargs(),
             )
             attach_process_tree(proc)

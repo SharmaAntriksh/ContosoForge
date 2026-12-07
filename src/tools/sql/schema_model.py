@@ -430,9 +430,21 @@ _DIMENSIONS: tuple[Constraint, ...] = (
     Check("CK_Complaints_Status", "Complaints", "Status", Enum(("Open", "Resolved", "Escalated", "Closed"))),
     Check("CK_Complaints_Channel", "Complaints", "Channel", Enum(("Email", "Phone", "In-Store", "Website", "Chat"))),
     Check("CK_Complaints_ResponseDays", "Complaints", "ResponseDays", Min(0)),
-    # --- Returns → snapshot-at-sale dimension FKs ------------------------
-    # Valid in every sales_output mode (keys copied verbatim from the sold
-    # line), so composed with the always-on dimensions section.
+    # --- Returns → its own key and its dimension FKs ---------------------
+    # Valid in every sales_output mode, so composed with the always-on
+    # dimensions section. Only the link to the sold line depends on the mode.
+    PrimaryKey(
+        "PK_Returns", "Returns", ("OrderNumber", "OrderLineNumber", "ReturnSequence"),
+        guard_columns=("OrderNumber", "OrderLineNumber", "ReturnSequence"),
+    ),
+    ForeignKey(
+        "FK_Returns_Dates_ReturnDate", "Returns", ("ReturnDate",), "Dates", ("Date",),
+        guard_columns=("ReturnDate",),
+    ),
+    ForeignKey(
+        "FK_Returns_ReturnReason", "Returns", ("ReturnReasonKey",), "ReturnReason", ("ReturnReasonKey",),
+        guard_columns=("ReturnReasonKey",), type_compat=True,
+    ),
     ForeignKey(
         "FK_Returns_Customers", "Returns", ("CustomerKey",),
         "Customers", ("CustomerKey",), guard_columns=("CustomerKey",),
@@ -477,22 +489,10 @@ _SALES: tuple[Constraint, ...] = (
     ForeignKey("FK_Sales_Dates_DueDate", "Sales", ("DueDate",), "Dates", ("Date",)),
     ForeignKey("FK_Sales_Dates_DeliveryDate", "Sales", ("DeliveryDate",), "Dates", ("Date",)),
     Check("CK_Sales_IsOrderDelayed_01", "Sales", "IsOrderDelayed", Flag()),
-    PrimaryKey(
-        "PK_Returns", "Returns", ("OrderNumber", "OrderLineNumber", "ReturnSequence"),
-        guard_columns=("OrderNumber", "OrderLineNumber", "ReturnSequence"),
-    ),
     ForeignKey(
         "FK_Returns_Sales", "Returns", ("OrderNumber", "OrderLineNumber"),
         "Sales", ("OrderNumber", "OrderLineNumber"),
         guard_columns=("OrderNumber", "OrderLineNumber"),
-    ),
-    ForeignKey(
-        "FK_Returns_Dates_ReturnDate", "Returns", ("ReturnDate",), "Dates", ("Date",),
-        guard_columns=("ReturnDate",),
-    ),
-    ForeignKey(
-        "FK_Returns_ReturnReason", "Returns", ("ReturnReasonKey",), "ReturnReason", ("ReturnReasonKey",),
-        guard_columns=("ReturnReasonKey",), type_compat=True,
     ),
 )
 

@@ -1,0 +1,38 @@
+/// Product categories each category-scoped promotion covers, one row per promotion and category.
+table PromotionCategoryScope
+	lineageTag: 760db789-e7b3-5855-824e-4398ebe0703b
+
+	column PromotionKey
+		dataType: int64
+		isHidden
+		formatString: 0
+		lineageTag: 5bd7eb58-1b87-5284-844f-3109dcb78863
+		summarizeBy: none
+		sourceColumn: PromotionKey
+
+		annotation SummarizationSetBy = Automatic
+
+	column CategoryKey
+		dataType: int64
+		isHidden
+		formatString: 0
+		lineageTag: e24b376c-2652-5756-9441-98101484e165
+		summarizeBy: none
+		sourceColumn: CategoryKey
+
+		annotation SummarizationSetBy = Automatic
+
+	partition PromotionCategoryScope = m
+		mode: import
+		queryGroup: Dimensions
+		source =
+				let
+				    Source = FxReadCSVFile ( "dimensions", "promotion_category_scope" ),
+				    #"Changed Type" = Table.TransformColumnTypes(Source,{{"PromotionKey", Int64.Type}, {"CategoryKey", Int64.Type}})
+				in
+				    #"Changed Type"
+
+	annotation PBI_NavigationStepName = Navigation
+
+	annotation PBI_ResultType = Table
+

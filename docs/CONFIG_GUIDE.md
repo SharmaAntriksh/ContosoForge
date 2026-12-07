@@ -59,7 +59,7 @@ Controls the sales fact table: output format, structure, and performance tuning.
 
 | Key | Description | Example |
 |-----|-------------|---------|
-| `sales.merge.enabled` | Merge parquet chunk files into a single output file after generation. Only applies to parquet/deltaparquet. | `true` |
+| `sales.merge.enabled` | Merge parquet chunk files into a single output file after generation. When off, each fact table is a folder of files, which the Power BI project also reads. Only applies to parquet/deltaparquet. | `true` |
 | `sales.merge.file` | Filename for the merged parquet output. | `"sales.parquet"` |
 | `sales.merge.delete_chunks` | Delete individual chunk files after successful merge. | `true` |
 | `sales.partition_by` | Partition columns for deltaparquet output. Set to `null` or `[]` to disable partitioning. | `["Year", "Month"]` |
@@ -70,7 +70,7 @@ Controls the sales fact table: output format, structure, and performance tuning.
 |-----|-------------|---------|
 | `sales.sort_merged_parquet` | Sort merged parquet files by key columns for better read performance (predicate pushdown). Only applies to parquet format. Adds time to the packaging step. | `false` |
 | `sales.sort_delta_parts` | Sort each delta partition part by key columns for better read performance. Only applies to deltaparquet format. | `false` |
-| `sales.quality_report` | Generate an HTML data quality report after packaging. Includes row counts, null checks, and distribution summaries. | `false` |
+| `sales.quality_report` | Generate an HTML data quality report after packaging. Checks that required tables are present, keys are unique and valid, and totals agree, and summarizes row counts, nulls and distributions. | `false` |
 
 ### Advanced / performance
 
@@ -246,7 +246,7 @@ Promotion dimension configuration.
 
 The calendar is planned like a retailer's: holidays repeat every year at a steady depth, campaigns run at steady annual rates, and each order carries at most one promotion. See [promotion design](PROMOTION_MODEL_DESIGN.md).
 
-> Promotions are assigned per order, keyed on `OrderNumber`, which every Sales output always carries. Promotions also write a `PromotionCategoryScope (PromotionKey, CategoryKey)` bridge table, included in the output, SQL scripts and constraints. The bundled Power BI template does not load it yet. Redemption and order rules are in `models.yaml` under `models.promotions` ([Models guide](MODELS_GUIDE.md#promotions)).
+> Promotions are assigned per order, keyed on `OrderNumber`, which every Sales output always carries. Promotions also write a `PromotionCategoryScope (PromotionKey, CategoryKey)` bridge table, included in the output, SQL scripts and views, and the Power BI project. Redemption and order rules are in `models.yaml` under `models.promotions` ([Models guide](MODELS_GUIDE.md#promotions)).
 
 ---
 

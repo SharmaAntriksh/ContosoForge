@@ -52,7 +52,8 @@ PASS_THROUGH_VIEWS: tuple[str, ...] = (
     "CustomerSubscriptions", "Plans", "Dates", "Time",
     "ExchangeRates", "ExchangeRatesMonthly",
     "Geography", "LoyaltyTiers", "ProductCategory", "Products", "ProductProfile",
-    "ProductSubcategory", "Promotions", "ReturnReason", "Channels",
+    "ProductSubcategory", "Promotions", "PromotionCategoryScope",
+    "ReturnReason", "Channels",
     "Warehouses", "Suppliers",
     # Budget + inventory fact tables are also plain pass-throughs.
     "BudgetYearly", "BudgetMonthly", "InventorySnapshot",

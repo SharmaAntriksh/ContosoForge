@@ -19,6 +19,7 @@ class SqlType(Enum):
     DATETIME2 = auto()
     TIME = auto()
     VARCHAR = auto()
+    NVARCHAR = auto()  # text that may leave the server's code page; length in characters
     CHAR = auto()
     DECIMAL = auto()
 

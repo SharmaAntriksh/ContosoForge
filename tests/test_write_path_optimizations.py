@@ -146,18 +146,37 @@ class TestInventoryWriteOptimizations:
     def test_current_run_inventory_artifacts_ignore_stale_merged_csv(
         self, tmp_path, monkeypatch
     ):
-        from types import SimpleNamespace
-        from src.engine.packaging.package_output import package_output
-
-        # Exercise the source-selection contract through a small package run by
-        # replacing the unrelated dimension/SQL work with no-ops.
-        fact_out = tmp_path / "facts_scratch"
-        inv_out = fact_out / "inventory"
+        inv_out = tmp_path / "facts_scratch" / "inventory"
         inv_out.mkdir(parents=True)
         stale = inv_out / "inventory_snapshot.csv"
         fresh = inv_out / "inventory_chunk_00000.csv"
         stale.write_text("ProductKey\n999\n", encoding="utf-8")
         fresh.write_text("ProductKey\n1\n", encoding="utf-8")
+
+        final = self._package(tmp_path, monkeypatch, "csv", inventory_artifacts=[str(fresh)])
+
+        packaged = final / "facts" / "inventory_snapshot"
+        assert (packaged / fresh.name).read_text(encoding="utf-8") == "ProductKey\n1\n"
+        assert not (packaged / stale.name).exists()
+
+    @pytest.mark.parametrize("merged", [True, False])
+    def test_parquet_inventory_is_one_file_or_one_folder(self, tmp_path, monkeypatch, merged):
+        inv_out = tmp_path / "facts_scratch" / "inventory"
+        inv_out.mkdir(parents=True)
+        parts = [f"inventory_chunk_{i:05d}.parquet" for i in range(2)]
+        for name in parts + ["inventory_snapshot.parquet"] * merged:  # delete_chunks: false keeps both
+            pd.DataFrame({"ProductKey": [1]}).to_parquet(inv_out / name)
+
+        facts = self._package(tmp_path, monkeypatch, "parquet") / "facts"
+
+        found = sorted(p.relative_to(facts).as_posix() for p in facts.rglob("*.parquet"))
+        assert found == (["inventory_snapshot.parquet"] if merged else [f"inventory_snapshot/{n}" for n in parts])
+
+    @staticmethod
+    def _package(tmp_path, monkeypatch, file_format, **kwargs):
+        """A small package run with the unrelated dimension/SQL work replaced by no-ops."""
+        from types import SimpleNamespace
+        from src.engine.packaging.package_output import package_output
 
         cfg = SimpleNamespace(
             defaults=SimpleNamespace(final_output=str(tmp_path / "generated")),
@@ -176,7 +195,7 @@ class TestInventoryWriteOptimizations:
             subscriptions=SimpleNamespace(enabled=False, generate_bridge=False),
         )
         sales_cfg = SimpleNamespace(
-            file_format="csv",
+            file_format=file_format,
             total_rows=0,
             sales_output="sales",
         )
@@ -187,6 +206,7 @@ class TestInventoryWriteOptimizations:
         )
         for name in (
             "copy_csv_facts",
+            "copy_parquet_facts",
             "write_create_table_scripts",
             "compose_constraints_sql",
             "compose_postgres_constraints_sql",
@@ -202,17 +222,8 @@ class TestInventoryWriteOptimizations:
 
         (tmp_path / "empty_dims").mkdir()
 
-        final = package_output(
-            cfg,
-            sales_cfg,
-            tmp_path / "empty_dims",
-            fact_out,
-            inventory_artifacts=[str(fresh)],
-        )
-
-        packaged = final / "facts" / "inventory_snapshot"
-        assert (packaged / fresh.name).read_text(encoding="utf-8") == "ProductKey\n1\n"
-        assert not (packaged / stale.name).exists()
+        return package_output(
+            cfg, sales_cfg, tmp_path / "empty_dims", tmp_path / "facts_scratch", **kwargs)
 
 
 class TestBenchmarkComparison:

@@ -1,7 +1,7 @@
 """Tests for packaging, SQL generation, and PowerBI modules."""
 from __future__ import annotations
 
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 import pytest
 
@@ -55,6 +55,7 @@ from src.tools.sql.generate_bulk_insert_sql import (
 )
 from src.engine.powerbi_packaging import (
     _rewrite_expression,
+    attach_pbip_project,
     resolve_pbip_template_root,
 )
 
@@ -1138,28 +1139,34 @@ class TestPowerBIPackaging:
             final_folder=final,
         )
         text = expr_file.read_text(encoding="utf-8")
-        # Path separator is OS-specific: Windows yields escaped backslashes
-        # (C:\\output\\...), POSIX yields forward slashes (C:/output/...).
-        # Both are valid TMDL M paths.
-        assert ("C:\\\\output\\\\my_dataset" in text
-                or "C:/output/my_dataset" in text)
+        assert text == f'expression ContosoFolder = "{final}"\n'
         assert "old\\\\path" not in text
 
-    def test_rewrite_expression_backslash_escaping(self, tmp_path):
-        """Backslashes in final_folder path must be escaped."""
+    @pytest.mark.parametrize("folder", ["C:\\Users\\test\\output", "\\\\server\\share\\run"])
+    def test_rewrite_expression_keeps_backslashes(self, tmp_path, folder):
+        """Power Query has no backslash escapes; doubling breaks network paths."""
         expr_file = self._make_expressions_file(
             tmp_path,
             'expression ContosoFolder = "placeholder"\n',
         )
-        final = Path("C:\\Users\\test\\output")
         _rewrite_expression(
             expressions_file=expr_file,
             expression_name="ContosoFolder",
-            final_folder=final,
+            final_folder=PureWindowsPath(folder),
         )
-        text = expr_file.read_text(encoding="utf-8")
-        # Backslashes should be doubled for TMDL M expression
-        assert "\\\\" in text or "/" in text  # Path may normalize to forward slashes
+        assert expr_file.read_text(encoding="utf-8") == f'expression ContosoFolder = "{folder}"\n'
+
+    def test_folder_name_with_power_query_escape_is_packaged(self, tmp_path):
+        """``#(`` starts an escape in Power Query text."""
+        template = tmp_path / "template"
+        definition = template / "M.SemanticModel" / "definition"
+        definition.mkdir(parents=True)
+        (definition / "expressions.tmdl").write_text('expression ContosoFolder = "x"\n', encoding="utf-8")
+        final = (tmp_path / "run #(1)").resolve()
+        final.mkdir()
+        attach_pbip_project(final, template, pbip_dst_name="P")
+        text = (final / "P" / "M.SemanticModel" / "definition" / "expressions.tmdl").read_text(encoding="utf-8")
+        assert "run #(#)(1)" in text
 
     def test_rewrite_expression_quote_escaping(self, tmp_path):
         """Double quotes in final_folder path must be escaped to prevent injection."""
@@ -1175,8 +1182,7 @@ class TestPowerBIPackaging:
             final_folder=final,
         )
         text = expr_file.read_text(encoding="utf-8")
-        # The quote must be escaped as \"
-        assert '\\"' in text or 'my"dataset' not in text
+        assert 'my""dataset"' in text  # Power Query doubles quotes
 
     def test_rewrite_expression_missing_raises(self, tmp_path):
         """If expression name not found, should raise PackagingError."""
@@ -1249,8 +1255,7 @@ class TestPowerBIPackaging:
         # The key check: there should be exactly one expression assignment with
         # properly escaped content
         assert text.count('expression ContosoFolder = "') == 1
-        # Escaped quotes should be present (\" not bare ")
-        # The malicious content should be inside a single string literal
+        assert '/""' in text.replace("\\", "/") and text.endswith('& """\n')
         lines = [line for line in text.splitlines() if "ContosoFolder" in line]
         assert len(lines) == 1
 

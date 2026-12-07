@@ -134,6 +134,7 @@ class ImportRequest(BaseModel):
     verify: bool = False
     manage_recovery: bool = True
     odbc_driver: Optional[str] = None
+    server_data_path: Optional[str] = None  # dataset folder as SQL Server sees it
     provision_tabular_user: bool = False
     tabular_login: Optional[str] = None
     tabular_password: Optional[str] = None
@@ -272,7 +273,7 @@ def _build_import_command(
     dataset_path: Path,
 ) -> tuple[list[str], dict[str, str]]:
     """Build an engine-specific importer command and password-safe environment."""
-    env = {**os.environ, "PYTHONUNBUFFERED": "1"}
+    env = {**os.environ, "PYTHONUNBUFFERED": "1", "PYTHONIOENCODING": "utf-8"}
 
     if req.engine == "postgres":
         cmd = [
@@ -335,6 +336,8 @@ def _build_import_command(
             cmd.extend(["--tabular-login", req.tabular_login])
     if req.odbc_driver:
         cmd.extend(["--odbc-driver", req.odbc_driver])
+    if req.server_data_path:
+        cmd.append(f"--server-data-path={req.server_data_path}")
 
     if req.password:
         env["SYNDATA_DB_PASSWORD"] = req.password
@@ -355,7 +358,7 @@ def _run_import_thread(job: dict, req: ImportRequest, dataset_path: Path):
         job["command"] = " ".join(cmd)
         proc = subprocess.Popen(
             cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-            text=True, bufsize=1, env=env, cwd=str(REPO_ROOT),
+            encoding="utf-8", errors="replace", bufsize=1, env=env, cwd=str(REPO_ROOT),
             **process_group_popen_kwargs(),
         )
         attach_process_tree(proc)

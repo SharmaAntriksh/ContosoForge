@@ -17,7 +17,7 @@ expression FxReadCSVFile = ```
 		        CsvDocument = 
 		            Csv.Document(
 		                FileContents,
-		                [Delimiter=",", Encoding=1252, QuoteStyle=QuoteStyle.None]
+		                [Delimiter=",", Encoding=65001, QuoteStyle=QuoteStyle.None]
 		            ),
 		        PromoteHeaders = Table.PromoteHeaders ( CsvDocument, [ PromoteAllScalars = true ] )
 		    in 
@@ -57,7 +57,7 @@ expression Transform_Returns_File =
 		        let
 		            Source = Csv.Document (
 		                Parameter_Returns,
-		                [ Delimiter = ",", Encoding = 1252, QuoteStyle = QuoteStyle.None ]
+		                [ Delimiter = ",", Encoding = 65001, QuoteStyle = QuoteStyle.None ]
 		            ),
 		            PromotedHeaders = Table.PromoteHeaders ( Source, [ PromoteAllScalars = true ] )
 		        in
@@ -75,7 +75,7 @@ expression Transform_Sample_Returns =
 		let
 		    Source = Csv.Document (
 		        Parameter_Returns,
-		        [ Delimiter = ",", Encoding = 1252, QuoteStyle = QuoteStyle.None ]
+		        [ Delimiter = ",", Encoding = 65001, QuoteStyle = QuoteStyle.None ]
 		    ),
 		    PromotedHeaders = Table.PromoteHeaders ( Source, [ PromoteAllScalars = true ] )
 		in
@@ -114,7 +114,7 @@ expression Transform_Sales_File =
 		        let
 		            Source = Csv.Document (
 		                Parameter_Sales,
-		                [ Delimiter = ",", Encoding = 1252, QuoteStyle = QuoteStyle.None ]
+		                [ Delimiter = ",", Encoding = 65001, QuoteStyle = QuoteStyle.None ]
 		            ),
 		            PromotedHeaders = Table.PromoteHeaders ( Source, [ PromoteAllScalars = true ] )
 		        in
@@ -132,7 +132,7 @@ expression Transform_Sample_Sales = ```
 		let
 		    Source = Csv.Document (
 		        Parameter_Sales, 
-		        [ Delimiter = ",", Encoding = 1252, QuoteStyle = QuoteStyle.None ]
+		        [ Delimiter = ",", Encoding = 65001, QuoteStyle = QuoteStyle.None ]
 		    ), 
 		    PromotedHeaders = Table.PromoteHeaders ( Source, [ PromoteAllScalars = true ] )
 		in
@@ -184,7 +184,7 @@ expression Sample_File_Complaints =
 
 expression Transform_Sample_Complaints =
 		let
-		    Source = Csv.Document ( Parameter_Complaints,[Delimiter=",", Encoding=1252, QuoteStyle=QuoteStyle.None] ),
+		    Source = Csv.Document ( Parameter_Complaints,[Delimiter=",", Encoding=65001, QuoteStyle=QuoteStyle.None] ),
 		    PromotedHeaders = Table.PromoteHeaders ( Source, [PromoteAllScalars=true]  )
 		in
 		    PromotedHeaders
@@ -201,7 +201,7 @@ expression Transform_Complaints_File =
 		        let
 		            Source = Csv.Document (
 		                Parameter_Complaints,
-		                [ Delimiter = ",", Encoding = 1252, QuoteStyle = QuoteStyle.None ]
+		                [ Delimiter = ",", Encoding = 65001, QuoteStyle = QuoteStyle.None ]
 		            ),
 		            PromotedHeaders = Table.PromoteHeaders ( Source, [ PromoteAllScalars = true ] )
 		        in
@@ -230,7 +230,7 @@ expression Sample_File_Inventory =
 
 expression Transform_Sample_Inventory =
 		let
-		    Source = Csv.Document ( Parameter_Inventory, [Delimiter=",", Encoding=1252, QuoteStyle=QuoteStyle.None] ),
+		    Source = Csv.Document ( Parameter_Inventory, [Delimiter=",", Encoding=65001, QuoteStyle=QuoteStyle.None] ),
 		    PromotedHeaders = Table.PromoteHeaders ( Source, [PromoteAllScalars=true] )
 		in
 		    PromotedHeaders
@@ -247,7 +247,7 @@ expression Transform_Inventory_File =
 		        let
 		            Source = Csv.Document (
 		                Parameter_Inventory,
-		                [ Delimiter = ",", Encoding = 1252, QuoteStyle = QuoteStyle.None ]
+		                [ Delimiter = ",", Encoding = 65001, QuoteStyle = QuoteStyle.None ]
 		            ),
 		            PromotedHeaders = Table.PromoteHeaders ( Source, [ PromoteAllScalars = true ] )
 		        in
@@ -276,7 +276,7 @@ expression Sample_File_Wishlist =
 
 expression Transform_Sample_Wishlist =
 		let
-		    Source = Csv.Document(Parameter_Wishlist,[Delimiter=",", Columns=7, Encoding=1252, QuoteStyle=QuoteStyle.None]),
+		    Source = Csv.Document(Parameter_Wishlist,[Delimiter=",", Columns=7, Encoding=65001, QuoteStyle=QuoteStyle.None]),
 		    #"Promoted Headers" = Table.PromoteHeaders(Source, [PromoteAllScalars=true])
 		in
 		    #"Promoted Headers"
@@ -293,7 +293,7 @@ expression Transform_Wishlist_File =
 		        let
 		            Source = Csv.Document (
 		                Parameter_Wishlist,
-		                [ Delimiter = ",", Encoding = 1252, QuoteStyle = QuoteStyle.None ]
+		                [ Delimiter = ",", Encoding = 65001, QuoteStyle = QuoteStyle.None ]
 		            ),
 		            PromotedHeaders = Table.PromoteHeaders ( Source, [ PromoteAllScalars = true ] )
 		        in

@@ -77,6 +77,10 @@ param (
     [ValidateSet("pascal", "snake")]
     [string]$IdentifierCase = "pascal",
 
+    # The run folder as SQL Server itself sees it, when that differs from this
+    # machine: a mount in a container ("/data/my-run") or a share.
+    [string]$ServerDataPath,
+
     # Override python executable. Defaults to the repo's .venv (no activation
     # needed), then to python on PATH.
     [string]$PythonExe,
@@ -183,6 +187,7 @@ try {
         $argsList += @("--provision-tabular-user", "--tabular-login", $TabularLogin)
     }
     if ($OdbcDriver) { $argsList += @("--odbc-driver", $OdbcDriver) }
+    if ($ServerDataPath) { $argsList += @("--server-data-path", $ServerDataPath) }
 
     if ($LoadWorkers -lt 1) {
         throw "-LoadWorkers must be >= 1 (got $LoadWorkers)."
@@ -215,6 +220,7 @@ try {
         if ($Verify)   { $flags += "verify" }
         if ($ProvisionTabularUser) { $flags += ("provision-tabular-user=" + $TabularLogin) }
         if ($OdbcDriver) { $flags += ("odbc=" + $OdbcDriver) }
+        if ($ServerDataPath) { $flags += ("server-data=" + $ServerDataPath) }
         $flags += ("case=" + $IdentifierCase)
         $flags += ("load-workers=" + $LoadWorkers)
 

@@ -444,11 +444,12 @@ def test_ddl_follows_policy_column_setting(tmp_path, inventory, expected):
 def _write_inventory_data(final: Path, file_format: str, columns) -> None:
     facts = final / "facts" / "inventory_snapshot"
     facts.mkdir(parents=True)
-    frame = pd.DataFrame({c: [1] for c in columns})
+    frame = pd.DataFrame({c: [True if file_format == "parquet" and c.endswith("Flag") else 1] for c in columns})
+    frame["SnapshotDate"] = pd.Timestamp("2024-01-01").date()
     if file_format == "csv":
         frame.to_csv(facts / "inventory_snapshot_chunk0001.csv", index=False)
     else:
-        frame.to_parquet(facts / "inventory_snapshot.parquet", index=False)
+        frame.to_parquet(facts.parent / "inventory_snapshot.parquet", index=False)
 
 
 @pytest.mark.parametrize("file_format", ["csv", "parquet"])

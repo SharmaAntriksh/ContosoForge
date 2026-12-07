@@ -171,7 +171,7 @@ One line per tripwire. Where a skill owns the detail, it's tagged `→ skill`; l
 
 ### SQL & Power BI — load **sql-and-dialects** before editing `src/tools/sql/`
 - **SQL escaping:** `N'...'` prefix for paths in `BULK INSERT FROM`; escape single quotes in `OBJECT_ID()` names. → sql-and-dialects
-- **TMDL injection:** escape `"` → `\"` in file paths embedded in Power BI M expressions (`powerbi_packaging.py`). → sql-and-dialects
+- **TMDL injection:** escape file paths embedded in Power BI M expressions with `_m_text` (`"` → `""`; backslashes stay single) in `powerbi_packaging.py`. → sql-and-dialects
 - **Constraints/indexes/views are generated from `src/tools/sql/schema_model.py`** (rendered by `constraint_sql.py`/`view_sql.py`), not hand-written SQL — edit the roster, not the output. → sql-and-dialects
 - **Identifier casing is an import-time choice, not generation.** Generation is always PascalCase. The importers (`--identifier-case pascal|snake`) re-render the whole SQL bundle in the chosen case via `src/engine/packaging/reemit_sql.py` (reads the run's config + data, drives the same roster generators, never touches CSV/parquet). The effective run shape (CLI overrides, OrderNumber width) comes from `config/sql_generation.json` written at packaging, since the packaged config.yaml predates overrides. snake is the Postgres quote-free win. → sql-and-dialects
 

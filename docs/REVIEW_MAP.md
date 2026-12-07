@@ -180,13 +180,13 @@ The other fact tables, built from summaries of sales.
 
 Turning working files into the final dataset folder, and checking it.
 
-- **Files:** `src/engine/packaging/**`, `src/engine/powerbi_packaging.py`, `src/engine/quality_report.py`
+- **Files:** `src/engine/packaging/**`, `src/engine/powerbi_packaging.py`, `src/engine/powerbi_model_sync.py`, `src/engine/quality_report.py`
 - **Also:** `samples/powerbi/`
 - **Takes in:** dimension files (3 to 6), fact files (9 and 10), SQL generators (12).
 - **Hands on:** the folder in `generated_datasets/`.
 - **Split further:** packaging; Power BI project and templates; `quality_report.py`.
 - **Review for:** missing or partly copied tables, Power BI columns and relationships that differ from the data, quality checks that cannot fail.
-- **Tests:** `test_package_output.py`, `test_packaging.py`, `test_quality_report.py`, `test_analytical_quality.py`, `test_reemit_sql.py`
+- **Tests:** `test_package_output.py`, `test_packaging.py`, `test_powerbi_model_sync.py`, `test_quality_report.py`, `test_analytical_quality.py`, `test_reemit_sql.py`
 - **Read first:** [analytical semantics](ANALYTICAL_SEMANTICS.md)
 
 ## Part 12: SQL scripts and database import
@@ -200,7 +200,7 @@ Table, key, index and view scripts, and loading SQL Server and PostgreSQL.
 - **Split further:** script generation; the two importers; views; verification queries.
 - **Review for:** wrong keys or types, unsafe quoting, differences between the two databases, views that double count.
 - **Watch:** keys, indexes and views come from `schema_model.py`. Passing tests use fake connections, so they do not prove a live import works.
-- **Tests:** `test_sql_tools.py`, `test_dialect.py`, `test_dialect_postgres.py`, `test_constraint_generation.py`, `test_view_generation.py`, `test_name_map.py`, `test_identifier_case.py`, `test_identifier_case_e2e.py`, `test_identifier_case_wiring.py`, `test_verification_gating.py`, `test_postgres_constraints.py`, `test_postgres_indexes.py`, `test_postgres_views_and_admin.py`, `test_postgres_import.py`, `test_sql_import_hardening.py`, `test_import_entrypoints.py`, `test_powershell_driver_preflight.py`, `test_powershell_import_python.py`
+- **Tests:** `test_sql_tools.py`, `test_dialect.py`, `test_dialect_postgres.py`, `test_constraint_generation.py`, `test_view_generation.py`, `test_name_map.py`, `test_identifier_case.py`, `test_identifier_case_e2e.py`, `test_identifier_case_wiring.py`, `test_verification_gating.py`, `test_postgres_constraints.py`, `test_postgres_indexes.py`, `test_postgres_views_and_admin.py`, `test_postgres_import.py`, `test_sql_import_hardening.py`, `test_sql_import_reliability.py`, `test_import_entrypoints.py`, `test_powershell_driver_preflight.py`, `test_powershell_import_python.py`
 - **Read first:** `sql-and-dialects` skill, [operations guides](operations/)
 
 ## Part 13: Web interface

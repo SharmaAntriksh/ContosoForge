@@ -77,7 +77,7 @@ table Wishlist
 				    InvokeCustom = Table.AddColumn (
 				        RemoveHidden,
 				        "Transform File",
-				        each Transform_Complaints_File ( [Content] )
+				        each Transform_Wishlist_File ( [Content] )
 				    ),
 				    RemoveOtherCol = Table.SelectColumns ( InvokeCustom, { "Transform File" } ),
 				    CombineTables = Table.ExpandTableColumn (

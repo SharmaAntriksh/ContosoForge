@@ -38,6 +38,7 @@ _SQL_TO_ARROW = {
     SqlType.DATETIME2: pa.date32(),
     SqlType.BIT: pa.bool_(),
     SqlType.VARCHAR: pa.string(),
+    SqlType.NVARCHAR: pa.string(),
     SqlType.CHAR: pa.string(),
     SqlType.TIME: pa.string(),
 }

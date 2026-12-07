@@ -45,7 +45,7 @@ queryGroup Fact\SecondaryFacts
 
 annotation __PBI_TimeIntelligenceEnabled = 0
 
-annotation PBI_QueryOrder = ["ContosoFolder","FxReadParquetFile","Products","ProductSubcategory","ProductCategory","Supplier","ProductProfile","Customer","PlanSubscription","Plan","CustomerProfile","OrganizationProfile","LoyaltyTiers","AcquisitionChannel","Dates","Store","Promotion","Geography","Currency","Employee","EmployeeStoreAssignment","ReturnReason","Channel","Time","Warehouse","ExchangeRate","ExchangeRateMonthly","OrderHeader","OrderDetail","Returns","Budget","BudgetMonthly","Inventory","Wishlist","Complaints","MeasureTable"]
+annotation PBI_QueryOrder = ["ContosoFolder","FxReadParquetFile","Products","ProductSubcategory","ProductCategory","Supplier","ProductProfile","Customer","PlanSubscription","Plan","CustomerProfile","OrganizationProfile","LoyaltyTiers","AcquisitionChannel","Dates","Store","Promotion","PromotionCategoryScope","Geography","Currency","Employee","EmployeeStoreAssignment","ReturnReason","Channel","Time","Warehouse","ExchangeRate","ExchangeRateMonthly","OrderHeader","OrderDetail","Returns","Budget","BudgetMonthly","Inventory","Wishlist","Complaints","MeasureTable"]
 
 annotation PBI_ProTooling = ["TMDLView_Desktop","DevMode"]
 
@@ -64,6 +64,7 @@ ref table AcquisitionChannel
 ref table Dates
 ref table Store
 ref table Promotion
+ref table PromotionCategoryScope
 ref table Geography
 ref table Currency
 ref table Employee

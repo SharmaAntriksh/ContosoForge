@@ -61,6 +61,14 @@ def VARCHAR(n: int | str, *, not_null: bool = False) -> ColumnSpec:
     return ColumnSpec(SqlType.VARCHAR, nullable=not not_null, args=(n,))
 
 
+def NVARCHAR(n: int | str, *, not_null: bool = False) -> ColumnSpec:
+    """Text with accents or symbols, e.g. product, place and currency names.
+
+    SQL Server's VARCHAR keeps only its own code page: ₹ would become ?.
+    """
+    return ColumnSpec(SqlType.NVARCHAR, nullable=not not_null, args=(n,))
+
+
 def CHAR(n: int, *, not_null: bool = False) -> ColumnSpec:
     return ColumnSpec(SqlType.CHAR, nullable=not not_null, args=(n,))
 
@@ -408,8 +416,8 @@ DIM_SCHEMAS: Dict[str, Schema] = {
         ("GenderCode", CHAR(1, not_null=True)),
         ("EmailAddress", VARCHAR(100, not_null=False)),
         ("PhoneNumber", VARCHAR(15, not_null=False)),
-        ("HomeAddress", VARCHAR(200, not_null=False)),
-        ("WorkAddress", VARCHAR(200, not_null=False)),
+        ("HomeAddress", NVARCHAR(200, not_null=False)),
+        ("WorkAddress", NVARCHAR(200, not_null=False)),
         ("Latitude", FLOAT(not_null=False)),
         ("Longitude", FLOAT(not_null=False)),
         ("PostalCode", VARCHAR(20, not_null=False)),
@@ -441,8 +449,8 @@ DIM_SCHEMAS: Dict[str, Schema] = {
         ("CreditScore", INT(not_null=False)),
         ("UrbanRural", VARCHAR(10, not_null=False)),
         ("TimeZone", VARCHAR(50, not_null=False)),
-        ("BirthCity", VARCHAR(100, not_null=False)),
-        ("CurrentCity", VARCHAR(100, not_null=False)),
+        ("BirthCity", NVARCHAR(100, not_null=False)),
+        ("CurrentCity", NVARCHAR(100, not_null=False)),
         ("EstimatedStoreAccessDistanceKm", FLOAT(not_null=False)),
         ("PreferredLanguage", VARCHAR(20, not_null=False)),
         ("HasOnlineAccount", BIT(not_null=True)),
@@ -480,7 +488,7 @@ DIM_SCHEMAS: Dict[str, Schema] = {
         ("HeadquarterCountry", VARCHAR(50, not_null=True)),
         ("Website", VARCHAR(200, not_null=True)),
         ("OrgDomain", VARCHAR(100, not_null=True)),
-        ("OrgAddress", VARCHAR(300, not_null=True)),
+        ("OrgAddress", NVARCHAR(300, not_null=True)),
         ("PrimaryContactName", VARCHAR(100, not_null=True)),
         ("PrimaryContactRole", VARCHAR(50, not_null=True)),
         ("NumberOfEmployees", INT(not_null=True)),
@@ -505,8 +513,8 @@ DIM_SCHEMAS: Dict[str, Schema] = {
     ),
     "Geography": (
         ("GeographyKey", INT_NN),
-        ("City", VARCHAR(100, not_null=True)),
-        ("State", VARCHAR(100, not_null=True)),
+        ("City", NVARCHAR(100, not_null=True)),
+        ("State", NVARCHAR(100, not_null=True)),
         ("Country", VARCHAR(100, not_null=True)),
         ("Continent", VARCHAR(100, not_null=True)),
         ("ISOCode", VARCHAR(10, not_null=True)),
@@ -523,10 +531,10 @@ DIM_SCHEMAS: Dict[str, Schema] = {
         ("EffectiveEndDate", DATE_NN),
         ("IsCurrent", BIT(not_null=True)),
         ("ProductCode", VARCHAR(200, not_null=True)),
-        ("ProductName", VARCHAR(200, not_null=True)),
-        ("ProductDescription", VARCHAR(500, not_null=True)),
+        ("ProductName", NVARCHAR(200, not_null=True)),
+        ("ProductDescription", NVARCHAR(500, not_null=True)),
         ("SubcategoryKey", INT_NN),
-        ("Brand", VARCHAR(30, not_null=True)),
+        ("Brand", NVARCHAR(30, not_null=True)),
         ("Class", VARCHAR(30, not_null=True)),
         ("Color", VARCHAR(30, not_null=True)),
         ("StockTypeCode", INT_NN),
@@ -601,7 +609,7 @@ DIM_SCHEMAS: Dict[str, Schema] = {
     "ProductSubcategory": (
         ("SubcategoryKey", INT_NN),
         ("SubcategoryLabel", VARCHAR(10, not_null=True)),
-        ("Subcategory", VARCHAR(100, not_null=True)),
+        ("Subcategory", NVARCHAR(100, not_null=True)),
         ("CategoryKey", INT(not_null=False)),
         ("MerchandiseClass", VARCHAR(30, not_null=True)),
         ("StrategicPriorityScore", DECIMAL(3, 1)),
@@ -632,11 +640,11 @@ DIM_SCHEMAS: Dict[str, Schema] = {
     ),
     "Warehouses": (
         ("WarehouseKey", INT_NN),
-        ("WarehouseName", VARCHAR(100, not_null=True)),
+        ("WarehouseName", NVARCHAR(100, not_null=True)),
         ("WarehouseType", VARCHAR(30, not_null=True)),
         ("Zone", VARCHAR(20, not_null=True)),
         ("Country", VARCHAR(100, not_null=True)),
-        ("Territory", VARCHAR(200, not_null=True)),
+        ("Territory", NVARCHAR(200, not_null=True)),
         ("GeographyKey", INT_NN),
         ("Capacity", INT(not_null=False)),
         ("SquareFootage", INT(not_null=False)),
@@ -647,7 +655,7 @@ DIM_SCHEMAS: Dict[str, Schema] = {
     "Stores": (
         ("StoreKey", INT_NN),
         ("StoreNumber", VARCHAR(10, not_null=True)),
-        ("StoreName", VARCHAR(200, not_null=True)),
+        ("StoreName", NVARCHAR(200, not_null=True)),
         ("StoreType", VARCHAR(20, not_null=True)),
         ("StoreFormat", VARCHAR(20, not_null=True)),
         ("OwnershipType", VARCHAR(20, not_null=True)),
@@ -674,7 +682,7 @@ DIM_SCHEMAS: Dict[str, Schema] = {
         ("StoreManagerLastName", VARCHAR(100, not_null=False)),
         ("Phone", VARCHAR(24, not_null=False)),
         ("StoreEmail", VARCHAR(120, not_null=False)),
-        ("StoreDescription", VARCHAR("MAX", not_null=False)),
+        ("StoreDescription", NVARCHAR("MAX", not_null=False)),
         ("CloseReason", VARCHAR("MAX", not_null=False)),
         ("SuccessorStoreKey", INT(not_null=False)),
         ("WarehouseKey", INT_NN),
@@ -713,7 +721,7 @@ DIM_SCHEMAS: Dict[str, Schema] = {
         ("CurrencyKey", INT_NN),
         ("CurrencyCode", VARCHAR(10, not_null=True)),
         ("CurrencyName", VARCHAR(50, not_null=True)),
-        ("CurrencySymbol", VARCHAR(10, not_null=True)),
+        ("CurrencySymbol", NVARCHAR(10, not_null=True)),
         ("DecimalPlaces", INT_NN),
     ),
     "Employees": (

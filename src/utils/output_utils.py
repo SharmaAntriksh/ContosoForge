@@ -357,6 +357,7 @@ _SQLTYPE_TO_ARROW: dict[SqlType, pa.DataType] = {
     SqlType.DATETIME2: pa.timestamp("us"),
     SqlType.TIME: pa.time64("us"),
     SqlType.VARCHAR: pa.string(),
+    SqlType.NVARCHAR: pa.string(),
     SqlType.CHAR: pa.string(),
 }
 
