@@ -50,7 +50,8 @@ RETURNS_REQUIRED_DETAIL_COLS: tuple[str, ...] = (
 # - CustomerKey/ProductKey/StoreKey/EmployeeKey are snapshotted from the sold line
 #   (value-at-transaction), so under SCD2 the ProductKey is the exact product
 #   *version* that was sold. They enable direct star relationships to those dims.
-# - ReturnNetPrice is a *line amount* prorated by returned quantity.
+# - ReturnNetPrice is the PER-UNIT net price of the sold line (= Sales.NetPrice);
+#   the return amount is ReturnQuantity * ReturnNetPrice, as in Sales.
 RETURNS_SCHEMA = pa.schema(
     [
         ("OrderNumber", pa.int32()),
@@ -87,9 +88,6 @@ class ReturnsConfig:
     max_splits: int = 3
     split_min_gap: int = 3
     split_max_gap: int = 20
-    # Integer-cent (largest-remainder) proration for multi-event returns. Default
-    # off reproduces the legacy per-event rounding byte-for-byte.
-    reconcile_cents: bool = False
     # Fulfillment-friction coupling (recomputed per line from
     # OrderNumber+OrderLineNumber). Defaults 0.0 => no effect (byte-identical to
     # the pre-3.4 behavior for direct/unit construction).
@@ -542,37 +540,11 @@ def build_sales_returns_from_detail(
         quality_mask, quality_multiplier,
     )
 
-    # --- ReturnNetPrice: summable event amount ---
-    # Sales.NetPrice is a PER-UNIT value. A return event therefore carries
-    # NetPrice * ReturnQuantity. Dividing by the sold Quantity here would price
-    # the same unit twice and materially understate multi-unit returns.
-    return_net_price = np.round(
-        net_price_exp * event_qty.astype(np.float64), 2)
-    if cfg.reconcile_cents and multi_idx.size:
-        # Integer-cent largest-remainder apportionment: a line's multi-event
-        # ReturnNetPrice values sum EXACTLY to its single-event equivalent
-        # (round(unit_price * ret_qty, 2)) instead of drifting by per-event
-        # rounding. Pure arithmetic — no RNG draw — so the flag-on path leaves the
-        # rest of the returns table (dates, reasons, qty, keys) byte-identical to
-        # the flag-off path; only multi-event ReturnNetPrice values change.
-        for i in multi_idx:
-            k = int(num_events[i])
-            p = int(offsets[i])
-            ev = event_qty[p:p + k].astype(np.int64)
-            rq_line = int(ev.sum())                      # == ret_qty[i]
-            if rq_line <= 0:
-                continue
-            unit_net_line = float(net_price[i])
-            total_cents = int(np.round(unit_net_line * rq_line * 100.0))
-            ideal = total_cents * ev
-            base = ideal // rq_line                       # floor cents per event
-            leftover = int(total_cents - int(base.sum()))
-            if leftover > 0:
-                rem = ideal - base * rq_line              # Hamilton remainders
-                # +1 cent to the largest remainders; ties broken by event order.
-                order = np.lexsort((np.arange(k), -rem))
-                base[order[:leftover]] += 1
-            return_net_price[p:p + k] = base.astype(np.float64) / 100.0
+    # --- ReturnNetPrice: per-unit net price of the returned item ---
+    # Mirrors Sales.NetPrice (also per unit), so the return amount is
+    # ReturnQuantity * ReturnNetPrice, the same SUMX pattern as Sales. Every
+    # event of a split return carries the sold line's unit price unchanged.
+    return_net_price = np.round(net_price_exp.astype(np.float64), 2)
 
     # --- ReturnEventKey: counter-based hash of the event's globally-unique
     # identity (OrderNumber, OrderLineNumber, ReturnSequence). Unique across

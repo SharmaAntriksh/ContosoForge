@@ -1118,11 +1118,17 @@ class ReturnQuantityConfig(_Base):
     full_line_probability: float = 0.85
     split_return_rate: float = 0.0
     max_splits: int = 3
-    # When true, a multi-event return's per-event ReturnNetPrice is apportioned in
-    # integer cents (largest-remainder) so the events sum EXACTLY to the line's
-    # single-event equivalent instead of drifting by per-event rounding. Default
-    # off: reproduces the historical per-event rounding byte-for-byte.
-    reconcile_cents: bool = False
+
+    @model_validator(mode="before")
+    @classmethod
+    def _strip_removed_keys(cls, data: Any) -> Any:
+        # `reconcile_cents` removed: ReturnNetPrice is now per-unit, so split
+        # events need no cent apportionment. Strip it from older models.yaml
+        # files so extra="forbid" doesn't reject them.
+        if isinstance(data, dict):
+            data = dict(data)
+            data.pop("reconcile_cents", None)
+        return data
 
 
 class ProductReturnRiskConfig(_Base):

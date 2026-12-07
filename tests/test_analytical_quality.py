@@ -28,7 +28,7 @@ def _passed(report: QualityReport, name: str) -> bool:
     return result.passed
 
 
-def test_return_amount_guard_reproduces_per_unit_double_division() -> None:
+def test_return_price_guard_requires_per_unit_sales_net_price() -> None:
     sales = pd.DataFrame({
         "OrderNumber": [1001],
         "OrderLineNumber": [1],
@@ -38,7 +38,7 @@ def test_return_amount_guard_reproduces_per_unit_double_division() -> None:
         "OrderNumber": [1001],
         "OrderLineNumber": [1],
         "ReturnQuantity": [2],
-        # Defect signature: 30 / sold_qty(3) * returned_qty(2).
+        # Old defect signature: 30 / sold_qty(3) * returned_qty(2).
         "ReturnNetPrice": [20.00],
     })
 
@@ -46,7 +46,14 @@ def test_return_amount_guard_reproduces_per_unit_double_division() -> None:
     _check_return_amount_integrity(report, sales, returns)
     assert not _passed(report, "Return amount reconciliation")
 
+    # Pre-fix amount semantics (NetPrice * ReturnQuantity) is no longer valid.
     returns["ReturnNetPrice"] = 60.00
+    report = QualityReport()
+    _check_return_amount_integrity(report, sales, returns)
+    assert not _passed(report, "Return amount reconciliation")
+
+    # Per-unit: ReturnNetPrice equals the sold line's Sales.NetPrice.
+    returns["ReturnNetPrice"] = 30.00
     report = QualityReport()
     _check_return_amount_integrity(report, sales, returns)
     assert _passed(report, "Return amount reconciliation")
@@ -320,7 +327,7 @@ def test_generate_report_includes_analytical_integrity_checks(tmp_path) -> None:
     html = report_path.read_text(encoding="utf-8")
     assert "Analytical Integrity" in html
     assert "Return amount reconciliation" in html
-    assert "20.00" in html and "60.00" in html
+    assert "40.00" in html and "60.00" in html
 
 
 def test_generate_report_does_not_treat_ri_projection_as_full_sales_table(
@@ -379,4 +386,4 @@ def test_generate_report_does_not_treat_ri_projection_as_full_sales_table(
     html = generate_quality_report(tmp_path).read_text(encoding="utf-8")
 
     assert "Return amount reconciliation" in html
-    assert "1 amount mismatch(es)" in html
+    assert "1 price mismatch(es)" in html

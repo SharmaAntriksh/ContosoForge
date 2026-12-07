@@ -133,6 +133,128 @@ def test_snapshot_history_and_temporal_contracts(customer_inputs, scd):
         assert heads.le(1).all()
 
 
+@pytest.mark.parametrize("scd", [False, True])
+def test_referral_links_point_to_earlier_active_individuals(customer_inputs, scd):
+    cfg, folder, geo = customer_inputs
+    # Two countries in one region, so SCD2 moves can cross a border.
+    geo.loc[geo.City == "Hamburg", ["City", "State", "Country"]] = ["Paris", "Paris", "France"]
+    geo.to_parquet(folder / "geography.parquet", index=False)
+    cfg.customers.total_customers = 3000
+    cfg.customers.pct_us, cfg.customers.pct_eu = 10, 60
+    cfg.customers.scd2.enabled = scd
+    cfg.customers.scd2.change_rate = 1
+    customers, profiles, _, _ = generate_synthetic_customers(cfg, folder)
+    columns = list(customers)
+    assert columns.index("ReferredByCustomerID") == columns.index("CustomerAcquisitionChannelKey") + 1
+    assert str(customers.ReferredByCustomerID.dtype) == "Int64"
+    # The link is an entity attribute: identical on every version of a customer.
+    assert customers.groupby("CustomerID").ReferredByCustomerID.nunique(dropna=False).eq(1).all()
+
+    first = customers.sort_values(["CustomerID", "EffectiveStartDate"]).drop_duplicates("CustomerID")
+    entity = first.set_index("CustomerID")
+    source = profiles.drop_duplicates("CustomerID").set_index("CustomerID").ReferralSource
+    linked = entity.loc[entity.ReferredByCustomerID.notna()]
+    referrer = entity.loc[linked.ReferredByCustomerID.astype("int64")]
+    assert len(linked) > 0.3 * (entity.CustomerType == "Individual").sum()
+    assert (linked.CustomerType == "Individual").all()
+    assert (referrer.CustomerType.to_numpy() == "Individual").all()
+    assert (referrer.index.to_numpy() != linked.index.to_numpy()).all()
+    assert (referrer.CustomerStartDate.to_numpy() < linked.CustomerStartDate.to_numpy()).all()
+    still_active = referrer.CustomerEndDate.isna().to_numpy() | (
+        referrer.CustomerEndDate.to_numpy() >= linked.CustomerStartDate.to_numpy())
+    assert still_active.all()
+    assert source.reindex(linked.index).isin(["Friend", "Family", "Colleague"]).all()
+    # Country and household are compared as of the referee's start date. The
+    # oracle scans every version that qualifies for each personal referral.
+    countries = customers.GeographyKey.map(geo.set_index("GeographyKey").Country)
+    versions = customers.assign(Country=countries).loc[customers.CustomerType == "Individual"]
+    if scd:
+        assert versions.groupby("CustomerID").Country.nunique().gt(1).any()
+    personal = entity.loc[source.reindex(entity.index).isin(["Friend", "Family", "Colleague"]).to_numpy()]
+    home = versions.drop_duplicates("CustomerID").set_index("CustomerID").Country
+    household_links = 0
+    for customer_id, row in personal.iterrows():
+        when = row.CustomerStartDate
+        eligible = versions.loc[(versions.CustomerStartDate < when)
+                                & (versions.CustomerEndDate.isna() | (versions.CustomerEndDate >= when))
+                                & (versions.EffectiveStartDate <= when) & (versions.EffectiveEndDate >= when)]
+        members = eligible.loc[eligible.HouseholdKey == row.HouseholdKey]
+        if source.loc[customer_id] == "Family" and len(members):
+            eligible = members
+            household_links += 1
+        else:
+            eligible = eligible.loc[eligible.Country == home.loc[customer_id]]
+        # Null only when nobody qualifies; otherwise the link is one who does.
+        if eligible.empty:
+            assert pd.isna(row.ReferredByCustomerID), customer_id
+        else:
+            assert row.ReferredByCustomerID in set(eligible.CustomerID), customer_id
+    assert household_links
+    # No referral source, or an organization, means no link.
+    unlinked = entity.loc[entity.CustomerType.eq("Organization")
+                          | source.reindex(entity.index).eq("None").to_numpy()]
+    assert unlinked.ReferredByCustomerID.isna().all()
+
+
+def test_referral_link_found_when_heavy_candidates_have_churned():
+    from src.dimensions.customers.referrals import add_referral_links
+    # 50 heavily weighted early customers churned before the referee joined; the
+    # only qualifying referrer has a tiny weight, so weighted redraws keep
+    # missing it and the exact fallback must find it.
+    n = 52
+    start = pd.to_datetime(["2010-01-01"] * (n - 1) + ["2020-01-01"])
+    end = pd.Series([pd.Timestamp("2012-01-01")] * (n - 2) + [pd.NaT, pd.NaT])
+    customers = pd.DataFrame({
+        "CustomerKey": range(1, n + 1), "CustomerID": range(1, n + 1),
+        "EffectiveStartDate": start, "EffectiveEndDate": pd.Timestamp("2099-12-31"),
+        "CustomerType": "Individual",
+        "CustomerStartDate": start, "CustomerEndDate": end,
+        "HouseholdKey": range(1, n + 1), "GeographyKey": 1,
+        "CustomerBaseWeight": [1000.0] * (n - 2) + [1e-9, 1.0],
+        "CustomerAcquisitionChannelKey": 1,
+    })
+    profile = pd.DataFrame({"CustomerID": range(1, n + 1),
+                            "ReferralSource": ["None"] * (n - 1) + ["Friend"]})
+    geography = pd.DataFrame({"GeographyKey": [1], "Country": ["Germany"]})
+    for seed in range(5):
+        out = add_referral_links(customers, profile, geography, seed)
+        assert out.ReferredByCustomerID.iloc[-1] == n - 1
+        assert out.ReferredByCustomerID.iloc[:-1].isna().all()
+
+
+def test_referral_exact_draws_follow_weights_and_validity():
+    from src.dimensions.customers.referrals import _exact_draws
+    day = pd.date_range("2020-01-01", periods=10).to_numpy()
+    since = day[[0, 0, 3, 6]]
+    until = day[[1, 9, 4, 9]]
+    weight = np.array([1.0, 1.0, 3.0, 1.0])
+    # Unsorted dates, each repeated: the qualifying rows differ on every date.
+    expected = {8: [1, 3], 1: [0, 1], 4: [1, 2], 5: [1]}
+    when = np.tile(day[list(expected)], 5000)
+    picks = _exact_draws(np.random.default_rng(1), since, until, weight, when)
+    for date, rows in expected.items():
+        drawn = picks[when == day[date]]
+        share = np.bincount(drawn, minlength=4) / drawn.size
+        target = np.zeros(4)
+        target[rows] = weight[rows] / weight[rows].sum()
+        assert set(drawn) == set(rows)
+        np.testing.assert_allclose(share, target, atol=0.03)
+    nobody = _exact_draws(np.random.default_rng(1), since[2:], until[2:], weight[2:], day[[5, 0]])
+    assert nobody.tolist() == [-1, -1]
+
+
+def test_referral_links_leave_other_columns_unchanged(customer_inputs):
+    from src.dimensions.customers.referrals import add_referral_links
+    cfg, folder, geo = customer_inputs
+    customers, profiles, _, _ = generate_synthetic_customers(cfg, folder)
+    again = add_referral_links(customers, profiles, geo, seed=42)
+    pd.testing.assert_frame_equal(again, customers)
+    other_seed = add_referral_links(customers, profiles, geo, seed=7)
+    pd.testing.assert_frame_equal(other_seed.drop(columns="ReferredByCustomerID"),
+                                  customers.drop(columns="ReferredByCustomerID"))
+    assert not other_seed.ReferredByCustomerID.equals(customers.ReferredByCustomerID)
+
+
 def test_observed_activity_independent_oracle():
     customers = pd.DataFrame({"CustomerKey": [1, 2, 3, 4], "CustomerID": [10, 10, 20, 30]})
     sales = pd.DataFrame({"CustomerKey": [1, 1, 2, 2, 3, 3], "CurrencyKey": [1, 1, 1, 2, 1, 1],
@@ -334,6 +456,34 @@ def test_profile_schema_and_relationships_match_all_pbip_variants():
             blocks = relationships.split("\nrelationship ")
             assert any(f"{table}.CustomerKey" in block and "Customer.CustomerKey" in block
                        and "fromCardinality: one" in block and "bothDirections" in block for block in blocks)
+
+
+def test_customer_referral_column_in_all_pbip_variants():
+    root = Path(__file__).resolve().parents[1] / "samples/powerbi/templates"
+    files = list(root.rglob("Customer.tmdl"))
+    assert len(files) == 6
+    for path in files:
+        text = path.read_text(encoding="utf-8")
+        block = re.search(r"^\tcolumn ReferredByCustomerID\r?\n(.*?)(?=^\tcolumn |^\tpartition )", text, re.M | re.S)
+        assert block, path
+        assert "dataType: int64" in block.group(1) and "summarizeBy: none" in block.group(1)
+        # CSV partitions type columns explicitly; an untyped key loads as text.
+        if "FxReadCSVFile" in text:
+            assert '{"ReferredByCustomerID", Int64.Type}' in text, path
+        relationships = (path.parent.parent / "relationships.tmdl")
+        if relationships.exists():
+            assert "ReferredByCustomerID" not in relationships.read_text(encoding="utf-8")
+
+
+def test_return_net_price_is_not_auto_summed_in_pbip_variants():
+    # ReturnNetPrice is per unit; the amount is SUMX(ReturnQuantity * ReturnNetPrice).
+    root = Path(__file__).resolve().parents[1] / "samples/powerbi/templates"
+    files = list(root.rglob("Returns.tmdl"))
+    assert len(files) == 6
+    for path in files:
+        text = path.read_text(encoding="utf-8")
+        block = re.search(r"^\tcolumn ReturnNetPrice\r?\n(.*?)(?=^\tcolumn |^\tpartition )", text, re.M | re.S)
+        assert block and "summarizeBy: none" in block.group(1), path
 
 
 @pytest.mark.parametrize("fmt", ["csv", "parquet", "delta"])

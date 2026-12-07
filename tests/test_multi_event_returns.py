@@ -69,53 +69,12 @@ def _ugly_detail(n: int = 60) -> pa.Table:
     })
 
 
-class TestReconcileCents:
-    """6.8 SP4 — integer-cent (largest-remainder) return proration, default off."""
-
-    _CFG = dict(enabled=True, return_rate=1.0, split_return_rate=1.0,
-                max_splits=3, full_line_probability=1.0)
-
-    def test_off_by_default_matches_legacy_rounding(self):
-        # Default (reconcile_cents=False): every event is the legacy
-        # round(per-unit NetPrice * event_qty, 2).
-        detail = _ugly_detail()
-        cfg = ReturnsConfig(**self._CFG)
-        assert cfg.reconcile_cents is False
-        out = build_sales_returns_from_detail(detail, chunk_seed=42, cfg=cfg)
-        rq = out.column("ReturnQuantity").to_numpy()
-        rnp = out.column("ReturnNetPrice").to_numpy()
-        expected = np.round((100.0 / 3.0) * rq, 2)
-        np.testing.assert_allclose(rnp, expected, atol=1e-9)
-
-    def test_on_reconciles_each_line_to_the_penny(self):
-        # reconcile_cents=True: each line's events sum EXACTLY to the single-event
-        # equivalent — here round(unit_price * qty, 2) = round(100.00, 2) = 100.00.
-        detail = _ugly_detail()
-        cfg = ReturnsConfig(**self._CFG, reconcile_cents=True)
-        out = build_sales_returns_from_detail(detail, chunk_seed=42, cfg=cfg)
-        so = out.column("OrderNumber").to_numpy()
-        rnp = out.column("ReturnNetPrice").to_numpy()
-        for order_num in np.unique(so):
-            total = rnp[so == order_num].sum()
-            assert abs(total - 100.00) < 1e-9, f"order {order_num}: {total} != 100.00"
-
-    def test_on_changes_only_net_price_not_the_rng_stream(self):
-        # Pure arithmetic, no RNG: everything except ReturnNetPrice is byte-identical
-        # between flag-off and flag-on, and at least one drifting line actually changes.
-        detail = _ugly_detail()
-        off = build_sales_returns_from_detail(
-            detail, chunk_seed=42, cfg=ReturnsConfig(**self._CFG))
-        on = build_sales_returns_from_detail(
-            detail, chunk_seed=42, cfg=ReturnsConfig(**self._CFG, reconcile_cents=True))
-        for col in ("OrderNumber", "OrderLineNumber", "ReturnDate", "ReturnReasonKey",
-                    "ReturnQuantity", "ReturnSequence", "ReturnEventKey"):
-            np.testing.assert_array_equal(
-                off.column(col).to_numpy(), on.column(col).to_numpy(),
-                err_msg=f"{col} changed — reconcile must not touch the RNG stream")
-        # A 3-way even split of 100/3 drifts (99.99) off but reconciles (100.00) on.
-        assert not np.array_equal(
-            off.column("ReturnNetPrice").to_numpy(),
-            on.column("ReturnNetPrice").to_numpy())
+class TestRemovedReconcileCents:
+    def test_legacy_models_key_is_accepted_and_ignored(self):
+        from src.engine.config.config_schema import ReturnQuantityConfig
+        cfg = ReturnQuantityConfig(reconcile_cents=True, max_splits=3)
+        assert not hasattr(cfg, "reconcile_cents")
+        assert cfg.max_splits == 3
 
 
 class TestBackwardCompat:
@@ -140,7 +99,25 @@ class TestBackwardCompat:
 
 
 class TestReturnNetPriceSemantics:
-    def test_amount_is_per_unit_net_price_times_return_quantity(self):
+    def test_price_is_per_unit_sales_net_price_on_every_event(self):
+        detail = _ugly_detail()
+        cfg = ReturnsConfig(
+            enabled=True,
+            return_rate=1.0,
+            split_return_rate=1.0,
+            max_splits=3,
+            full_line_probability=1.0,
+        )
+        result = build_sales_returns_from_detail(detail, chunk_seed=42, cfg=cfg)
+        assert result.num_rows > detail.num_rows  # splits happened
+
+        order_number = result.column("OrderNumber").to_numpy()
+        return_price = result.column("ReturnNetPrice").to_numpy()
+        sold_net_price = detail.column("NetPrice").to_numpy()
+        expected = np.round(sold_net_price[order_number.astype(np.int64) - 1], 2)
+        np.testing.assert_allclose(return_price, expected, atol=1e-9)
+
+    def test_sumx_amount_reconciles_to_sold_price_times_returned_units(self):
         detail = _make_detail(100)
         cfg = ReturnsConfig(
             enabled=True,
@@ -148,12 +125,12 @@ class TestReturnNetPriceSemantics:
             split_return_rate=1.0,
             max_splits=3,
             full_line_probability=1.0,
-            reconcile_cents=True,
         )
         result = build_sales_returns_from_detail(detail, chunk_seed=42, cfg=cfg)
 
         order_number = result.column("OrderNumber").to_numpy()
-        return_amount = result.column("ReturnNetPrice").to_numpy()
+        amount = (result.column("ReturnNetPrice").to_numpy()
+                  * result.column("ReturnQuantity").to_numpy())
         return_qty = result.column("ReturnQuantity").to_numpy()
         sold_net_price = detail.column("NetPrice").to_numpy()
 
@@ -161,9 +138,8 @@ class TestReturnNetPriceSemantics:
             event_mask = order_number == current_order
             row_idx = int(current_order) - 1
             expected = np.round(
-                sold_net_price[row_idx] * return_qty[event_mask].sum(), 2)
-            actual = np.round(return_amount[event_mask].sum(), 2)
-            assert actual == expected
+                np.round(sold_net_price[row_idx], 2) * return_qty[event_mask].sum(), 2)
+            assert np.round(amount[event_mask].sum(), 2) == expected
 
 
 class TestMultiEventReturns:

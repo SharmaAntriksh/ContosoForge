@@ -149,6 +149,7 @@ On spinning disks, parallel workers cause seek thrashing. Use 2 workers max.
 | `-ProvisionTabularUser` | After import, ensure a SQL login + DB user exists with `DB_OWNER`. See [tabular-user.md](./tabular-user.md). |
 | `-TabularLogin` | Login name for the tabular user (default: `tabular_user`) |
 | `-TabularPassword` | `SecureString` password for the tabular user |
+| `-PythonExe` | Python interpreter to invoke. Defaults to the repo's `.venv` (no activation needed), then `python` on `PATH`. |
 
 ---
 

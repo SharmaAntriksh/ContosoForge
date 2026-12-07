@@ -77,8 +77,9 @@ param (
     [ValidateSet("pascal", "snake")]
     [string]$IdentifierCase = "pascal",
 
-    # Override python executable (defaults to active venv python if venv is activated)
-    [string]$PythonExe = "python",
+    # Override python executable. Defaults to the repo's .venv (no activation
+    # needed), then to python on PATH.
+    [string]$PythonExe,
 
     # Show full absolute paths in the "Running:" line
     [switch]$ShowFullPaths
@@ -113,20 +114,12 @@ try {
         throw "sql/sqlserver/load/ folder is empty - no data files to load in: $loadDir"
     }
 
-    # Log the resolved python interpreter and version
-    $pyResolvedPath = (Get-Command $PythonExe -ErrorAction SilentlyContinue).Source
-    if ($pyResolvedPath) {
-        $pyVer = & $PythonExe -c "import sys; v=sys.version_info; print(str(v.major)+'.'+str(v.minor)+'.'+str(v.micro))" 2>$null
-        Write-Step "Python : $($pyVer.Trim())  [$pyResolvedPath]"
-    } else {
-        Write-Step "Python : $PythonExe (not resolved on PATH)" -Level warn
-    }
+    # Resolve and log the python interpreter (explicit > repo .venv > PATH)
+    $PythonExe = Resolve-ImportPython -PythonExe $PythonExe -ProjectRoot $RepoRoot
 
     # Preflight: repair incomplete installs ('sql' is a compatibility extra;
     # pyodbc is now a core dependency).
-    if ($pyResolvedPath) {
-        Invoke-DriverSelfHeal -PythonExe $PythonExe -Module "pyodbc" -Extra "sql" -ProjectRoot $RepoRoot
-    }
+    Invoke-DriverSelfHeal -PythonExe $PythonExe -Module "pyodbc" -Extra "sql" -ProjectRoot $RepoRoot
 
     # Build argument list (array form handles spaces safely)
     $argsList = @(
