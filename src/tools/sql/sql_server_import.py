@@ -7,11 +7,12 @@ import re
 from pathlib import Path
 from typing import Iterable, List, Tuple
 
-from src.exceptions import SqlServerImportError
+from src.exceptions import SqlServerImportError, ValidationError
 from src.tools.sql._import_common import (
     _extract_tables_from_create_sql,
     _log,
     _run_with_spinner,
+    check_load_files,
     find_create_sql as _find_create_sql,
     find_prepare_load_script,
     find_finish_load_script,
@@ -1108,11 +1109,11 @@ def import_sql_server(
             "or under 'sql/sqlserver/schema/tables/'."
         )
 
-    # Before creating a database: are the files to load all there?
     try:
-        for load_file in ordered_load_files(load_dir):
-            rebase_load_paths(_read_sql_text(load_file), run_dir)
-    except FileNotFoundError as exc:
+        check_load_files(
+            [_read_sql_text(f) for f in ordered_load_files(load_dir)], [_read_sql_text(f) for f in tables_files], run_dir,
+        )
+    except (FileNotFoundError, ValidationError) as exc:
         raise SqlServerImportError(str(exc)) from exc
 
     _t_total = _time.time()

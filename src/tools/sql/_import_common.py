@@ -6,12 +6,15 @@ row counts), and a path-shortening utility for log lines.
 """
 from __future__ import annotations
 
+import csv
 import re
 import sys
 import threading
 import time
 from datetime import datetime
 from pathlib import Path
+
+from src.exceptions import ValidationError
 
 
 # ANSI color codes matching the pipeline's logging_utils.py
@@ -185,6 +188,51 @@ def rebase_load_paths(sql_text: str, run_dir: Path, server_dir: str | None = Non
         return match.group(1) + target.replace("'", "''") + match.group(3)
 
     return _LOAD_PATH_RE.sub(_rebase, sql_text)
+
+
+_CREATE_BLOCK_RE = re.compile(
+    r"CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(?P<name>[^\s(]+)\s*\((?P<body>.*?)^\s*\)",
+    flags=re.IGNORECASE | re.DOTALL | re.MULTILINE,
+)
+_LOAD_STATEMENT_RE = re.compile(
+    r"^\s*(?:COPY|BULK\s+INSERT)\s+(?P<name>\S+)\s+FROM\s+N?'(?P<path>(?:[^']|'')*)'",
+    flags=re.IGNORECASE | re.MULTILINE,
+)
+
+
+def _plain(identifier: str) -> str:
+    """Last part of an identifier without quotes, case or underscores."""
+    return identifier.split(".")[-1].strip('[]" ').replace("_", "").lower()
+
+
+def check_load_files(load_scripts: list[str], create_scripts: list[str], run_dir: Path) -> None:
+    """Check every file to load before a database is created. Takes the script texts.
+
+    Raises FileNotFoundError when one is missing, and ValidationError when its
+    columns are not those of its table in the same order. COPY and BULK INSERT
+    load by position, so swapped columns of one type would load without an error.
+    """
+    columns: dict[str, list[str]] = {}
+    for script in create_scripts:
+        for block in _CREATE_BLOCK_RE.finditer(script):
+            names = re.findall(r'^\s*(\[[^\]]+\]|"[^"]+")\s+\w', block["body"], flags=re.MULTILINE)
+            columns[_plain(block["name"])] = [_plain(n) for n in names]
+
+    for script in load_scripts:
+        for statement in _LOAD_STATEMENT_RE.finditer(rebase_load_paths(script, run_dir)):
+            expected = columns.get(_plain(statement["name"]))
+            path = Path(statement["path"].replace("''", "'"))
+            if not expected or not path.is_file():
+                continue
+            with path.open(encoding="utf-8-sig", newline="") as handle:
+                found = [_plain(name) for name in next(csv.reader(handle), [])]
+            if found != expected:
+                table = statement["name"].split(".")[-1].strip('[]"')
+                reason = "in another order" if sorted(found) == sorted(expected) else "different"
+                raise ValidationError(
+                    f"The columns of {path.name} are {reason} than those of table {table}, so values "
+                    "would load into the wrong columns. Generate the dataset again."
+                )
 
 
 def _short_path(p: Path, *, base: Path | None = None) -> str:

@@ -54,12 +54,13 @@ import threading
 import time as _time
 from pathlib import Path
 
-from src.exceptions import PostgresImportError
+from src.exceptions import PostgresImportError, ValidationError
 from src.tools.sql._import_common import (
     _extract_tables_from_create_sql,
     _log,
     _run_with_spinner,
     _short_path,
+    check_load_files,
     find_create_sql,
     list_sql_files,
     ordered_load_files,
@@ -966,11 +967,11 @@ def import_postgres(
     schema_files = [f for f in schema_files if f not in constraint_files]
 
     load_files = ordered_load_files(load_dir)
-    # Before creating a database: are the files to load all there?
     try:
-        for load_file in load_files:
-            rebase_load_paths(_read_sql_text(load_file), run_dir)
-    except FileNotFoundError as exc:
+        check_load_files(
+            [_read_sql_text(f) for f in load_files], [_read_sql_text(f) for f in schema_files], run_dir,
+        )
+    except (FileNotFoundError, ValidationError) as exc:
         raise PostgresImportError(str(exc)) from exc
 
     pg = _require_psycopg()

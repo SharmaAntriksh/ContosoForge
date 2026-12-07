@@ -35,7 +35,7 @@ and count Python only.
 
 Found during those reviews and not fixed or checked yet:
 
-- [ ] **Part 12:** run a live PostgreSQL import, and a SQL Server import into a container.
+- [ ] **Part 12:** run a SQL Server import into a container.
 
 ## Suggested order
 

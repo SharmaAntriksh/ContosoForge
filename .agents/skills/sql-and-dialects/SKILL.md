@@ -135,6 +135,11 @@ BULK INSERT leaves foreign keys and CHECK constraints unchecked. The SQL Server 
 checks them after the load, and fails at the end if one does not hold or a key could not
 be restored. Output may be piped in an ANSI code page: entrypoints call `make_output_safe()`.
 
+CSV files load by position, so their columns must be in the order of the SQL table.
+Both come from `static_schemas.py`; do not give a writer its own column order.
+Before creating a database, both importers compare every CSV header with its table
+(`check_load_files` in `_import_common.py`).
+
 Both live importers reject an existing target database. Use a fresh name for a
 new import. An interrupted import may leave a partial database, and SQL Server
 may need its recovery model restored. Keep graceful stop/finally cleanup intact;

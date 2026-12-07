@@ -10,6 +10,7 @@ import yaml
 from src.engine.runners.pipeline_runner import run_pipeline
 from src.facts.inventory import runner as inventory_runner
 from src.facts.sales.sales import _design_order_id_space
+from src.tools.sql._import_common import check_load_files
 from src.versioning import version_store
 from tests import sales_gen
 
@@ -73,6 +74,25 @@ def test_large_run_too_short_to_stock_anything_has_an_inventory_table(generate, 
     assert found
     if file_format == "parquet":
         assert len(pd.read_parquet(found[0])) == 0
+
+
+@pytest.mark.parametrize("sales_output", ["sales", "sales_order", "both"])
+def test_csv_columns_are_in_the_order_of_the_sql_tables(generate, sales_output):
+    def change(cfg):
+        cfg["sales"].update(file_format="csv", sales_output=sales_output)
+        for section in ("returns", "budget", "inventory", "subscriptions", "wishlists", "complaints"):
+            cfg[section]["enabled"] = True
+        cfg["subscriptions"]["generate_bridge"] = True
+        cfg["products"]["scd2"]["enabled"] = cfg["customers"]["scd2"]["enabled"] = True
+
+    folder = generate(change, total_rows=2_000, customers=200)
+    for dialect in ("sqlserver", "postgres"):
+        load, create = (
+            [p.read_text(encoding="utf-8") for p in (folder / "sql" / dialect).rglob(pattern)]
+            for pattern in ("load/*.sql", "0[12]_create_[df]*.sql")
+        )
+        assert load and len(create) == 2
+        check_load_files(load, create, folder)
 
 
 def test_order_numbers_leave_room_for_a_busy_day():

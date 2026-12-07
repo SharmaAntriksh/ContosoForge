@@ -8,9 +8,9 @@ from unittest.mock import MagicMock
 import pandas as pd
 import pytest
 
-from src.exceptions import SqlServerImportError
+from src.exceptions import SqlServerImportError, ValidationError
 from src.tools.sql import sql_server_import as ssi
-from src.tools.sql._import_common import make_output_safe, rebase_load_paths
+from src.tools.sql._import_common import check_load_files, make_output_safe, rebase_load_paths
 from src.tools.sql.dialect import PostgresDialect, SqlServerDialect
 from src.tools.sql.schema_model import PrimaryKey, select_sections
 from src.tools.sql.view_sql import PASS_THROUGH_VIEWS
@@ -48,6 +48,25 @@ def test_server_can_see_the_dataset_under_another_path(dataset, server_dir, expe
     assert rebase_load_paths(script, dataset, server_dir) == f"BULK INSERT [Sales] FROM N'{expected}' WITH (x);"
     with pytest.raises(FileNotFoundError):  # still looked up on this machine
         rebase_load_paths(script.replace("0001", "0002"), dataset, server_dir)
+
+
+@pytest.mark.parametrize("header, problem", [
+    ("UnitPrice,NetPrice", None), ("NetPrice,UnitPrice", "in another order"), ("UnitPrice", "different"),
+])
+@pytest.mark.parametrize("create, load", [
+    ("CREATE TABLE [dbo].[Sales] (\n    [UnitPrice] DECIMAL(8, 2),\n    [NetPrice] DECIMAL(8, 2)\n);",
+     "BULK INSERT [Sales]\nFROM N"),
+    ('CREATE TABLE "public"."sales" (\n    "unit_price" DECIMAL(8, 2),\n    "net_price" DECIMAL(8, 2)\n);',
+     'COPY "public"."sales"\nFROM '),
+])
+def test_files_with_other_columns_than_their_table_are_refused(dataset, create, load, header, problem):
+    (dataset / "facts/sales/sales_chunk0001.csv").write_text(f"{header}\n1,2\n", encoding="utf-8")
+    scripts = [f"-- Sales\n{load}'/old/facts/sales/sales_chunk0001.csv' WITH (x);"], [create]
+    if problem is None:
+        check_load_files(*scripts, dataset)
+    else:
+        with pytest.raises(ValidationError, match=f"sales_chunk0001.csv are {problem}.*table (S|s)ales"):
+            check_load_files(*scripts, dataset)
 
 
 def test_postgres_names_the_database_when_a_file_goes_missing_mid_import(dataset, monkeypatch):
