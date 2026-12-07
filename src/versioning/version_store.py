@@ -120,6 +120,10 @@ def should_regenerate(name: str, cfg_section, parquet_path: Path) -> bool:
     1. Parquet missing
     2. Version file missing
     3. Config hash changed
+
+    Callers rebuild right after a True result, so a changed hash also drops the
+    old version file. Otherwise a build that stops after replacing the parquet
+    would look current again once the config is changed back.
     """
     # Condition A: Parquet file missing
     if not parquet_path.exists():
@@ -135,6 +139,7 @@ def should_regenerate(name: str, cfg_section, parquet_path: Path) -> bool:
 
     # Condition C: Config changed
     if old.get("config_hash") != new_hash:
+        delete_version(name)
         return True
 
     return False

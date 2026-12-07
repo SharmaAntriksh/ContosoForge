@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import difflib
 import json
 from collections.abc import Mapping
 from datetime import date as _date
@@ -128,7 +129,7 @@ def _coerce_optional_positive_int(
 # Public API
 # ---------------------------------------------------------------------------
 
-def load_config(path: str | Path = "config.yaml"):
+def load_config(path: str | Path = "config.yaml", *, lenient: bool = False):
     """Load the *pipeline* config (config.yaml) and normalize safely.
 
     This loader REQUIRES defaults (or _defaults) to exist because the pipeline
@@ -137,9 +138,15 @@ def load_config(path: str | Path = "config.yaml"):
     Returns a typed :class:`AppConfig` Pydantic model that also supports
     dict-style access (``cfg["key"]``, ``cfg.get()``, etc.) via the
     dict-compatibility mixin.
+
+    ``lenient=True`` is for reading the config packaged with an existing dataset:
+    it skips the unknown-section, rate and choice checks, which must not stop an
+    import of data generated before those checks existed.
     """
     from src.engine.config.config_schema import AppConfig
 
+    if not lenient:
+        _reject_unknown_sections(Path(path))
     raw = _load_and_normalize(
         path=path,
         require_defaults=True,
@@ -157,7 +164,25 @@ def load_config(path: str | Path = "config.yaml"):
             "Identifier casing is chosen at import time via --identifier-case "
             "on the import runners (see docs/operations/*-import.md)."
         )
-    return AppConfig.from_raw_dict(raw)
+    return AppConfig.from_raw_dict(raw, lenient=lenient)
+
+
+def _reject_unknown_sections(path: Path) -> None:
+    """Catch a misspelled top-level section, which would otherwise be ignored."""
+    from src.engine.config.config_schema import AppConfig
+
+    if not path.exists():
+        return  # the loader reports the missing file
+    # facts and sql are retired sections that still load.
+    known = set(AppConfig.model_fields) | {"facts", "sql"}
+    problems = []
+    for key in _load_any(path):
+        if str(key) in known or str(key).startswith("_"):
+            continue
+        close = difflib.get_close_matches(str(key), known, n=1)
+        problems.append(f"{key!r}" + (f" (did you mean {close[0]!r}?)" if close else ""))
+    if problems:
+        raise ConfigError(f"Unknown top-level section(s) in {path.name}: {', '.join(problems)}")
 
 
 # Backward-compatible aliases
@@ -326,9 +351,9 @@ def _expand_partition_by(cfg: Dict[str, Any]) -> Dict[str, Any]:
         return cfg
     if "partitioning" in sales:
         return cfg
-    part_by = sales.pop("partition_by", None)
-    if part_by is None:
+    if "partition_by" not in sales:
         return cfg
+    part_by = sales.pop("partition_by")
 
     if isinstance(part_by, list) and part_by:
         sales["partitioning"] = {"enabled": True, "columns": [str(c) for c in part_by]}

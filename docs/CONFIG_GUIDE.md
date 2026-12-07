@@ -8,6 +8,11 @@ migration are documented in [Customer dimensions](CUSTOMER_DIMENSIONS.md).
 
 This guide documents every section and knob in `config.yaml`. Sections are listed in the same order as the config file.
 
+Settings are checked before anything is generated. A misspelled section or key is
+an error, and so is a probability or share outside 0 to 1 (write 5% as `0.05`).
+`customers.region_mix` and `customers.org_pct` are the exceptions: they are
+percentages. Run `python main.py --dry-run` to check a config.
+
 ---
 
 ## Scale
@@ -74,7 +79,7 @@ Controls the sales fact table: output format, structure, and performance tuning.
 | `sales.advanced.chunk_size` | Rows per parallel worker chunk. Smaller chunks mean more parallelism but more overhead. Default 1M is a good balance for most machines. | `1_000_000` |
 | `sales.advanced.workers` | Number of worker processes for parallel sales generation. Set to `null` for auto-detect (CPU count). Don't exceed your CPU count. | `8` |
 | `sales.advanced.row_group_size` | Parquet row group size. Controls memory usage during reads and predicate pushdown granularity. | `1_000_000` |
-| `sales.advanced.compression` | Parquet compression codec. Options: `snappy` (fast), `zstd` (smaller), `gzip`, `lz4`, `none`. | `"snappy"` |
+| `sales.advanced.compression` | Parquet compression codec. Options: `snappy` (fast), `zstd` (smaller), `gzip`, `brotli`, `lz4`, `none`. | `"snappy"` |
 
 ---
 
@@ -332,7 +337,7 @@ Exchange rate dimension: currency pairs and rate simulation.
 | `exchange_rates.to_currencies` | List of target currency codes. Rates are generated as each `from` → each `to` pair via triangulation through USD. | `["CAD", "GBP", "EUR", "INR", "AUD", "CNY", "JPY"]` |
 | `exchange_rates.base_currency` | The reference currency for the master FX file. Must be `"USD"` (master file is USD-based). | `"USD"` |
 | `exchange_rates.future_annual_drift` | Annual compounding drift rate applied to project rates beyond today's date. Simulates gradual currency movement for future dates. | `0.02` |
-| `exchange_rates.include_monthly` | Generate `exchange_rates_monthly.parquet` with monthly aggregated rates alongside the daily rates table. | `true` |
+| `exchange_rates.include_monthly` | Generate `exchange_rates_monthly.parquet` with monthly aggregated rates alongside the daily rates table. When `false`, the Power BI project is packaged without the `ExchangeRateMonthly` table. | `true` |
 
 > Exchange rate dates are always coupled to `defaults.dates.start/end`. You cannot set FX dates independently.
 

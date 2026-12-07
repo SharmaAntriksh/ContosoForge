@@ -1094,8 +1094,10 @@ class TestPathUtilities:
         assert "OrderHeader" in tables
 
     def test_tables_from_sales_cfg_invalid_mode(self):
+        sales_cfg = SalesConfig()
+        sales_cfg.sales_output = "invalid"  # assignment skips schema validation
         with pytest.raises(ValueError, match="Invalid sales_output"):
-            tables_from_sales_cfg(SalesConfig.model_validate({"sales_output": "invalid"}))
+            tables_from_sales_cfg(sales_cfg)
 
     def test_tables_from_sales_cfg_returns_enabled(self):
         tables = tables_from_sales_cfg(

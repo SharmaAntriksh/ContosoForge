@@ -374,7 +374,7 @@ class TestModelsLockSafety:
 
         def update_models(i):
             try:
-                text = yaml.safe_dump({"models": {"quantity": {"min_qty": i}}})
+                text = yaml.safe_dump({"models": {"quantity": {"min_qty": i, "max_qty": 10}}})
                 resp = client.post("/api/models", json={"yaml_text": text})
                 if resp.status_code != 200:
                     errors.append(f"Thread {i}: status {resp.status_code}")
@@ -1881,3 +1881,132 @@ class TestSharedStateHelpers:
         promos = PromotionsConfig()
         set_campaign_rate_total(promos, -10)
         assert campaign_rate_total(promos) == 0
+
+
+# ===================================================================
+# Invalid config files and settings
+# ===================================================================
+
+class TestInvalidConfigFile:
+    """A bad config.yaml is reported, never replaced by default settings."""
+
+    @pytest.fixture()
+    def config_file(self, tmp_path, monkeypatch):
+        path = tmp_path / "config.yaml"
+        path.write_bytes(_state._config_path.read_bytes())
+        monkeypatch.setattr(_state, "_config_path", path)
+        return path
+
+    @staticmethod
+    def _break(path, how):
+        text = path.read_text(encoding="utf-8")
+        if how == "yaml":
+            path.write_text(text + "\nsales: [", encoding="utf-8")
+            return
+        data = yaml.safe_load(text)
+        if how == "value":
+            data["returns"]["return_rate"] = 8
+        else:
+            data["inventry"] = {"enabled": False}
+        path.write_text(yaml.safe_dump(data), encoding="utf-8")
+
+    @pytest.mark.parametrize("how, message", [
+        ("value", "return_rate"), ("section", "inventory"), ("yaml", "config.yaml"),
+    ])
+    def test_startup_reports_the_problem_and_retry_works(self, client, config_file, how, message):
+        good = config_file.read_bytes()
+        self._break(config_file, how)
+        with _state._cfg_lock:
+            _state._cfg = None  # what startup leaves behind
+
+        for method, url, body in [
+            ("GET", "/api/config", None), ("GET", "/api/config/yaml", None),
+            ("GET", "/api/validate", None), ("POST", "/api/generate", {}),
+            ("POST", "/api/config", {"values": {"salesRows": 5}}),
+            ("POST", "/api/presets/apply", {"name": next(iter(_state.PRESETS))}),
+        ]:
+            resp = client.request(method, url, json=body)
+            assert resp.status_code == 400, url
+            assert message in resp.json()["detail"]
+        assert client.get("/").status_code == 200
+
+        config_file.write_bytes(good)
+        assert client.get("/api/config").status_code == 200
+
+    @pytest.mark.parametrize("how", ["value", "section", "yaml"])
+    def test_reset_keeps_current_settings_when_the_file_is_bad(self, client, config_file, how):
+        client.post("/api/config", json={"values": {"salesRows": 12345}})
+        self._break(config_file, how)
+        assert client.post("/api/config/yaml/reset").status_code == 400
+        assert client.get("/api/config").json()["salesRows"] == 12345
+
+    def test_server_starts_with_a_bad_config_file(self, config_file):
+        self._break(config_file, "section")
+        code = (
+            "import src.engine.config.config as c\n"
+            "load = c.load_config\n"
+            f"c.load_config = lambda p, **k: load({str(config_file)!r}, **k)\n"
+            "import web.api, web.shared_state as s\n"
+            "assert s._cfg is None\n"
+        )
+        done = subprocess.run(
+            [sys.executable, "-c", code], cwd=_state.REPO_ROOT, capture_output=True, text=True,
+        )
+        assert done.returncode == 0, done.stderr
+        assert "inventry" in done.stderr
+
+
+class TestSettingsThatStopARun:
+    @pytest.mark.parametrize("values, message", [
+        ({"pctUs": 0, "pctEu": 0, "pctIndia": 0, "pctAsia": 0}, "region"),
+        ({"returnsEnabled": False, "returnMinDays": 90, "returnMaxDays": 5}, "min_days"),
+        ({"wlParticipationRate": 3}, "participation_rate"),
+        ({"fiscalMonthOffset": 0}, "fiscal_start_month"),
+        ({"compression": "uncompressed"}, "compression"),
+    ])
+    def test_validate_and_generate_both_refuse(
+        self, client, _prevent_real_generation, values, message,
+    ):
+        client.post("/api/config", json={"values": values})
+        errors = client.get("/api/validate").json()["errors"]
+        assert any(message in e for e in errors), errors
+        resp = client.post("/api/generate", json={})
+        assert resp.status_code == 400
+        assert message in resp.json()["detail"]
+        assert not _prevent_real_generation
+
+    def test_validate_checks_the_models_too(self, client):
+        with _state._cfg_lock:
+            _state._models_cfg["models"]["macro_demand"]["trend"] = "steady-grwth"
+        errors = client.get("/api/validate").json()["errors"]
+        assert any("steady-grwth" in e for e in errors)
+
+
+class TestControlsReachTheRun:
+    """Read the setting back the way the generation process does."""
+
+    @staticmethod
+    def _as_run():
+        return _state.normalize_config_yaml(_state.cfg_to_dict(_state._cfg))
+
+    def test_partition_switch(self, client):
+        client.post("/api/config", json={"values": {"format": "deltaparquet"}})
+        columns = self._as_run().sales.partition_cols
+        assert columns
+        for enabled in (False, True):
+            client.post("/api/config", json={"values": {"partitionEnabled": enabled}})
+            assert client.get("/api/config").json()["partitionEnabled"] is enabled
+            sales = self._as_run().sales
+            assert sales.partition_enabled is enabled
+            assert sales.partition_cols == (columns if enabled else [])
+
+    @pytest.mark.parametrize("month", [1, 12])
+    def test_fiscal_month(self, client, month):
+        client.post("/api/config", json={"values": {"fiscalMonthOffset": month}})
+        assert client.get("/api/config").json()["fiscalMonthOffset"] == month
+        assert self._as_run().dates.fiscal_start_month == month
+
+    def test_fiscal_month_menu_sends_calendar_months(self):
+        source = (_state.REPO_ROOT / "web/frontend/app.jsx").read_text(encoding="utf-8")
+        line = next(l for l in source.splitlines() if '"fiscalMonthOffset"' in l)
+        assert "String(i + 1)" in line

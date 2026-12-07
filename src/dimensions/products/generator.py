@@ -236,6 +236,9 @@ def load_product_dimension(config, output_folder: Path, *, log_skip: bool = True
         # policy columns cannot feed back into the products cache.
         "subcategory_names": _subcategory_names_fingerprint(_subcategory_source(output_folder)),
         "supplier_assignment": supplier_version,
+        # The inventory stage overwrites ABCClassification in product_profile from
+        # actual sales. Rebuild on a toggle so switching inventory off restores it.
+        "inventory_enabled": bool(getattr(getattr(config, "inventory", None), "enabled", False)),
     }
 
     if profile_path.exists() and not should_regenerate("products", version_key, parquet_path):

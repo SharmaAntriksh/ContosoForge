@@ -23,6 +23,7 @@ All filenames in the table are under `tests/`. Pass the relevant files to
 | Change | Useful test groups |
 |---|---|
 | Config/coercion | `test_config_loader.py`, `test_schema.py`, `test_state.py` |
+| Run order, `--clean`, `--only sales`, interrupted builds | `test_run_safety.py`, `test_version_store.py`, `test_integration.py` |
 | Sales worker boundary | `test_sales_contract.py`, `test_worker_cfg_validation.py`, `test_state.py` |
 | Sales sampling / determinism | `test_sales_determinism_workers.py`, `test_sales_determinism_chunksize.py`, `test_sales_snapshot.py` |
 | CPU-independent generation / tied ranks | `test_cpu_determinism.py` (fresh processes with native and baseline NumPy CPU dispatch) |

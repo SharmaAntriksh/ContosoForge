@@ -227,8 +227,8 @@ uv run python main.py \
 See the [CLI reference](docs/cli-reference.md) for every flag and precedence
 rule.
 
-> `--clean` deletes previous final output folders before generation. Use it only
-> when you intentionally want to remove those generated datasets.
+> `--clean` deletes previous final output folders once the new run has succeeded.
+> Use it only when you intentionally want to remove those generated datasets.
 
 ### Level 2: Shape and scale in `config.yaml`
 
@@ -585,6 +585,7 @@ rebuild automatically while working; see the
 | Product category/subcategory targets and DAX teaching examples | [Product taxonomy DAX examples](docs/PRODUCT_TAXONOMY_DAX_EXAMPLES.md) |
 | Generator realism experiments and modernization plan | [Realism results](docs/realism/README.md), [roadmap](docs/GENERATOR_REALISM_ROADMAP.md) |
 | Pipeline architecture | [Pipeline flowchart](docs/PIPELINE_FLOWCHART.md) |
+| Reviewing the generator one part at a time | [Review map](docs/REVIEW_MAP.md) |
 | Parquet, Delta, and database operations | [Operations guides](docs/operations/) |
 
 ## License

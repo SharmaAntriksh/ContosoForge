@@ -80,7 +80,7 @@ python main.py --chunk-size 500000 --row-group-size 500000
 | `--config` | path | config.yaml | Config file path |
 | `--models-config` | path | models.yaml | Models config file path |
 | `--dry-run` | flag | - | Print resolved config, no generation |
-| `--clean` | flag | - | Delete output folders before running |
+| `--clean` | flag | - | Delete earlier outputs once this run has succeeded |
 | `--refresh-fx-master` | flag | - | Top up FX rates and exit |
 | `--no-report` | flag | - | Skip data quality report |
 | `-q` / `--quiet` | flag | - | Reduce log output |

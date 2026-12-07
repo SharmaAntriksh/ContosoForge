@@ -103,6 +103,7 @@ function QuickStart({
   onCancel,
   appliedSummary,
   configSynced,
+  configErrors,
   syncError,
   isRunning,
   runStatus,
@@ -116,6 +117,7 @@ function QuickStart({
   const trend = TREND_OPTIONS.find(option => option.value === draft.trend) || TREND_OPTIONS[0];
   const size = GUIDED_SIZES[draft.size];
   const features = FEATURE_BUNDLES[draft.featureBundle];
+  const canGenerate = configSynced && configErrors.length === 0;
   const pbipAvailable = draft.format !== "deltaparquet";
 
   const update = (patch) => {
@@ -238,13 +240,14 @@ function QuickStart({
             {" "}Generation complexity: <strong>{size.complexity}</strong>.
           </div>
           {appliedSummary?.manual_factors_cleared && <div style={{padding: 10, borderRadius: 7, background: "var(--warnBg)", color: "var(--warn)", fontSize: 12, marginBottom: 10}}>Manual year-level factors were cleared so the selected trend is the single business story.</div>}
+          {appliedSummary && configErrors.length > 0 && <div role="alert" style={{padding: 10, borderRadius: 7, background: "var(--errBg)", color: "var(--err)", fontSize: 12, marginBottom: 10}}>These settings cannot be generated yet: {configErrors.join(" ")}</div>}
           {(applyError || syncError) && <div role="alert" style={{padding: 10, borderRadius: 7, background: "var(--errBg)", color: "var(--err)", fontSize: 12, marginBottom: 10}}>{applyError || syncError}</div>}
           {!appliedSummary ? (
             <button type="button" onClick={apply} disabled={applying || draft.endDate < draft.startDate} style={{padding: "10px 18px", border: "none", borderRadius: 8, background: "var(--accent)", color: "#fff", fontWeight: 700, cursor: applying ? "wait" : "pointer"}}>{applying ? "Applying..." : "Apply these settings"}</button>
           ) : isRunning ? (
             <button type="button" onClick={onCancel} style={{padding: "10px 18px", borderRadius: 8, border: "1px solid var(--err)", background: "var(--errBg)", color: "var(--err)", fontWeight: 700, cursor: "pointer"}}>Cancel generation</button>
           ) : (
-            <button type="button" onClick={onGenerate} disabled={!configSynced} style={{padding: "10px 18px", border: "none", borderRadius: 8, background: configSynced ? "var(--accent)" : "var(--alt)", color: configSynced ? "#fff" : "var(--muted)", fontWeight: 700, cursor: configSynced ? "pointer" : "not-allowed"}}>Generate dataset</button>
+            <button type="button" onClick={onGenerate} disabled={!canGenerate} style={{padding: "10px 18px", border: "none", borderRadius: 8, background: canGenerate ? "var(--accent)" : "var(--alt)", color: canGenerate ? "#fff" : "var(--muted)", fontWeight: 700, cursor: canGenerate ? "pointer" : "not-allowed"}}>Generate dataset</button>
           )}
           <div style={{fontSize: 10.5, color: "var(--muted)", marginTop: 10}}>Output-size estimates are directional and vary with enabled facts, compression, and data cardinality.</div>
         </>}

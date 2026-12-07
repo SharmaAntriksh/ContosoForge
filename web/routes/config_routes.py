@@ -15,8 +15,6 @@ from pydantic import BaseModel
 
 from web.shared_state import (
     ConfigUpdate,
-    _config_path,
-    _base_config,
     _g,
     _promo_total,
     _set_promotions_total,
@@ -59,6 +57,23 @@ def _form_number(values: dict, field: str, converter):
         ) from exc
 
 
+def _partition_enabled(sales) -> bool:
+    # Delta output is partitioned unless the config says otherwise.
+    if "partition_enabled" not in sales.model_fields_set:
+        return True
+    return bool(sales.partition_enabled)
+
+
+def _set_partition_enabled(sales, enabled: bool) -> None:
+    """Set the flat keys a run reads, and keep the nested block in step."""
+    nested = dict(sales.partitioning or {})
+    columns = sales.partition_cols or nested.get("columns") or ["Year", "Month"]
+    sales.partition_enabled = enabled
+    sales.partition_cols = list(columns) if enabled else []
+    # Switching off keeps the column choice for switching back on.
+    sales.partitioning = {**nested, "enabled": enabled, "columns": list(columns)}
+
+
 class ConfigYamlUpdate(BaseModel):
     yaml_text: str
 
@@ -70,7 +85,7 @@ class ConfigYamlUpdate(BaseModel):
 @router.get("")
 def get_config():
     with _state._cfg_lock:
-        cfg = copy.deepcopy(_state._cfg)
+        cfg = copy.deepcopy(_state.require_config())
     defaults = _g(cfg, "defaults", "dates", default={})
     sales = _g(cfg, "sales", default={})
     cust = _g(cfg, "customers", default={})
@@ -104,14 +119,14 @@ def get_config():
         "compression": str(_g(sales, "compression", default="snappy")),
         "rowGroupSize": int(_g(sales, "row_group_size", default=1000000)),
         "mergeParquet": bool(getattr(sales, "merge_parquet", True)),
-        "partitionEnabled": bool(_g(sales, "partitioning", "enabled", default=True)),
+        "partitionEnabled": _partition_enabled(sales),
         "maxLinesPerOrder": int(getattr(sales, "max_lines_per_order", 5)),
         "salesOptimize": bool(getattr(sales, "sort_merged_parquet", False)),
         "qualityReport": bool(getattr(sales, "quality_report", True)),
         # Dates
         "startDate": str(_g(defaults, "start", default="2023-01-01")),
         "endDate": str(_g(defaults, "end", default="2026-12-31")),
-        "fiscalMonthOffset": int(_g(dates_cfg, "fiscal_start_month", default=0) or 0),
+        "fiscalMonthOffset": int(dates_cfg.fiscal_start_month),
         "asOfDate": str(_g(dates_cfg, "as_of_date", default="") or ""),
         "includeCalendar": True,
         "includeIso": bool(_g(include, "iso", default=False)),
@@ -239,7 +254,7 @@ def get_config():
 @router.post("")
 def update_config(body: ConfigUpdate):
     with _state._cfg_lock:
-        cfg = copy.deepcopy(_state._cfg)
+        cfg = copy.deepcopy(_state.require_config())
         v = body.values
 
         # Ensure nested sub-models exist (Pydantic models have defaults,
@@ -271,9 +286,7 @@ def update_config(body: ConfigUpdate):
         if "rowGroupSize" in v: cfg.sales.row_group_size = _form_number(v, "rowGroupSize", int)
         if "mergeParquet" in v: cfg.sales.merge_parquet = bool(v["mergeParquet"])
         if "partitionEnabled" in v:
-            if cfg.sales.partitioning is None:
-                cfg.sales.partitioning = {}
-            cfg.sales.partitioning["enabled"] = bool(v["partitionEnabled"])
+            _set_partition_enabled(cfg.sales, bool(v["partitionEnabled"]))
         if "maxLinesPerOrder" in v: cfg.sales.max_lines_per_order = _form_number(v, "maxLinesPerOrder", int)
         if "salesOptimize" in v: cfg.sales.sort_merged_parquet = bool(v["salesOptimize"])
         if "qualityReport" in v: cfg.sales.quality_report = bool(v["qualityReport"])
@@ -446,7 +459,7 @@ def update_config(body: ConfigUpdate):
 @router.get("/download")
 def download_config():
     with _state._cfg_lock:
-        cfg = copy.deepcopy(_state._cfg)
+        cfg = copy.deepcopy(_state.require_config())
     return cfg_to_dict(cfg)
 
 
@@ -458,7 +471,7 @@ def download_config():
 def get_config_yaml():
     """Return the current in-memory config serialized as YAML text."""
     with _state._cfg_lock:
-        text = yaml.safe_dump(cfg_to_dict(_state._cfg), sort_keys=False, default_flow_style=False)
+        text = yaml.safe_dump(cfg_to_dict(_state.require_config()), sort_keys=False, default_flow_style=False)
     return Response(content=text, media_type="text/plain")
 
 
@@ -499,6 +512,5 @@ def update_config_yaml(body: ConfigYamlUpdate):
 def reset_config_yaml():
     """Reload config from disk, discarding in-memory edits."""
     with _state._cfg_lock:
-        _state._cfg = _base_config()
-        _state._cfg_disk_yaml = _config_path.read_text(encoding="utf-8") if _config_path.exists() else ""
+        _state.reload_config()
     return {"ok": True}

@@ -18,6 +18,7 @@ from src.utils.output_utils import write_parquet_with_date32
 from src.utils.config_precedence import resolve_seed
 from src.defaults import SCD2_END_OF_TIME
 from src.versioning import should_regenerate, save_version
+from src.versioning.version_store import frame_content_hash
 from src.engine.dimension_loader import load_dimension
 from src.utils.name_pools import (
     resolve_people_folder,
@@ -1725,6 +1726,12 @@ def run_customers(cfg: Dict, parquet_folder: Path):
         "seed": cfg.defaults.seed, "random": cfg.defaults.random,
         "dates": cfg.defaults.dates.model_dump(),
     }
+    # Customers store GeographyKeys, so any change to geography invalidates them
+    # even if an earlier run stopped between the two dimensions.
+    geo_path = parquet_folder / "geography.parquet"
+    if geo_path.exists():
+        geo = pd.read_parquet(geo_path)
+        version_cfg["_geography_sig"] = frame_content_hash(geo, geo.columns)
     version_cfg["_has_loyalty_tier"] = True
     version_cfg["_has_acquisition_channel"] = True
     version_cfg["_has_customer_profile"] = True

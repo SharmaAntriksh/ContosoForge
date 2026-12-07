@@ -1,6 +1,7 @@
 /* ═══ app.jsx — main application ═══ */
 
-/* Client-side validation */
+/* Instant client-side checks. The server's /validate has the full set, and its
+   errors are shown once these pass. */
 function validate(config) {
   const errors = [], warnings = [];
 
@@ -10,13 +11,13 @@ function validate(config) {
   if (config.returnsEnabled && (config.returnRate < 0 || config.returnRate > 1)) errors.push("Return rate must be 0\u20131.");
 
   const regionalSum = config.pctIndia + config.pctUs + config.pctEu + config.pctAsia;
-  if (regionalSum <= 0) warnings.push("Customer regional % sum to 0.");
+  if (regionalSum <= 0) errors.push("Customer regional mix needs at least one region above 0%.");
   if (config.chunkSize > config.salesRows) warnings.push("Chunk size exceeds total rows.");
   if (config.format === "csv" && config.salesRows > 5000000) warnings.push("Large CSV outputs can be slow. Consider parquet.");
   if (config.customers > config.salesRows && config.salesRows > 0) warnings.push(`Customers (${config.customers.toLocaleString()}) exceed sales rows.`);
   if (config.products > config.salesRows && config.salesRows > 0) warnings.push(`Products (${config.products.toLocaleString()}) exceed sales rows.`);
   if (config.customers > 0 && config.salesRows / config.customers < 1.5) warnings.push(`Low rows-per-customer ratio (${(config.salesRows / config.customers).toFixed(1)}).`);
-  if (config.returnsEnabled && config.returnMaxDays <= config.returnMinDays) warnings.push("Return max days should exceed min days.");
+  if (config.returnsEnabled && config.returnMaxDays < config.returnMinDays) errors.push("Return max days must not be below min days.");
   if (config.marginMax <= config.marginMin) warnings.push("Max margin should exceed min margin.");
   if (config.subEnabled && config.subMaxSubscriptions < 1) errors.push("Subscriptions max must be >= 1.");
   if (config.subEnabled && config.subParticipationRate > 1) errors.push("Subscription participation rate must be <= 1.0.");
@@ -82,6 +83,7 @@ function App() {
   const reconnectTimerRef = useRef(null);
   const logCursorRef = useRef(0);
   const syncSequenceRef = useRef(0);
+  const [serverErrors, setServerErrors] = useState([]);
   const mainContentRef = useRef(null);
   const sidebarToggleRef = useRef(null);
 
@@ -253,6 +255,17 @@ function App() {
         }
       });
   }, 400);
+
+  /* Check what the server holds with the same rules as a run */
+  useEffect(() => {
+    setServerErrors([]);
+    if (!cfg || !configSynced) return undefined;
+    let stale = false;
+    window.apiRequest(API + "/validate")
+      .then(result => { if (!stale) setServerErrors(result.errors); })
+      .catch(error => { if (!stale) setServerErrors([`Could not check the settings: ${error.message}`]); });
+    return () => { stale = true; };
+  }, [cfg, configSynced, modelsOrig]);
 
   const setConfigField = useCallback((key, value) => {
     const sequence = ++syncSequenceRef.current;
@@ -562,7 +575,8 @@ function App() {
       </> : <div style={{color: "var(--muted)"}}>Loading configuration...</div>}
     </div>
   );
-  const {errors, warnings} = validate(cfg);
+  const {errors: localErrors, warnings} = validate(cfg);
+  const errors = localErrors.length > 0 ? localErrors : serverErrors;
   const showParquet = cfg.format === "parquet" || cfg.format === "deltaparquet";
   const showDelta = cfg.format === "deltaparquet";
 
@@ -601,7 +615,7 @@ function App() {
               <Check checked={cfg.includeWeeklyFiscal} onChange={v => s("includeWeeklyFiscal", v)} label="Weekly fiscal (4-4-5)" />
             </R4>
             {(cfg.includeFiscal || cfg.includeWeeklyFiscal) && <div style={{marginTop: 14}}><R3>
-              <F label="Fiscal year starts"><Sel value={String(cfg.fiscalMonthOffset)} onChange={v => s("fiscalMonthOffset", parseInt(v))} options={MONTHS.map((_, i) => String(i))} labels={MONTHS} /></F>
+              <F label="Fiscal year starts"><Sel value={String(cfg.fiscalMonthOffset)} onChange={v => s("fiscalMonthOffset", parseInt(v))} options={MONTHS.map((_, i) => String(i + 1))} labels={MONTHS} /></F>
               {cfg.includeWeeklyFiscal && <><F label="First day of week"><Sel value={String(cfg.wfFirstDay)} onChange={v => s("wfFirstDay", parseInt(v))} options={DAYS.map((_, i) => String(i))} labels={DAYS} /></F><F label="Quarter pattern"><Sel value={cfg.wfQuarterType} onChange={v => s("wfQuarterType", v)} options={["445", "454", "544"]} /></F></>}
             </R3></div>}
             {cfg.includeWeeklyFiscal && <div style={{marginTop: 10}}><F label="Type start fiscal year" help="Controls which fiscal year a week belongs to when it spans two years."><Sel value={String(cfg.wfTypeStartFiscalYear)} onChange={v => s("wfTypeStartFiscalYear", parseInt(v))} options={["1", "2"]} labels={["Type 1 (week belongs to year it starts in)", "Type 2 (week belongs to year it ends in)"]} /></F></div>}
@@ -1280,6 +1294,7 @@ function App() {
             onDraftChange={next => { setQuickDraft(next); setGuidedSummary(null); }}
             onApply={applyGuidedSetup}
             onGenerate={runGenerate}
+            configErrors={errors}
             onCancel={cancelGenerate}
             appliedSummary={guidedSummary}
             configSynced={configSynced}

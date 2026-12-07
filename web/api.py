@@ -18,12 +18,13 @@ from pathlib import Path
 
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import HTMLResponse, Response
+from fastapi.responses import HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 
 from src import __version__
+from src.exceptions import ConfigError
 from web.routes.config_routes import router as config_router
 from web.routes.models_routes import router as models_router
 from web.routes.generation_routes import (
@@ -49,6 +50,13 @@ app = FastAPI(
     version=__version__,
     lifespan=_lifespan,
 )
+
+
+@app.exception_handler(ConfigError)
+def _config_error(request: Request, exc: ConfigError) -> JSONResponse:
+    """An invalid config file is the user's to fix: show the message, not a 500."""
+    return JSONResponse({"detail": str(exc)}, status_code=400)
+
 
 _DEFAULT_CORS_ORIGINS = [
     "http://localhost:8502",

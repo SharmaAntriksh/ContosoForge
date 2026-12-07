@@ -28,10 +28,14 @@ def _restore_shared_state():
     """Save and restore shared state so tests don't contaminate each other."""
     with _state._cfg_lock:
         orig_cfg = copy.deepcopy(_state._cfg)
+        orig_models = copy.deepcopy(_state._models_cfg)
+        orig_models_text = _state._models_yaml_text
         orig_disk_yaml = _state._cfg_disk_yaml
     yield
     with _state._cfg_lock:
         _state._cfg = orig_cfg
+        _state._models_cfg = orig_models
+        _state._models_yaml_text = orig_models_text
         _state._cfg_disk_yaml = orig_disk_yaml
 
 

@@ -12,13 +12,19 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from pprint import pprint
-from typing import Any, Dict, Iterable, Optional, Set, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
+from urllib.parse import unquote
 
 from src.engine.config.config_loader import load_config, load_config_file
-from src.engine.runners.dimensions_runner import generate_dimensions
+from src.engine.config.config import _parse_date
+from src.engine.runners.dimensions_runner import (
+    check_dimensions_match,
+    generate_dimensions,
+    resolve_regen_names,
+)
 from src.engine.runners.sales_runner import run_sales_pipeline
 from src.exceptions import ConfigError, PipelineError
-from src.utils.logging_utils import debug, done, info, fail, fmt_sec
+from src.utils.logging_utils import debug, done, info, fail, fmt_sec, warn
 from src.utils.write_metrics import artifact_stats, log_write_metric
 from src.utils.promotion_rates import set_campaign_rate_total
 
@@ -110,6 +116,59 @@ def _inject_models_appearance(cfg, models_cfg) -> None:
     }
 
 
+def load_run_config(
+    config_path: str,
+    models_config_path: str,
+    *,
+    only: Optional[str] = None,
+    overrides: Optional[PipelineOverrides] = None,
+):
+    """Load, override and validate everything a run needs. Writes no files.
+
+    Returns ``(cfg, models_cfg)``. Also used by the web UI, so the settings it
+    reports as invalid are the ones that would stop a run.
+    """
+    overrides = _normalize_overrides(overrides or PipelineOverrides())
+
+    cfg_raw = load_config(config_path)
+    if not isinstance(cfg_raw.sales, Mapping):
+        raise ConfigError("Config must contain a 'sales' section")
+
+    from src.engine.config.config_schema import ModelsConfig
+    models_raw = load_config_file(models_config_path)
+    if "models" not in models_raw or not isinstance(models_raw["models"], Mapping):
+        raise ConfigError("models.yaml must contain a top-level 'models' section")
+    _reject_unknown_models_sections(models_raw)
+    models_cfg = ModelsConfig.from_raw_dict(models_raw).models
+
+    # Deep-copy so repeated runs in one process don't mutate the original.
+    cfg = cfg_raw.model_copy(deep=True) if hasattr(cfg_raw, "model_copy") else dict(cfg_raw)
+
+    # Snapshot config files at pipeline start so packaging preserves the
+    # exact config that was used, even if the user edits the files mid-run.
+    _config_resolved = _resolve_input_path(config_path)
+    _models_resolved = _resolve_input_path(models_config_path)
+    cfg.config_yaml_path = str(_config_resolved)
+    cfg.model_yaml_path = str(_models_resolved)
+    cfg["_config_snapshot"] = Path(_config_resolved).read_bytes()
+    cfg["_models_snapshot"] = Path(_models_resolved).read_bytes()
+
+    # FX always follows global dates (enforced by resolve_fx_dates at generation time)
+    cfg, _ = _apply_overrides(cfg, cfg.sales, overrides)
+
+    if only != "sales":
+        _check_customer_regions(cfg.customers)
+
+    # Resolve trend preset (injects macro demand, lifecycle, and customers)
+    # and share models.pricing.appearance with the products config, so
+    # dimension generation and sales use the same price grid.
+    from src.utils.trend_presets import resolve_trend_preset
+    _profile_name = getattr(getattr(cfg, "customers", None), "profile", None)
+    resolve_trend_preset(models_cfg, cfg=cfg, profile_name=_profile_name)
+    _inject_models_appearance(cfg, models_cfg)
+    return cfg, models_cfg
+
+
 def run_pipeline(
     *,
     config_path: str = "config.yaml",
@@ -127,7 +186,9 @@ def run_pipeline(
     - Loads config + models config
     - Applies overrides (sales, global dates, dimension sizes)
     - Forces FX dimension to follow global dates
+    - Validates every setting before a dry run returns or any file is touched
     - Runs dimensions and/or sales pipelines
+    - With ``clean``, removes earlier final outputs once the new run succeeded
     - Optionally resets scratch fact output (packaging.reset_scratch_fact_out)
     - Optionally cleans scratch fact output at end (packaging.clean_scratch_fact_out)
 
@@ -136,45 +197,16 @@ def run_pipeline(
     if only not in (None, "dimensions", "sales"):
         raise ConfigError("only must be one of: None, 'dimensions', 'sales'")
 
-    overrides = _normalize_overrides(overrides or PipelineOverrides())
-    force_regenerate: Set[str] = set(regen_dimensions) if regen_dimensions else set()
-
     start_ts = time.time()
 
     try:
-        # ----------------------------
-        # Load configs
-        # ----------------------------
-        cfg_raw = load_config(config_path)
-        if not isinstance(cfg_raw.sales, Mapping):
-            raise ConfigError("Config must contain a 'sales' section")
+        force_regenerate: Set[str] = resolve_regen_names(regen_dimensions)
 
-        from src.engine.config.config_schema import ModelsConfig
-        models_raw = load_config_file(models_config_path)
-        if "models" not in models_raw or not isinstance(models_raw["models"], Mapping):
-            raise ConfigError("models.yaml must contain a top-level 'models' section")
-        models_validated = ModelsConfig.from_raw_dict(models_raw)
-        models_cfg = models_validated.models
-
-        # Deep-copy so repeated Streamlit runs don't mutate the original.
-        cfg = cfg_raw.model_copy(deep=True) if hasattr(cfg_raw, "model_copy") else dict(cfg_raw)
+        # Everything is validated here, before a dry run returns.
+        cfg, models_cfg = load_run_config(
+            config_path, models_config_path, only=only, overrides=overrides,
+        )
         sales_cfg = cfg.sales
-
-        # Snapshot config files at pipeline start so packaging preserves the
-        # exact config that was used, even if the user edits the files mid-run.
-        _config_resolved = _resolve_input_path(config_path)
-        _models_resolved = _resolve_input_path(models_config_path)
-        cfg.config_yaml_path = str(_config_resolved)
-        cfg.model_yaml_path = str(_models_resolved)
-        cfg["_config_snapshot"] = Path(_config_resolved).read_bytes()
-        cfg["_models_snapshot"] = Path(_models_resolved).read_bytes()
-
-        # ----------------------------
-        # Apply overrides (copy-on-write)
-        # ----------------------------
-        cfg, sales_cfg = _apply_overrides(cfg, sales_cfg, overrides)
-
-        # FX always follows global dates (enforced by resolve_fx_dates at generation time)
 
         # ----------------------------
         # Dry run
@@ -196,15 +228,15 @@ def run_pipeline(
             }
 
         # ----------------------------
-        # Optional clean (final output root)
-        # ----------------------------
-        if clean:
-            _clean_final_outputs(cfg)
-
-        # ----------------------------
         # Resolve required paths
         # ----------------------------
         parquet_dims, fact_out = _resolve_required_paths(sales_cfg)
+
+        if only == "sales":
+            check_dimensions_match(cfg, parquet_dims)
+
+        # Listed now, removed only after the new run has succeeded.
+        old_outputs = _list_final_outputs(cfg, keep=(parquet_dims, fact_out)) if clean else []
 
         parquet_dims.mkdir(parents=True, exist_ok=True)
         fact_out.mkdir(parents=True, exist_ok=True)
@@ -232,24 +264,11 @@ def run_pipeline(
             fact_out.mkdir(parents=True, exist_ok=True)
 
         # ----------------------------
-        # Resolve trend preset (injects macro demand, lifecycle, and customers)
-        # ----------------------------
-        from src.utils.trend_presets import resolve_trend_preset
-        _profile_name = getattr(getattr(cfg, "customers", None), "profile", None)
-        resolve_trend_preset(models_cfg, cfg=cfg, profile_name=_profile_name)
-
-        # ----------------------------
         # Attach models config to runtime state (ONLY if sales will run)
         # ----------------------------
         if only != "dimensions":
             from src.facts.sales.sales_logic import State
             State.models_cfg = models_cfg
-
-        # ----------------------------
-        # Inject models.pricing.appearance into products config so both
-        # dimension generation and sales use the same price grid.
-        # ----------------------------
-        _inject_models_appearance(cfg, models_cfg)
 
         # ----------------------------
         # Run pipelines
@@ -290,6 +309,9 @@ def run_pipeline(
             )
         else:
             debug(f"Keeping scratch fact_out folder (packaging.clean_scratch_fact_out=false): {fact_out}")
+
+        if clean:
+            _remove_old_outputs(old_outputs)
 
         elapsed = time.time() - start_ts
         done(f"All pipelines completed in {fmt_sec(elapsed)}.")
@@ -357,10 +379,13 @@ def _apply_overrides(cfg, sales_cfg, overrides: PipelineOverrides):
 
     # Global dates overrides
     _ensure_defaults_dates(cfg)
-    if overrides.start_date:
-        cfg.defaults.dates.start = overrides.start_date
-    if overrides.end_date:
-        cfg.defaults.dates.end = overrides.end_date
+    if overrides.start_date or overrides.end_date:
+        dates = cfg.defaults.dates
+        start = _parse_date(overrides.start_date or dates.start, "start")
+        end = _parse_date(overrides.end_date or dates.end, "end")
+        if start >= end:
+            raise ConfigError(f"Start date {start} must be before end date {end}")
+        dates.start, dates.end = start.isoformat(), end.isoformat()
 
     # Dimension size overrides (cfg is already deep-copied, safe to mutate)
     if overrides.customers is not None:
@@ -376,6 +401,14 @@ def _apply_overrides(cfg, sales_cfg, overrides: PipelineOverrides):
 
     if overrides.promotions is not None:
         set_campaign_rate_total(cfg.promotions, float(overrides.promotions))
+        # Assignment skips the schema limits, so check the scaled rates here.
+        rates = cfg.promotions.annual_rates.model_dump()
+        too_high = [f"{k}={v:g}" for k, v in rates.items() if not 0 <= v <= 100]
+        if too_high:
+            raise ConfigError(
+                f"--promotions {overrides.promotions:g} is too high: each promotion type "
+                f"is limited to 100 per year (got {', '.join(too_high)})"
+            )
 
     if overrides.products_scd2 is not None:
         if cfg.products.scd2 is None:
@@ -392,17 +425,55 @@ def _apply_overrides(cfg, sales_cfg, overrides: PipelineOverrides):
 
 
 
-def _clean_final_outputs(cfg) -> None:
-    info("Cleaning final output folders before run.")
-    gen_root = cfg.defaults.final_output
-    if gen_root:
+def _reject_unknown_models_sections(models_raw: Mapping) -> None:
+    # "packaging" is added to every loaded file by the config normalizer.
+    unknown = [
+        k for k in models_raw
+        if k not in ("models", "packaging") and not str(k).startswith("_")
+    ]
+    if unknown:
+        raise ConfigError(
+            f"Unknown top-level section(s) in models.yaml: {', '.join(map(repr, unknown))}. "
+            "Everything belongs under 'models'."
+        )
+
+
+def _check_customer_regions(customers) -> None:
+    total = customers.pct_us + customers.pct_eu + customers.pct_india + customers.pct_asia
+    if not total > 0:
+        raise ConfigError(
+            "customers.region_mix must give at least one region a share above 0"
+        )
+
+
+def _list_final_outputs(cfg, keep: Iterable[Path] = ()) -> List[Path]:
+    """Entries already in the final output root, before this run adds its own.
+
+    Entries that are, contain or sit inside a *keep* folder are left out: the
+    working folders may be configured inside the output root.
+    """
+    root = Path(unquote(str(cfg.defaults.final_output or "")))  # same path packaging uses
+    if not cfg.defaults.final_output or not root.is_dir():
+        return []
+    keep = [k.resolve() for k in keep]
+    return [
+        entry for entry in sorted(root.resolve().iterdir())
+        if not any(k.is_relative_to(entry) or entry.is_relative_to(k) for k in keep)
+    ]
+
+
+def _remove_old_outputs(paths: List[Path]) -> None:
+    """Delete outputs of earlier runs. The run already succeeded, so only warn on errors."""
+    if paths:
+        info(f"Removing {len(paths)} earlier output(s) (--clean).")
+    for path in paths:
         try:
-            shutil.rmtree(gen_root)
+            if path.is_dir() and not path.is_symlink():
+                shutil.rmtree(path)
+            else:
+                path.unlink()
         except OSError as e:
-            import logging
-            logging.getLogger(__name__).warning(
-                "Could not fully remove %s: %s", gen_root, e
-            )
+            warn(f"Could not fully remove {path}: {e}")
 
 
 def _resolve_required_paths(sales_cfg) -> Tuple[Path, Path]:

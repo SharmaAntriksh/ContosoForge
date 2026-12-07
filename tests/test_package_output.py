@@ -73,6 +73,7 @@ def dims_dir(tmp_path_factory):
         dims_dir=ddir, scratch_dir=base / "_s", final_dir=base / "_f",
         workers=1, chunk_size=1_000,
     )
+    dims_cfg["returns"]["enabled"] = True  # the returns run needs return_reasons
     sales_gen.run_pipeline_stage(base, dims_cfg, only="dimensions")
     return ddir
 

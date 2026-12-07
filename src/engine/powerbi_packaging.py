@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 import shutil
 import ntpath
@@ -163,6 +164,7 @@ def attach_pbip_project(
             shutil.rmtree(legacy_dir)
 
     _add_inventory_policy_columns(semantic_model, final_folder)
+    _drop_absent_monthly_rates(semantic_model, final_folder)
     _assert_no_external_absolute_paths(pbip_dst, final_folder)
 
 
@@ -228,6 +230,86 @@ def _add_inventory_policy_columns(semantic_model: Path, final_folder: Path) -> N
         extra = "".join(f', {{"{c}", Int64.Type}}' for c, _ in wanted if f'{{"{c}", Int64.Type}}' not in text)
         text = text.replace(_INVENTORY_LAST_TYPE, _INVENTORY_LAST_TYPE[:-1] + extra + "}", 1)
     tmdl.write_bytes(text.encode("utf-8"))
+
+
+_MONTHLY_RATES_TABLE = "ExchangeRateMonthly"
+
+
+def _drop_absent_monthly_rates(semantic_model: Path, final_folder: Path) -> None:
+    """Remove ExchangeRateMonthly from the model when the data has no such file.
+
+    exchange_rates.include_monthly: false publishes no monthly file, and a table
+    without its source makes every refresh of the project fail.
+    """
+    definition = semantic_model / "definition"
+    table_file = definition / "tables" / f"{_MONTHLY_RATES_TABLE}.tmdl"
+    dims = final_folder / "dimensions"
+    if (
+        not table_file.is_file()
+        or not dims.is_dir()
+        or any(dims.glob("exchange_rates_monthly*"))
+    ):
+        return
+
+    name = _MONTHLY_RATES_TABLE
+    table_file.unlink()
+    _edit_text(definition / "model.tmdl", [
+        (rf"^ref table {name}\n", ""),
+        (rf'"{name}",|,"{name}"(?=\])', ""),
+    ])
+    # A relationship is a header line and its indented properties.
+    _edit_text(definition / "relationships.tmdl", [
+        (rf"^relationship [^\n]*\n(?:\t[^\n]*\n)*?\t(?:from|to)Column: {name}\.[^\n]*\n(?:\t[^\n]*\n)*\n?", ""),
+    ])
+    # Q&A synonyms: Entities is a JSON object inside the culture file.
+    for culture in (definition / "cultures").glob("*.tmdl"):
+        _edit_text(culture, [(r"(?<=linguisticMetadata =\n)\t\t\t\{\n.*?^\t\t\t\}\n", _drop_linguistic_entities)])
+
+    layout_file = semantic_model / "diagramLayout.json"
+    if layout_file.is_file():
+        layout = json.loads(layout_file.read_text(encoding="utf-8"))
+        for diagram in layout.get("diagrams", []):
+            diagram["nodes"] = [n for n in diagram.get("nodes", []) if n.get("nodeIndex") != name]
+        layout_file.write_text(json.dumps(layout, indent=2, ensure_ascii=False), encoding="utf-8")
+
+
+def _edit_text(path: Path, edits: list) -> None:
+    """Apply regex edits to a text file, keeping its line endings."""
+    if not path.is_file():
+        return
+    raw = path.read_bytes().decode("utf-8")
+    text = raw.replace("\r\n", "\n")
+    for pattern, repl in edits:
+        text = re.sub(pattern, repl, text, flags=re.MULTILINE | re.DOTALL)
+    if "\r\n" in raw:
+        text = text.replace("\n", "\r\n")
+    path.write_bytes(text.encode("utf-8"))
+
+
+def _drop_linguistic_entities(match: re.Match) -> str:
+    """Remove the monthly table from a culture's linguisticMetadata JSON."""
+    metadata = json.loads(match.group(0))
+    marker = f'"{_MONTHLY_RATES_TABLE}"'
+    entities = metadata.get("Entities", {})
+    gone = {
+        key for key, entity in entities.items()
+        if f'"ConceptualEntity": {marker}' in json.dumps(entity.get("Definition", {}))
+    }
+    metadata["Entities"] = {k: v for k, v in entities.items() if k not in gone}
+
+    def mentions(value) -> bool:
+        if isinstance(value, dict):
+            return any(mentions(v) for v in value.values())
+        if isinstance(value, list):
+            return any(mentions(v) for v in value)
+        return isinstance(value, str) and (value in gone or value == _MONTHLY_RATES_TABLE)
+
+    if "Relationships" in metadata:
+        metadata["Relationships"] = {
+            k: v for k, v in metadata["Relationships"].items() if not mentions(v)
+        }
+    body = json.dumps(metadata, indent=2, ensure_ascii=False)
+    return "".join(f"\t\t\t{line}\n" for line in body.split("\n"))
 
 
 _QUOTED_ABSOLUTE_PATH = re.compile(

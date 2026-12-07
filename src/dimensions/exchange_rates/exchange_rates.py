@@ -192,6 +192,11 @@ def run_exchange_rates(cfg, parquet_folder: Path):
         "master_sig": pre_sig,
     }
 
+    # Packaging ships every parquet in this folder, so remove a monthly table left
+    # by an earlier run, including when the daily table is reused.
+    if not include_monthly:
+        monthly_path.unlink(missing_ok=True)
+
     if not should_regenerate("exchange_rates", minimal_cfg, out_path):
         skip("Exchange Rates up-to-date")
         return

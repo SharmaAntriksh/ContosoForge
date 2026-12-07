@@ -37,6 +37,7 @@ from web.shared_state import (
     _g,
     _job_lock,
     cfg_to_dict,
+    run_config_errors,
     write_yaml_secure,
 )
 import web.shared_state as _state
@@ -141,58 +142,32 @@ def _log_snapshot_after(job: dict, sequence: int) -> dict:
 
 @router.get("/validate")
 def validate_config():
+    """Report what would stop a run (errors) and what looks unintended (warnings)."""
     with _state._cfg_lock:
-        cfg = copy.deepcopy(_state._cfg)
-    errors: List[str] = []
+        cfg = copy.deepcopy(_state.require_config())
+        models_cfg = copy.deepcopy(_state._models_cfg)
+    errors = run_config_errors(cfg, models_cfg)
     warnings: List[str] = []
 
-    defaults = _g(cfg, "defaults", "dates", default={})
-    start = str(getattr(defaults, "start", ""))
-    end = str(getattr(defaults, "end", ""))
-    if start and end and end < start:
-        errors.append("End date must be after start date.")
-
-    sales = _g(cfg, "sales", default={})
-    rows = int(getattr(sales, "total_rows", 0))
-    if rows <= 0:
-        errors.append("Total rows must be greater than zero.")
-    chunk = int(getattr(sales, "chunk_size", 0))
-    if chunk > rows > 0:
+    rows = int(cfg.sales.total_rows or 0)
+    if int(cfg.sales.chunk_size or 0) > rows > 0:
         warnings.append("Chunk size exceeds total rows.")
-    fmt = getattr(sales, "file_format", "parquet")
-    if fmt == "csv" and rows > 5_000_000:
+    if cfg.sales.file_format == "csv" and rows > 5_000_000:
         warnings.append("Large CSV outputs can be slow. Consider parquet.")
 
-    customers = int(_g(cfg, "customers", "total_customers", default=0))
-    products = int(_g(cfg, "products", "num_products", default=0))
+    customers = int(cfg.customers.total_customers or 0)
+    products = int(cfg.products.num_products or 0)
     if customers > rows > 0:
         warnings.append(f"Customers ({customers:,}) exceed sales rows.")
     if products > rows > 0:
         warnings.append(f"Products ({products:,}) exceed sales rows.")
 
+    # The run itself accepts an inverted price range.
     pricing = _g(cfg, "products", "pricing", "base", default={})
     lo = float(_g(pricing, "min_unit_price", default=10))
     hi = float(_g(pricing, "max_unit_price", default=5000))
     if hi <= lo:
         errors.append("Max unit price must exceed min unit price.")
-
-    returns = _g(cfg, "returns", default={})
-    if getattr(returns, "enabled", False):
-        rr = float(getattr(returns, "return_rate", 0))
-        if rr < 0 or rr > 1:
-            errors.append("Return rate must be between 0 and 1.")
-
-    cust = _g(cfg, "customers", default={})
-    rS = float(getattr(cust, "pct_india", 0)) + float(getattr(cust, "pct_us", 0)) + float(getattr(cust, "pct_eu", 0)) + float(getattr(cust, "pct_asia", 0))
-    if rS <= 0:
-        warnings.append("Customer regional percentages sum to 0.")
-
-    ret = _g(cfg, "returns", default={})
-    if getattr(ret, "enabled", False):
-        mn = int(getattr(ret, "min_days_after_sale", 1))
-        mx = int(getattr(ret, "max_days_after_sale", 60))
-        if mx <= mn:
-            warnings.append("Return max days should exceed min days.")
 
     return {"errors": errors, "warnings": warnings}
 
@@ -392,6 +367,12 @@ def start_generate(req: GenerateRequest):
         invalid = set(req.regen_dimensions) - _VALID_REGEN
         if invalid:
             raise HTTPException(400, f"Invalid regen_dimensions: {invalid}. Must be from {_VALID_REGEN}")
+    with _state._cfg_lock:
+        cfg_snapshot = copy.deepcopy(_state.require_config())
+        models_snapshot = copy.deepcopy(_state._models_cfg)
+    errors = run_config_errors(cfg_snapshot, models_snapshot, only=req.only)
+    if errors:
+        raise HTTPException(400, "; ".join(errors))
     with _job_lock:
         if _state._current_job and _state._current_job["status"] == "running":
             raise HTTPException(409, "A pipeline is already running.")
@@ -402,9 +383,6 @@ def start_generate(req: GenerateRequest):
             "ended": None, "elapsed": 0, "command": "",
         }
         _state._current_job = job
-    with _state._cfg_lock:
-        cfg_snapshot = copy.deepcopy(_state._cfg)
-        models_snapshot = copy.deepcopy(_state._models_cfg)
     _launch_pipeline(job, cfg_snapshot, models_snapshot, req)
     return {"ok": True, "job_id": job["id"]}
 

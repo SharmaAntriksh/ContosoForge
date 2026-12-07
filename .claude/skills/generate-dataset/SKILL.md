@@ -40,12 +40,12 @@ python main.py --format csv --customers 5000 --sales-rows 100000
 python main.py --format deltaparquet --workers 8
 
 # Stage control
-python main.py --dry-run                 # print resolved config and exit — do this before big runs
+python main.py --dry-run                 # check all settings, print config, exit — do this before big runs
 python main.py --only dimensions         # dims only
-python main.py --only sales              # sales only (dims must already exist)
+python main.py --only sales              # sales only (dims must exist, built with the same settings)
 python main.py --regen-dimensions products stores   # force-rebuild named dims
 python main.py --regen-dimensions all               # force-rebuild every dim
-python main.py --clean                   # delete FINAL output folders before running
+python main.py --clean                   # delete earlier FINAL outputs after this run succeeds
 python main.py --refresh-fx-master       # top up FX master to today, then exit
 
 # Format is one of: csv | parquet | delta | deltaparquet  (delta == deltaparquet)
@@ -198,7 +198,9 @@ Post-generation compaction: `python scripts/optimize_delta.py <path>` /
 
 - `--dry-run` first to validate config on any large or unfamiliar run.
 - Split the loop: `--only dimensions` once, then iterate sales with `--only sales`
-  (dims are reused, so you're not rebuilding ~22 tables each time).
+  (dims are reused, so you're not rebuilding ~22 tables each time). `--only sales`
+  stops if the dims were built with other dimension settings, dates or trend (the
+  trend shapes customers); run once without it, unchanged dims are reused.
 - `chunk_size` is a pure performance knob (default 1M is good): too small = overhead,
   too large = memory pressure. Row totals and monthly customer coverage stay
   invariant; surrogate order labels and chunk-dependent line values need not be

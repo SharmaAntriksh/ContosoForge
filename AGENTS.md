@@ -103,6 +103,9 @@ config.yaml + models.yaml --> Pipeline Runner
 
 ## Code map
 
+For scoped reviews ("review part 4"), use the 14 numbered parts in
+`docs/REVIEW_MAP.md`: it lists each part's files, boundaries and tests.
+
 | Area | Entry points / guidance |
 |---|---|
 | CLI and orchestration | `src/cli.py`, `src/engine/runners/` |

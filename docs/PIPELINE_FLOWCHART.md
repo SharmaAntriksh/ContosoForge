@@ -24,8 +24,6 @@ Apply CLI Overrides
   |  CLI flags > config.yaml values (not persisted)
   |  Force FX dates to match global date range
   |
-  |-- --dry-run? --> Print resolved config --> EXIT
-  |
   v
 Resolve Trend Preset
   |  macro_demand.trend --> injects MacroDemandConfig + CustomersDemandConfig
@@ -33,6 +31,9 @@ Resolve Trend Preset
   v
 Inject Pricing Appearance
   |  models.yaml pricing rules --> config product pricing (shared grid)
+  |
+  |-- --dry-run?     --> Print resolved config --> EXIT
+  |-- --only sales?  --> Stop if saved dims were built with other settings
   |
   v
 +-----------------------------------------------------+

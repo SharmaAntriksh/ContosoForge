@@ -27,8 +27,8 @@ python main.py [OPTIONS]
 | `--only dimensions\|sales` | Run only one pipeline stage |
 | `--regen-dimensions [names]` | Force regeneration of specific dimensions (or `all`) |
 | `--refresh-fx-master` | Top up FX rates via Yahoo Finance and exit (no pipeline run) |
-| `--clean` | Delete the final output folder before running |
-| `--dry-run` | Print resolved config and exit without generating |
+| `--clean` | Delete earlier final outputs once this run has succeeded |
+| `--dry-run` | Check all settings, print the resolved config and exit without generating |
 | `--config PATH` | Path to config file (default: `config.yaml`) |
 | `--models-config PATH` | Path to models config file (default: `models.yaml`) |
 | `--products-scd2 [true\|false]` | Override `products.scd2.enabled` |
@@ -84,7 +84,7 @@ python main.py --sales-rows 100000 --customers 5000 --stores 50 --products 500
 ## Dates
 
 ### `--start-date` / `--end-date`
-Override `defaults.dates.start` and `defaults.dates.end`. Use `YYYY-MM-DD` format. The exchange-rates date range is automatically clamped to this window — you cannot set FX dates independently.
+Override `defaults.dates.start` and `defaults.dates.end`. Use `YYYY-MM-DD` format; other formats are rejected, and the start must be before the end. The exchange-rates date range is automatically clamped to this window — you cannot set FX dates independently.
 
 ```bash
 python main.py --start-date 2022-01-01 --end-date 2025-12-31
@@ -108,7 +108,11 @@ Rows per processing chunk inside each worker. Too small = scheduling overhead do
 Generate dimensions only. Useful when iterating on dimension config (e.g. tuning customer profiles) before committing to a long sales run.
 
 ### `--only sales`
-Generate sales only. Requires dimensions to already exist on disk (run `--only dimensions` first, or any prior full run). Lets you iterate on `models.yaml` without rebuilding dims.
+Generate sales only. Requires dimensions to already exist on disk (run `--only dimensions` first, or any prior full run). Lets you iterate on sales settings without rebuilding dims.
+
+The run stops if those dimensions were built with different settings, because mixing the two gives numbers no full run produces. This includes the date range, entity counts, pricing appearance and the trend preset (the trend also shapes when customers join and leave). Run once without `--only sales`: unchanged dimensions are reused. The run also stops if the last dimension build was interrupted. A different seed only gives a warning.
+
+Settings you can change freely between sales-only runs include row count, format, workers and most of `models.yaml`: quantity, inflation, markdown, basket, fulfillment and returns behavior.
 
 ### `--regen-dimensions [names]`
 Force regeneration of specific dimensions even if their version hash is unchanged. Use this after editing pricing bands in `models.yaml` (which don't bump the products dim hash automatically).
@@ -138,10 +142,12 @@ python main.py --start-date 2020-01-01 --end-date 2025-12-31
 Other CLI flags (`--start-date`, `--end-date`, `--sales-rows`, etc.) are ignored when `--refresh-fx-master` is set.
 
 ### `--clean`
-Delete the final output folder (whatever `defaults.final_output` points to, `generated_datasets/` by default) before running. Be careful — this wipes prior runs.
+Delete everything that was in the final output folder (whatever `defaults.final_output` points to, `generated_datasets/` by default) before this run. Be careful: this wipes prior runs.
+
+The deletion happens at the end, and only if the new run succeeded. If the run fails, your earlier datasets are kept. You therefore need disk space for the old and new datasets at the same time. With `--only dimensions` the earlier datasets are removed and no new one is packaged. If your working folders (`sales.parquet_folder` or `sales.out_folder`) are inside the final output folder, they are kept.
 
 ### `--dry-run`
-Print the fully resolved config (after merging CLI overrides) and exit without generating data. Use this to validate a complex invocation before committing to a long run.
+Check every setting, print the fully resolved config (after merging CLI overrides) and exit without generating data. Misspelled sections, unknown presets and out-of-range values are reported here; a normal run makes the same checks before it touches any file. Use this to validate a complex invocation before committing to a long run.
 
 ```bash
 python main.py --sales-rows 100000000 --workers 16 --dry-run
@@ -225,7 +231,7 @@ python main.py --only dimensions
 
 # Iterate sales-only runs against the same dims
 python main.py --only sales --sales-rows 1000000
-python main.py --only sales --sales-rows 1000000   # edit models.yaml between runs
+python main.py --only sales --sales-rows 1000000   # edit models.yaml between runs (not the trend)
 ```
 
 ### Validating a large run before committing
@@ -305,13 +311,10 @@ Then compact with `scripts/optimize_delta.py` — see [delta-optimization](opera
 
 ### Trying a new business shape (edit `models.yaml` first)
 ```bash
-# 1. Generate dims once (independent of macro_demand.trend)
-python main.py --only dimensions
+# 1. Edit models.yaml — set macro_demand.trend to e.g. "boom-and-bust"
 
-# 2. Edit models.yaml — set macro_demand.trend to e.g. "boom-and-bust"
-
-# 3. Run sales only against the existing dims, multiple times if needed
-python main.py --only sales --sales-rows 2000000
+# 2. Run both stages: the trend also shapes customers. Unchanged dims are reused.
+python main.py --sales-rows 2000000
 ```
 
 ### Refreshing FX rates before a multi-year run

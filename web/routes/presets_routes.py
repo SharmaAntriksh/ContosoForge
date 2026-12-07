@@ -19,6 +19,7 @@ from web.shared_state import (
     apply_preset,
     build_presets_by_sales,
     _base_config,
+    config_error_messages,
 )
 import web.shared_state as _state
 
@@ -90,7 +91,7 @@ def apply_preset_route(body: PresetApply):
     if body.name not in PRESETS:
         raise HTTPException(404, f"Unknown preset: {body.name}")
     with _state._cfg_lock:
-        apply_preset(_state._cfg, _base_config, body.name)
+        apply_preset(_state.require_config(), _base_config, body.name)
     return {"ok": True, "applied": body.name}
 
 
@@ -140,7 +141,7 @@ def apply_guided_setup(body: GuidedSetup):
     )
 
     with _state._cfg_lock:
-        cfg = _state._cfg.model_copy(deep=True)
+        cfg = _state.require_config().model_copy(deep=True)
         models_cfg = copy.deepcopy(_state._models_cfg)
 
         cfg.sales.total_rows = scale["sales_rows"]
@@ -175,8 +176,12 @@ def apply_guided_setup(body: GuidedSetup):
         macro.pop("year_level_factors", None)
 
         # Validate both copies before committing either one.
-        validated_cfg = AppConfig.model_validate(cfg.model_dump(mode="python"))
-        ModelsConfig.from_raw_dict(models_cfg)
+        try:
+            validated_cfg = AppConfig.model_validate(cfg.model_dump(mode="python"))
+            ModelsConfig.from_raw_dict(models_cfg)
+        except ValueError as exc:
+            # An earlier edit outside the guided choices is invalid.
+            raise HTTPException(400, "; ".join(config_error_messages(exc))) from exc
 
         _state._cfg = validated_cfg
         _state._models_cfg = models_cfg

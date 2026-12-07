@@ -66,6 +66,13 @@ YAML dict**, including the `models` key; models routes validate it using
 both web globals are `ModelsInnerConfig` instances. Typed pipeline config after
 loading is a separate boundary; see the config-schema skill.
 
+`_cfg` is `None` while `config.yaml` is invalid. Read it with
+`_state.require_config()` under the lock: it re-reads the file and raises
+`ConfigError`, which `web/api.py` returns as HTTP 400 and the SPA shows with a
+Retry button. Never fall back to default settings. `/api/validate` and
+`/api/generate` both use `run_config_errors()`, which calls the pipeline's own
+`load_run_config()`; add new run-stopping checks there, not in the route.
+
 Copy editor state while holding `_cfg_lock` (`copy.deepcopy()` handles either
 representation). Do not import a mutable singleton by value and then rebind it
 in a route: use `import web.shared_state as _state` and mutate `_state` under its
