@@ -8,7 +8,7 @@ Load a CSV-format generated dataset into SQL Server in one step. The import scri
 running the importer also needs Microsoft ODBC Driver 17 or 18 for SQL Server;
 that system driver is installed separately from Python dependencies.
 
-> If the target database already exists, the import is skipped automatically. Use a fresh database name per run, or drop the database first.
+> If the target database already exists, the import aborts. Use a fresh database name per run, or drop the database first.
 
 ---
 
@@ -136,7 +136,7 @@ On spinning disks, parallel workers cause seek thrashing. Use 2 workers max.
 |---|---|
 | `-RunPath` | Path to the generated dataset folder (the one with `dimensions/`, `facts/`, `sql/`) |
 | `-Server` | SQL Server instance, e.g. `SERVERNAME\SQL2022` |
-| `-Database` | Target database name. Created if absent; skipped if present. |
+| `-Database` | Target database name. Must not exist yet; the import creates it. |
 | `-TrustedConnection` | Use Windows Authentication |
 | `-User` / `-Password` | SQL Authentication credentials (alternative to `-TrustedConnection`). `-Password` is a `SecureString` (use `Read-Host -AsSecureString`) |
 | `-ApplyCCI $true` | Create clustered columnstore indexes on fact tables after load |
@@ -255,7 +255,7 @@ The import generates stored procedures in the `admin` and `verify` schemas for o
 
 ## Troubleshooting
 
-**"Database already exists, skipping import"**
+**"Database 'X' already exists. Import aborted to avoid partial drops / FK failures."**
 Drop the database first, or use a different `-Database` name.
 
 **`BULK INSERT` fails with code-page errors**
