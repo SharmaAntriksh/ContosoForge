@@ -131,7 +131,7 @@ Useful for cross-platform automation (the PS1 wrapper is Windows-only).
 | `-Verify` | No-op (accepted for symmetry with `run_sql_server_import.ps1`). Verification is on by default. |
 | `-NoVerify` | Skip the per-table row-count summary at the end. |
 | `-IdentifierCase` | `pascal` (default) or `snake`. `pascal` imports the PascalCase scripts packaged with the run. `snake` re-renders the DDL/constraints/views/indexes/load in `lower_snake_case` from the run's config before importing, so you can query the loaded tables without double-quoting. The CSV data files are never touched. Runs generated before `config/sql_generation.json` existed re-render from the packaged `config.yaml` and warn if the run used CLI overrides (e.g. `--sales-rows`) at generation. |
-| `-PythonExe` | Python interpreter to invoke. Default `python`. |
+| `-PythonExe` | Python interpreter to invoke. Defaults to the repo's `.venv` (no activation needed), then `python` on `PATH`. |
 
 ---
 

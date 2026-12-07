@@ -279,7 +279,7 @@ python scripts/optimize_delta.py "generated_datasets\...\DELTAPARQUET" --min-fil
 | `-DropPK` | bool | $false | Drop PK/FK constraints after import |
 | `-Verify` | switch | - | Run verification procs after import |
 | `-OdbcDriver` | string | auto | Override ODBC driver name |
-| `-PythonExe` | string | python | Override Python executable |
+| `-PythonExe` | string | repo `.venv`, then `python` on PATH | Override Python executable |
 | `-ShowFullPaths` | switch | - | Show full paths in log output |
 
 ---

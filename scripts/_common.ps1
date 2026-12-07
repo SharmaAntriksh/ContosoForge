@@ -14,6 +14,7 @@
 #   Format-RunnerLabel    - human-readable label for a runner hashtable
 #   Assert-UvAvailable    - throw with install guidance when uv is missing
 #   Build-UvSyncArgs      - assemble the `uv sync` argument array
+#   Resolve-ImportPython  - python for the import launchers (explicit > .venv > PATH)
 #   Invoke-DriverSelfHeal - ensure a Python module is importable, install its extra
 #   Resolve-SecureString  - decrypt a SecureString to plaintext
 # ------------------------------------------------------------
@@ -239,6 +240,43 @@ function Build-UvSyncArgs {
     }
     if ($Quiet) { $uvArgs += "--quiet" }
     return ,$uvArgs
+}
+
+function Resolve-ImportPython {
+    <#
+    .SYNOPSIS
+        Pick the python for the database import launchers, check that it runs,
+        log it, and return its path.
+        Search order: explicit -PythonExe > <ProjectRoot>\.venv > python on PATH.
+        No venv activation is needed.
+    #>
+    param(
+        [string]$PythonExe,
+        [Parameter(Mandatory)][string]$ProjectRoot
+    )
+
+    # Same native-stderr handling as Invoke-DriverSelfHeal: judge by exit code.
+    $ErrorActionPreference = "Continue"
+    $PSNativeCommandUseErrorActionPreference = $false
+
+    if (-not $PythonExe) {
+        $venvPy = Join-Path $ProjectRoot ".venv\Scripts\python.exe"
+        $PythonExe = if (Test-Path -LiteralPath $venvPy) { $venvPy } else { "python" }
+    }
+
+    $hint = "Create the project environment with .\scripts\create_venv.ps1, or pass -PythonExe <path to python.exe>."
+
+    $command = Get-Command $PythonExe -ErrorAction SilentlyContinue | Select-Object -First 1
+    if (-not $command) { throw "Python not found: '$PythonExe'. $hint" }
+
+    # The Microsoft Store placeholder resolves on PATH but cannot run anything.
+    $version = & $PythonExe -c "import platform; print(platform.python_version())" 2>$null
+    if ($LASTEXITCODE -ne 0 -or -not $version) {
+        throw "Python could not be run: '$($command.Source)'. $hint"
+    }
+
+    Write-Step "Python : $("$version".Trim())  [$($command.Source)]"
+    return $PythonExe
 }
 
 function Invoke-DriverSelfHeal {

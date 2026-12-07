@@ -55,7 +55,9 @@ param (
     [ValidateSet("pascal", "snake")]
     [string]$IdentifierCase = "pascal",
 
-    [string]$PythonExe = "python",
+    # Override python executable. Defaults to the repo's .venv (no activation
+    # needed), then to python on PATH.
+    [string]$PythonExe,
 
     [switch]$ShowFullPaths
 )
@@ -84,20 +86,12 @@ try {
         throw "sql/postgres/schema/ folder is empty - no SQL scripts to execute in: $schemaDir"
     }
 
-    # Log the resolved python interpreter and version
-    $pyResolvedPath = (Get-Command $PythonExe -ErrorAction SilentlyContinue).Source
-    if ($pyResolvedPath) {
-        $pyVer = & $PythonExe -c "import sys; v=sys.version_info; print(str(v.major)+'.'+str(v.minor)+'.'+str(v.micro))" 2>$null
-        Write-Step "Python : $($pyVer.Trim())  [$pyResolvedPath]"
-    } else {
-        Write-Step "Python : $PythonExe (not resolved on PATH)" -Level warn
-    }
+    # Resolve and log the python interpreter (explicit > repo .venv > PATH)
+    $PythonExe = Resolve-ImportPython -PythonExe $PythonExe -ProjectRoot $RepoRoot
 
     # Preflight: repair incomplete installs (postgres is a compatibility extra;
     # psycopg[binary] is a core dependency).
-    if ($pyResolvedPath) {
-        Invoke-DriverSelfHeal -PythonExe $PythonExe -Module "psycopg" -Extra "postgres" -ProjectRoot $RepoRoot
-    }
+    Invoke-DriverSelfHeal -PythonExe $PythonExe -Module "psycopg" -Extra "postgres" -ProjectRoot $RepoRoot
 
     # Resolve password: -Password > $env:PGPASSWORD > prompt (interactive only)
     $resolvedPassword = $null
