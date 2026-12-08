@@ -9,7 +9,8 @@ inline — changing a value here changes generation output.
 """
 from __future__ import annotations
 
-from typing import Dict, List, Tuple
+from datetime import date
+from typing import Dict, List, NamedTuple, Tuple
 
 import numpy as np
 import pandas as pd
@@ -949,24 +950,50 @@ PROMOTION_PROMO_TYPES: Dict[str, str] = {
 
 PROMOTION_CATEGORIES = ["Store", "Online", "Region"]
 
-# name, start_mmdd, end_mmdd, discount_min, discount_max
-PROMOTION_HOLIDAYS: List[Tuple[str, str, str, float, float]] = [
-    ("Black Friday",   "11-25", "11-30", 0.20, 0.70),
-    ("Cyber Monday",   "11-28", "12-02", 0.15, 0.50),
-    ("Christmas",      "12-10", "12-31", 0.20, 0.60),
-    ("New Year",       "12-26", "01-05", 0.10, 0.40),
-    ("Back-to-School", "07-01", "09-15", 0.05, 0.25),
-    ("Easter",         "03-20", "04-10", 0.05, 0.30),
-    ("Diwali",         "10-01", "11-15", 0.10, 0.50),
-]
+class PromotionHoliday(NamedTuple):
+    """One yearly holiday sale.
 
-# Seasonal name -> (start_month, end_month) (end may wrap to next year)
-PROMOTION_SEASON_WINDOWS: Dict[str, Tuple[int, int]] = {
-    "Spring Event": (2, 4),
-    "Summer Event": (5, 8),
-    "Autumn Event": (9, 10),
-    "Winter Event": (11, 1),           # wraps year
-    "Mid-Season Event": (3, 9),
+    ``anchor`` is the day of the holiday: ``MM-DD``, or ``black-friday``,
+    ``easter`` or ``diwali``, which fall on another date each year. The sale runs
+    from ``first`` to ``last`` days around it. ``channels`` are the channel scopes
+    the sale can have, and ``country`` limits it to the stores of one country.
+    """
+    name: str
+    anchor: str
+    first: int
+    last: int
+    discount_min: float
+    discount_max: float
+    channels: Tuple[str, ...]
+    country: str = "All"
+
+
+# "Region" means every channel. The order sets each holiday's random draws.
+PROMOTION_ALL_COUNTRIES = "All"
+PROMOTION_HOLIDAYS: List[PromotionHoliday] = [
+    PromotionHoliday("Black Friday", "black-friday", -4, 2, 0.25, 0.40, ("Region",)),
+    PromotionHoliday("Cyber Monday", "black-friday", 3, 6, 0.20, 0.35, ("Online",)),
+    PromotionHoliday("Christmas", "12-25", -15, 0, 0.15, 0.25, ("Region",)),
+    PromotionHoliday("New Year", "01-01", -6, 4, 0.15, 0.30, ("Region", "Store")),
+    PromotionHoliday("Back-to-School", "09-01", -62, 14, 0.10, 0.20, ("Region", "Store")),
+    PromotionHoliday("Easter", "easter", -9, 1, 0.10, 0.20, ("Region", "Store")),
+    PromotionHoliday("Diwali", "diwali", -21, 2, 0.10, 0.35, ("Region",), "India"),
+]
+# The deepest discount a promotion offers. Equal to ``max_pct_of_price`` in the
+# checked-in models.yaml, the most that sales take off a line. With a lower setting,
+# sales give less than the deepest promotions offer.
+PROMOTION_MAX_DEPTH = 0.40
+
+# Seasonal event -> its possible windows, each ((month, day), (month, day)).
+# An event lies fully inside one window; a window may run into the next year.
+# Events last up to PROMOTION_SEASON_MAX_DAYS after their first day.
+PROMOTION_SEASON_MAX_DAYS = 44
+PROMOTION_SEASON_WINDOWS: Dict[str, List[Tuple[Tuple[int, int], Tuple[int, int]]]] = {
+    "Spring Event": [((3, 1), (5, 31))],
+    "Summer Event": [((6, 1), (8, 31))],
+    "Autumn Event": [((9, 1), (11, 20))],
+    "Winter Event": [((12, 1), (2, 28))],
+    "Mid-Season Event": [((4, 1), (5, 15)), ((9, 15), (10, 31))],
 }
 
 # Promotion calendar. Its tunable defaults (annual rates, programmes, holiday
@@ -1029,6 +1056,10 @@ CURRENCY_DEFAULT_LIST: List[str] = [
     "CAD", "GBP", "EUR", "INR", "AUD", "CNY", "JPY",
     "NOK", "PLN", "SEK", "CHF", "DKK",
 ]
+
+# Currencies kept at a fixed rate to another one. Their estimated future rates
+# follow that currency instead of moving on their own.
+CURRENCY_PEGS: Dict[str, str] = {"DKK": "EUR", "AED": "USD", "HKD": "USD"}
 
 CURRENCY_SYMBOL_MAP: Dict[str, str] = {
     "USD": "$",
@@ -1202,20 +1233,34 @@ def _validate_probability_arrays() -> None:
                     f"defaults.{name}[{key!r}] choices/probs length mismatch: {len(choices)} vs {len(probs)}"
                 )
 
-    # Validate PROMOTION_HOLIDAYS discount ranges
-    for entry in PROMOTION_HOLIDAYS:
-        name_h, _, _, d_min, d_max = entry
-        if d_min > d_max:
+    # Validate PROMOTION_HOLIDAYS discount ranges and windows
+    for h in PROMOTION_HOLIDAYS:
+        if not 0 < h.discount_min <= h.discount_max <= PROMOTION_MAX_DEPTH:
             raise ValidationError(
-                f"defaults.PROMOTION_HOLIDAYS[{name_h!r}] discount_min ({d_min}) > discount_max ({d_max})"
+                f"defaults.PROMOTION_HOLIDAYS[{h.name!r}] discount range "
+                f"({h.discount_min}, {h.discount_max}) must rise within (0, {PROMOTION_MAX_DEPTH}]"
             )
+        if h.first > h.last:
+            raise ValidationError(f"defaults.PROMOTION_HOLIDAYS[{h.name!r}] ends before it starts")
+        if not h.channels or not set(h.channels) <= set(PROMOTION_CATEGORIES):
+            raise ValidationError(f"defaults.PROMOTION_HOLIDAYS[{h.name!r}] has unknown channels {h.channels}")
 
-    # Validate PROMOTION_SEASON_WINDOWS months are 1-12
-    for sname, (s_start, s_end) in PROMOTION_SEASON_WINDOWS.items():
-        if not (1 <= s_start <= 12 and 1 <= s_end <= 12):
-            raise ValidationError(
-                f"defaults.PROMOTION_SEASON_WINDOWS[{sname!r}] has invalid month(s): ({s_start}, {s_end})"
-            )
+    # Validate that the longest seasonal event fits in every window
+    for season, season_windows in PROMOTION_SEASON_WINDOWS.items():
+        if not season_windows:
+            raise ValidationError(f"defaults.PROMOTION_SEASON_WINDOWS[{season!r}] has no window")
+        for (sm, sd), (em, ed) in season_windows:
+            try:
+                days = (date(2002 if em < sm else 2001, em, ed) - date(2001, sm, sd)).days
+            except ValueError as exc:
+                raise ValidationError(
+                    f"defaults.PROMOTION_SEASON_WINDOWS[{season!r}] has an invalid date: {exc}"
+                ) from exc
+            if days < PROMOTION_SEASON_MAX_DAYS:
+                raise ValidationError(
+                    f"defaults.PROMOTION_SEASON_WINDOWS[{season!r}] needs a window of at least "
+                    f"{PROMOTION_SEASON_MAX_DAYS} days, got {days}"
+                )
 
 
 # =================================================================

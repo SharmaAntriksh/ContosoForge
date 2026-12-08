@@ -224,6 +224,7 @@ class State:
 
     # Promotion channel category
     promo_channel_group = None       # int8: per promo — 0=any, 1=physical, 2=digital
+    promo_country_id = None          # int32: per promo — country_id of its stores, -1=any
 
     # Channel-aware delivery
     channel_fulfillment_days = None  # dense int32: ChannelKey -> typical fulfillment days

@@ -630,6 +630,8 @@ DIM_SCHEMAS: Dict[str, Schema] = {
         ("PromotionSequence", INT_NN),
         ("StartDate", DATE_NULL),
         ("EndDate", DATE_NULL),
+        # "All", or the one country whose stores give the promotion.
+        ("PromotionCountry", VARCHAR(100, not_null=True)),
     ),
     # Category scope of each scoped promotion:
     # one row per (PromotionKey, CategoryKey). A promotion with no rows here

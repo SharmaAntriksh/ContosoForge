@@ -40,6 +40,8 @@ def assign_planned_promotions(
     promo_min_lines,
     promo_scope_ok=None,
     promo_channel_group=None,
+    promo_country_id=None,
+    store_country=None,
     promo_audience_group=None,
     promo_salience_all=None,
     precedence="tiers",
@@ -53,7 +55,7 @@ def assign_planned_promotions(
     """Assign at most one promotion per order under the planned model.
 
     An order is eligible for a promotion when it is active on the order date,
-    the channel and audience filters pass (as in the legacy rule), the order
+    the channel, country and audience filters pass, the order
     conditions hold (units, lines), the customer redeems it (coupon-like
     types, hashed on ``(OrderNumber, PromotionKey)``) and at least one line is
     in the promotion's category scope. Among eligible promotions the order
@@ -61,6 +63,9 @@ def assign_planned_promotions(
     (``deepest``) or any (``salience``), then a salience-weighted pick hashed
     on ``OrderNumber``. Every draw is counter-based, so the result is a pure
     function of the order and independent of chunk/worker layout.
+
+    ``store_country`` is the country id of each line's store. A promotion with a
+    ``promo_country_id`` of 0 or more applies only to stores of that country.
 
     ``customer_version_keys`` are the customer rows valid on the order date
     (default ``customer_keys``); the loyalty tier is read from them.
@@ -122,6 +127,11 @@ def assign_planned_promotions(
         if promo_audience_group is not None and len(promo_audience_group) == len(pk_all)
         else np.zeros(cand.size, dtype=np.int8)
     )
+    P_country = (
+        np.asarray(promo_country_id, dtype=np.int64)[cand]
+        if promo_country_id is not None and len(promo_country_id) == len(pk_all)
+        else np.full(cand.size, -1, dtype=np.int64)
+    )
     coupon = np.flatnonzero(P_redeem < 1.0)
 
     # Per-line scope: category x promotion matrix (all True when unscoped).
@@ -141,6 +151,10 @@ def assign_planned_promotions(
     else:
         is_phys = np.ones(first.size, dtype=bool)
         is_digi = np.ones(first.size, dtype=bool)
+    country = (
+        np.asarray(store_country, dtype=np.int64)[first]
+        if store_country is not None else np.full(first.size, -1, dtype=np.int64)
+    )
     ck = np.asarray(customer_keys, dtype=np.int64)[first] if customer_keys is not None else None
     loyal = np.zeros(first.size, dtype=bool)
     new = np.zeros(first.size, dtype=bool)
@@ -165,6 +179,7 @@ def assign_planned_promotions(
         d = day[oa:ob, None]
         E = (d >= P_start) & (d <= P_end)
         E &= (P_chan == 0) | ((P_chan == 1) & is_phys[oa:ob, None]) | ((P_chan == 2) & is_digi[oa:ob, None])
+        E &= (P_country == -1) | (P_country == country[oa:ob, None])
         E &= (P_aud == 0) | ((P_aud == 1) & loyal[oa:ob, None]) | ((P_aud == 2) & new[oa:ob, None])
         E &= units[oa:ob, None] >= P_min_units
         E &= lines[oa:ob, None] >= P_min_lines

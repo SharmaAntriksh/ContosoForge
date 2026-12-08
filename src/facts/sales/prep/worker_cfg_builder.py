@@ -295,6 +295,7 @@ def _build_worker_cfg(
         channel_prob_by_store=corr["channel_prob_by_store"],
         product_channel_eligible=corr["product_channel_eligible"],
         promo_channel_group=corr["promo_channel_group"],
+        promo_country_id=corr["promo_country_id"],
         channel_fulfillment_days=corr["channel_fulfillment_days"],
         _channel_to_elig_group=corr["_channel_to_elig_group"],
 

@@ -468,6 +468,19 @@ def _enrichment_constants_hash() -> str:
     return hashlib.sha1(payload.encode("utf-8")).hexdigest()[:16]
 
 
+# bump whenever you add/remove enrichment columns or change their values
+# (forces one regen). v10: channel eligibility variation + per-version
+# MarginCategory refresh after SCD2 drift. v11: MarginCategory bucket
+# thresholds (20/30/40), subcategory-driven AgeGroup/TargetGender,
+# realistic ReorderPoint/SafetyStock units.
+# v12: CPU-independent tie ordering for ABC and bestseller ranks.
+# v13: colors of a product share attributes and cost, services are not
+# goods, suppliers and certifications fit the product, fine price steps.
+# v14: price limits on price points, one price history per color family.
+# v15: no reorder point or safety stock for products never held in stock.
+PRODUCTS_SCHEMA_VERSION = 15
+
+
 def _version_key(p: dict, seed: int) -> dict:
     """
     Version key for Products. Pricing is the economic source of truth.
@@ -480,17 +493,7 @@ def _version_key(p: dict, seed: int) -> dict:
         "num_products": p.get("num_products"),
         "seed": int(seed),
         "pricing": p.get("pricing"),
-        # bump whenever you add/remove enrichment columns or change their values
-        # (forces one regen). v10: channel eligibility variation + per-version
-        # MarginCategory refresh after SCD2 drift. v11: MarginCategory bucket
-        # thresholds (20/30/40), subcategory-driven AgeGroup/TargetGender,
-        # realistic ReorderPoint/SafetyStock units.
-        # v12: CPU-independent tie ordering for ABC and bestseller ranks.
-        # v13: colors of a product share attributes and cost, services are not
-        # goods, suppliers and certifications fit the product, fine price steps.
-        # v14: price limits on price points, one price history per color family.
-        # v15: no reorder point or safety stock for products never held in stock.
-        "enrichment_v": 15,
+        "enrichment_v": PRODUCTS_SCHEMA_VERSION,
         # Auto-detect edits to enrichment data tables (archetypes + gender/age
         # profiles) so they trigger regen without a manual enrichment_v bump.
         "enrichment_constants_hash": _enrichment_constants_hash(),

@@ -360,7 +360,8 @@ so dimension pricing and sales-time pricing remain synchronized.
 uv run python main.py --refresh-fx-master
 ```
 
-Exchange-rate dates follow the global dataset date range.
+Exchange rates cover the global dataset date range and the months after it in
+which returns arrive.
 
 ### Performance controls
 

@@ -229,6 +229,29 @@ def test_promotion_guard_checks_active_dates_and_channel_groups() -> None:
     assert _passed(report, "Promotion channel eligibility")
 
 
+def test_promotion_guard_checks_the_country_of_the_store() -> None:
+    promotions = pd.DataFrame({
+        "PromotionKey": [2, 3],
+        "DiscountPct": [0.10, 0.20],
+        "PromotionCountry": ["All", "India"],
+    })
+    stores = pd.DataFrame({"StoreKey": [1, 2], "Country": ["France", "India"]})
+    sales = pd.DataFrame({
+        "PromotionKey": [2, 3],
+        "StoreKey": [1, 2],
+        "UnitPrice": [100.0, 100.0],
+        "DiscountAmount": [10.0, 20.0],
+    })
+    report = QualityReport()
+    _check_promotion_alignment(report, sales, promotions, store_countries=stores)
+    assert _passed(report, "Promotion country eligibility")
+
+    sales["StoreKey"] = [2, 1]
+    report = QualityReport()
+    _check_promotion_alignment(report, sales, promotions, store_countries=stores)
+    assert not _passed(report, "Promotion country eligibility")
+
+
 def test_wishlist_guard_reproduces_purchase_before_added_date() -> None:
     sales = pd.DataFrame({
         "CustomerKey": [7],

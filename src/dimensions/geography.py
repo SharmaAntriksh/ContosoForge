@@ -284,13 +284,17 @@ def normalize_geography_config(geo_cfg: Dict) -> Dict:
 # PIPELINE WRAPPER
 # =============================================================
 
+# Raise when the generated table changes for the same settings.
+GEOGRAPHY_SCHEMA_VERSION = 2  # v2: master-file based with enriched columns
+
+
 def run_geography(cfg: Dict, parquet_folder: Path) -> None:
     """Pipeline wrapper: version check → build → write parquet → save version."""
     geo_cfg = _validate_cfg(cfg)
     out_path = parquet_folder / "geography.parquet"
 
     version_cfg = {
-        "schema_version": 2,  # v2: master-file based with enriched columns
+        "schema_version": GEOGRAPHY_SCHEMA_VERSION,
         "exchange_rates": {
             "from_currencies": list(map(str, cfg.exchange_rates.from_currencies or [])),
             "to_currencies": list(map(str, cfg.exchange_rates.to_currencies or [])),

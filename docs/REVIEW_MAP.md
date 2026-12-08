@@ -18,7 +18,7 @@ against the part that owns them instead of following them.
 | ✅ | 3 | [Customers and subscriptions](#part-3-customers-and-subscriptions) | Dimensions | 6,100 |
 | ✅ | 4 | [Products and suppliers](#part-4-products-and-suppliers) | Dimensions | 4,500 |
 | ✅ | 5 | [Stores, warehouses and employees](#part-5-stores-warehouses-and-employees) | Dimensions | 5,800 |
-| | 6 | [Dates, currency, promotions and lookups](#part-6-dates-currency-promotions-and-lookups) | Dimensions | 3,600 |
+| ✅ | 6 | [Dates, currency, promotions and lookups](#part-6-dates-currency-promotions-and-lookups) | Dimensions | 3,600 |
 | | 7 | [Sales: planning](#part-7-sales-planning) | Facts | 4,600 |
 | | 8 | [Sales: building the rows](#part-8-sales-building-the-rows) | Facts | 7,600 |
 | | 9 | [Sales: workers, returns and writing](#part-9-sales-workers-returns-and-writing) | Facts | 5,400 |
@@ -35,6 +35,7 @@ and count Python only.
 
 Found during those reviews and not fixed or checked yet:
 
+- [ ] **Part 7:** Black Friday brings no extra orders. Sales on the day itself are like those of any Friday in late November; only the discount is larger.
 - [ ] **Part 10:** stock turns over much more slowly than the target in Warehouses. With the default settings warehouses reach about a fifth of `TargetInventoryTurnover` (median 0.19), so the quality report fails its turnover check.
 - [ ] **Part 12:** run a SQL Server import into a container, where the server sees the files under another path (`-ServerDataPath`). Imports into a local SQL Server work.
 
@@ -122,11 +123,11 @@ The calendars, exchange rates, promotion plan and small reference tables.
 
 - **Files:** `src/dimensions/dates/**`, `src/dimensions/exchange_rates/**`, `src/dimensions/promotions.py`, `src/dimensions/promotions_planned.py`, `src/dimensions/lookups.py`, `src/dimensions/return_reasons.py`, `src/integrations/**`, `src/utils/promotion_rates.py`
 - **Also:** `data/exchange_rates_master/`
-- **Takes in:** the global date range, and product categories (part 4) for promotion scope.
+- **Takes in:** the global date range, product categories (part 4) for promotion scope, and countries (part 5) for holidays of one country.
 - **Hands on:** dates, time, currency, exchange rates, promotions, channels, loyalty tiers, acquisition channels and return reasons.
 - **Split further:** dates and time; currency and exchange rates; promotions; lookups.
 - **Review for:** fiscal and 4-4-5 calendar correctness, missing rate dates, promotion timing and depth.
-- **Tests:** `test_dates.py`, `test_dates_snapshot.py`, `test_promotions_planned.py`, `test_promotions_snapshot.py`, `test_published_data_conformance.py`
+- **Tests:** `test_dates.py`, `test_dates_snapshot.py`, `test_promotions_planned.py`, `test_promotions_snapshot.py`, `test_fx_rates.py`, `test_published_data_conformance.py`
 - **Read first:** [promotion model design](PROMOTION_MODEL_DESIGN.md)
 
 ## Part 7: Sales: planning

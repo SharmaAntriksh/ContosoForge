@@ -620,9 +620,11 @@ class PromotionHolidaysConfig(_Base):
     """Year-to-year variation of the holiday calendar."""
     # +/- fraction points around each holiday's run-level base depth.
     depth_jitter: float = Field(0.03, ge=0, le=0.5)
-    # Yearly probability that a holiday changes its channel scope.
+    # Yearly probability that a holiday changes its channel scope (only for
+    # holidays that can run in more than one).
     channel_change: float = Field(0.05, ge=0, le=1)
-    # +/- days on each boundary, limited to a quarter of the event.
+    # A sale may start this many days later and end this many days earlier, at
+    # most a quarter of its length and never missing the holiday itself.
     boundary_jitter_days: int = Field(3, ge=0, le=30)
     # Holiday name -> number of product categories it covers (drawn once per run).
     category_events: Dict[str, int] = Field(
@@ -632,7 +634,7 @@ class PromotionHolidaysConfig(_Base):
     @model_validator(mode="after")
     def _check_events(self) -> "PromotionHolidaysConfig":
         from src.defaults import PROMOTION_HOLIDAYS
-        known = {h[0] for h in PROMOTION_HOLIDAYS}
+        known = {h.name for h in PROMOTION_HOLIDAYS}
         for name, k in self.category_events.items():
             if name not in known:
                 raise ValueError(

@@ -52,7 +52,8 @@ observed customer activity metrics.
 | Ratio (margin, discount rate, shares) | Per currency, or computed from converted amounts | A nominal ratio over several currencies is a weighted average of the per-currency ratios, weighted by nominal amounts |
 
 `ExchangeRatesMonthly` holds USD → X rates (`FromCurrency = USD`), so a local
-amount converts to USD by dividing by the rate; USD lines use 1.
+amount converts to USD by dividing by the rate. Both rate tables also have
+USD → USD rows with rate 1, so a join on the sale's currency finds every line.
 
 A ratio computed on nominal amounts summed across currencies and the same ratio
 computed on converted amounts use different weights. They coincide only when
@@ -60,13 +61,13 @@ every currency has the same ratio. At seed 42 with the checked-in configuration:
 
 | Figure | Nominal, summed | Converted to USD at the order month's `AvgRate` |
 |---|---|---|
-| Net sales | 1,087.9M | 784.7M |
-| JPY share of net sales | 4.8% | 0.05% |
-| CNY share of net sales | 16.2% | 3.2% |
-| Gross margin | 24.88% | 24.87% |
+| Net sales | 1,084.7M | 782.5M |
+| JPY share of net sales | 4.9% | 0.05% |
+| CNY share of net sales | 16.3% | 3.2% |
+| Gross margin | 24.66% | 24.67% |
 
 The two margins are close only because the per-currency margins happen to lie
-within 24.6%–25.8% in that run. That is an observation about one dataset, not
+within 24.4%–25.6% in that run. That is an observation about one dataset, not
 an equivalence, and it does not carry over to other seeds, filters or
 measures. The [realism experiments](realism/README.md) compare runs of one
 configuration on nominal ratios; that is a labelled convention for comparing
@@ -120,24 +121,30 @@ Joining raw events repeats sold revenue and quantity on multi-event lines.
 - Sales eligibility is exact to the day and inclusive:
   `CustomerStartDate <= OrderDate <= CustomerEndDate` when an end date exists.
 - Sales and subscriptions stop at `defaults.dates.end`.
-- `dates.post_sale_tail_days` extends the Date dimension only, allowing genuine
-  post-sale returns, complaints, and resolutions to remain date-conformed. It
-  does not create extra sales demand months.
+- `dates.post_sale_tail_days` extends the Date dimension and the exchange rates,
+  so genuine returns, complaints, and resolutions after the last order date have
+  a date and a rate. It does not create extra sales demand months. The rates run
+  to the end of that month, so the last monthly rate covers a whole month (unless
+  the Date dimension ends earlier, as it can with `dates.buffer_years: 0`).
 - The quality report verifies that return, complaint, and resolution dates all
   fall inside the generated Date dimension.
 
 ## Promotions
 
 - `Promotions.DiscountPct` is the **nominal target depth** associated with the
-  selected promotion identity.
+  selected promotion identity. It is never above 40%, the deepest discount the
+  checked-in pricing settings allow.
 - Realized depth is `Sales.DiscountAmount / Sales.UnitPrice`. It can be lower
   than nominal when minimum-net-price or margin constraints cap the discount.
-- Date, product/category, channel, loyalty, and exact new-customer-window rules
+- Date, product/category, channel, country, loyalty, and exact new-customer-window rules
   are eligibility constraints; promotion salience affects selection among
   eligible promotions only. Loyalty offers need a tier on the order date, also
   when customer history changes the tier later.
 - `Promotions.PromotionCategory` is the channel scope: `Store` (physical
   channels), `Online` (digital channels) and `Region` (all channels).
+- `Promotions.PromotionCountry` is `All`, or the one country whose stores give
+  the promotion. Only Diwali is limited, to stores in India; it is left out when
+  the dataset has no India.
 
 ### Calendar and assignment
 
@@ -154,7 +161,26 @@ The calendar is planned per year ([design](PROMOTION_MODEL_DESIGN.md)):
   (`models.promotions.order_conditions`).
 - Holidays repeat every year with a steady depth, so year-over-year discount
   comparisons are meaningful. `promotions.annual_rates` are per year, so a
-  year's promotions are the same whatever the run's horizon.
+  year's promotions are the same whatever the run's horizon. Promotions that
+  run across the first or last date of the data are cut to it.
+- Holiday sales follow the holiday, also when its date moves:
+
+  | Sale | Runs | Channels |
+  |---|---|---|
+  | New Year | 26 December – 5 January, named after the new year | All or stores |
+  | Easter | From 9 days before Easter Sunday to Easter Monday | All or stores |
+  | Back-to-School | 1 July – 15 September | All or stores |
+  | Diwali (India) | From 21 days before the festival to 2 days after | All |
+  | Black Friday | Monday to Sunday of that week | All |
+  | Cyber Monday | Monday to Thursday after Black Friday | Online |
+  | Christmas | 10 – 25 December | All |
+
+  A sale can start up to 3 days later or end up to 3 days earlier in some years.
+- Seasonal events lie inside their season of the northern hemisphere, and two
+  campaigns with the same name do not overlap (unless `annual_rates` are so high
+  that there is no room).
+- `PromotionYear` is the year in which a promotion starts; for New Year it is the
+  new year. It can therefore lie one year outside the data.
 
 ## Wishlists
 
@@ -392,11 +418,11 @@ seeds 1–12 in `docs/realism/results/sensitivity_matrix.jsonl`.
 
 | Measure | Reference (seed 42) | Seeds 1–12: median (range) |
 |---|---|---|
-| Categories meeting the margin target | 6 of 16 | 7 (4–10) |
-| Overall gross margin | 24.9% | 25.2% (24.5–26.4%) |
-| Discount rate (lowest–highest year) | 6.0% (4.5–7.6%) | 6.1% (4.5–7.1%) |
+| Categories meeting the margin target | 8 of 16 | 7 (3–10) |
+| Overall gross margin | 24.7% | 25.5% (24.5–26.3%) |
+| Discount rate (lowest–highest year) | 6.2% (5.5–8.0%) | 5.9% (5.1–6.7%) |
 | Lines over the discount cap, lowest category | 0% (Clothing & Apparel, cap 0.40) | |
-| Lines over the discount cap, highest category | 13.4% (Health & Beauty) | |
+| Lines over the discount cap, highest category | 5.0% (Food & Beverage) | |
 | Subcategories over the return threshold, full period (per sale year) | 11 of 85 (11–20) | |
 | Subcategories meeting the assortment target | 41 of 85 | |
 | Stocked subcategories over the coverage target, December 2021 → 2025 | 40/83, 67/83, 45/83, 13/83, 10/83 | |
@@ -405,7 +431,7 @@ seeds 1–12 in `docs/realism/results/sensitivity_matrix.jsonl`.
 Margin attainment is measured on nominal amounts summed across currencies (see
 [Totals and ratios across currencies](#totals-and-ratios-across-currencies)).
 
-Seed 42 is close to typical for margin: 6 categories meet their target against
+Seed 42 is close to typical for margin: 8 categories meet their target against
 a median of 7 across seeds 1–12. The promotion schedule moves
 margin and the base seed hardly does (see the
 [realism README](realism/README.md#reference-dataset)).
@@ -617,3 +643,7 @@ months and online stores; they cannot detect a missing period outside that range
   USD or the first currency in the dimension.
 - Denmark, Norway, Poland, Sweden, and Switzerland use DKK, NOK, PLN, SEK, and CHF
   respectively.
+- Saved rates are the Federal Reserve's daily H.10 rates from 2000 on, with the
+  European Central Bank's for PLN and the official peg for AED. Weekends and
+  holidays repeat the last rate. Newer days come from Yahoo Finance, and days
+  without a published rate are estimated.

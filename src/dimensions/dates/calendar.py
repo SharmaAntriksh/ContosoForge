@@ -127,34 +127,14 @@ def add_calendar_columns(df: pd.DataFrame, *, as_of: pd.Timestamp) -> pd.DataFra
     # Semantics (strict):
     #   NextBusinessDay     = first business day *after* the current date
     #   PreviousBusinessDay = last business day *before* the current date
-    #
-    # Edge behaviour: if no such day exists within the generated date
-    # range, the date falls back to itself.
+    # Business days are Monday to Friday, so the weekday gives both, also
+    # beyond the first and last generated date.
     # ------------------------------------------------------------------
-    biz_dates = df.loc[df["IsBusinessDay"] == 1, "Date"].to_numpy(dtype="datetime64[D]")
-    date_vals = df["Date"].to_numpy(dtype="datetime64[D]")
-
-    if biz_dates.size > 0:
-        # side="right" → first biz_date strictly after current date
-        idx_next = np.searchsorted(biz_dates, date_vals, side="right")
-        # side="left" - 1 → last biz_date strictly before current date
-        idx_prev = np.searchsorted(biz_dates, date_vals, side="left") - 1
-
-        next_bd = date_vals.copy()
-        prev_bd = date_vals.copy()
-
-        ok_next = idx_next < biz_dates.size
-        ok_prev = idx_prev >= 0
-
-        next_bd[ok_next] = biz_dates[idx_next[ok_next]]
-        prev_bd[ok_prev] = biz_dates[idx_prev[ok_prev]]
-
-        df["NextBusinessDay"] = pd.to_datetime(next_bd).normalize()
-        df["PreviousBusinessDay"] = pd.to_datetime(prev_bd).normalize()
-    else:
-        # Degenerate range with no business days; fall back to self.
-        df["NextBusinessDay"] = df["Date"]
-        df["PreviousBusinessDay"] = df["Date"]
+    weekday = df["Date"].dt.weekday.to_numpy()  # Mon=0..Sun=6
+    days_to_next = np.array([1, 1, 1, 1, 3, 2, 1])[weekday]
+    days_to_prev = np.array([3, 1, 1, 1, 1, 1, 2])[weekday]
+    df["NextBusinessDay"] = (df["Date"] + pd.to_timedelta(days_to_next, unit="D")).dt.normalize()
+    df["PreviousBusinessDay"] = (df["Date"] - pd.to_timedelta(days_to_prev, unit="D")).dt.normalize()
 
     # ------------------------------------------------------------------
     # DatePrevious columns (same day in prior period, clamped to EOM)

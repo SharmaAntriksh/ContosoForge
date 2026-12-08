@@ -472,6 +472,14 @@ def generate_employee_store_assignments(
 # Runner
 # ---------------------------------------------------------------------------
 
+# Raise when the generated table changes for the same settings.
+# Closure and renovation moves run through the shared split primitive:
+# superseded segments are Transferred and key columns stay int32.
+# v28: people move within their country, to stores that have room for them, and
+# not away from a store that will close.
+ASSIGNMENTS_SCHEMA_VERSION = 28
+
+
 def run_employee_store_assignments(cfg: AppConfig, parquet_folder: Path, out_path: Path = None) -> None:
     """Generate and write the EmployeeStoreAssignments bridge table."""
     if out_path is None:
@@ -532,11 +540,7 @@ def run_employee_store_assignments(cfg: AppConfig, parquet_folder: Path, out_pat
     base_seed = resolve_seed(cfg, as_dict(emp_cfg), fallback=42)
 
     version_cfg = dict(sa_cfg)
-    # Closure and renovation moves run through the shared split primitive:
-    # superseded segments are Transferred and key columns stay int32.
-    # v28: people move within their country, to stores that have room for them, and
-    # not away from a store that will close.
-    version_cfg["schema_version"] = 28
+    version_cfg["schema_version"] = ASSIGNMENTS_SCHEMA_VERSION
     version_cfg["seed"] = int(base_seed)
     version_cfg["_stores_cfg"] = dict(cfg.stores)
     version_cfg["_transfers"] = as_dict(transfers_cfg)

@@ -27,7 +27,7 @@ if TYPE_CHECKING:
 # (alias removals, offset fixes) never reached existing outputs until an
 # unrelated config edit. Bump this whenever the dates *output* changes so all
 # users get a one-time regen (release-note it).
-DATES_SCHEMA_VERSION = 2
+DATES_SCHEMA_VERSION = 3
 
 
 def _resolve_date_dimension_bounds(

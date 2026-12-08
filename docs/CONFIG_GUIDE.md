@@ -268,15 +268,15 @@ Promotion dimension configuration.
 | `promotions.annual_rates` | Promotions started per year by type (`seasonal`, `clearance`, `limited`, `flash`, `volume`, `loyalty`, `bundle`, `new_customer`). Fractions accumulate across years (0.6 gives three promotions every five years), so a year's promotions do not depend on how many years the run covers. Types listed in `programmes` ignore their rate. `--promotions N` (CLI) and the web UI's *Promotions / year* scale these rates to N campaigns per year, keeping the mix. | `{ seasonal: 2.2, clearance: 0.8, limited: 1.0, flash: 1.2, loyalty: 0.6, bundle: 0.6 }` |
 | `promotions.programmes` | Types that run as one full-year offer every year instead of separate campaigns. | `[volume, new_customer]` |
 | `promotions.holidays.depth_jitter` | Each holiday keeps one base depth for the run; each year moves it by at most this much. | `0.03` |
-| `promotions.holidays.channel_change` | Chance that a holiday runs in a different channel scope in a given year. | `0.05` |
-| `promotions.holidays.boundary_jitter_days` | Start and end dates move by up to this many days a year (at most a quarter of the event). | `3` |
+| `promotions.holidays.channel_change` | Chance that a holiday runs in a different channel scope in a given year. Only for holidays that can have more than one: New Year, Easter and Back-to-School. | `0.05` |
+| `promotions.holidays.boundary_jitter_days` | A sale starts up to this many days later and ends up to this many days earlier (at most a quarter of its length). It never misses the holiday itself. | `3` |
 | `promotions.holidays.category_events` | Holidays limited to a number of product categories, chosen once per run. | `{ Back-to-School: 4, Diwali: 4 }` |
 | `promotions.scope.seasonal_categories` | Categories each seasonal campaign covers (0 = all). | `4` |
 | `promotions.scope.clearance_categories` | Categories each clearance covers, favouring slow sellers (0 = all). | `2` |
 | `promotions.new_customer_window_months` | Number of calendar months after the exact customer start date during which the "New Customer" offer applies. 0 = acquisition date only. | `3` |
 | `promotions.seed` | Seed for the promotion calendar (defaults to `defaults.seed`). | `42` |
 
-The calendar is planned like a retailer's: holidays repeat every year at a steady depth, campaigns run at steady annual rates, and each order carries at most one promotion. See [promotion design](PROMOTION_MODEL_DESIGN.md).
+The calendar is planned like a retailer's: holidays repeat every year at a steady depth, campaigns run at steady annual rates, and each order carries at most one promotion. Holiday sales follow the real date of the holiday, and Diwali runs only in stores in India ([dates and channels](ANALYTICAL_SEMANTICS.md#calendar-and-assignment)). See [promotion design](PROMOTION_MODEL_DESIGN.md).
 
 > Promotions are assigned per order, keyed on `OrderNumber`, which every Sales output always carries. Promotions also write a `PromotionCategoryScope (PromotionKey, CategoryKey)` bridge table, included in the output, SQL scripts and views, and the Power BI project. Redemption and order rules are in `models.yaml` under `models.promotions` ([Models guide](MODELS_GUIDE.md#promotions)).
 
@@ -337,7 +337,7 @@ Date dimension: calendar systems and fiscal year configuration.
 |-----|-------------|---------|
 | `dates.fiscal_start_month` | Month number (1-12) when the fiscal year begins. 5 = fiscal year starts in May. Affects all fiscal calendar columns (FiscalYear, FiscalQuarter, etc.). | `5` |
 | `dates.as_of_date` | Reference date for `IsToday`, `IsCurrentMonth`, etc. columns. Set to `null` to use the actual current date at generation time. Useful for reproducible demos. | `null` |
-| `dates.post_sale_tail_days` | Days added to Date-dimension coverage after the global sales end for returns, complaints, and resolutions. Does not extend sales or subscriptions. | `120` |
+| `dates.post_sale_tail_days` | Days added to the Date dimension and exchange rates after the global sales end for returns, complaints, and resolutions. Does not extend sales or subscriptions. | `120` |
 
 ### Include toggles
 
@@ -366,12 +366,14 @@ Exchange rate dimension: currency pairs and rate simulation.
 | Key | Description | Example |
 |-----|-------------|---------|
 | `exchange_rates.from_currencies` | List of source currency codes. Combined with `to_currencies` to determine which pairs to generate. | `["USD"]` |
-| `exchange_rates.to_currencies` | List of target currency codes. Rates are generated as each `from` → each `to` pair via triangulation through USD. | `["CAD", "GBP", "EUR", "INR", "AUD", "CNY", "JPY"]` |
+| `exchange_rates.to_currencies` | List of target currency codes. Rates are generated as each `from` → each `to` pair via triangulation through USD. Each `from` currency also gets a rate of 1 to itself. | `["CAD", "GBP", "EUR", "INR", "AUD", "CNY", "JPY"]` |
 | `exchange_rates.base_currency` | The reference currency for the master FX file. Must be `"USD"` (master file is USD-based). | `"USD"` |
-| `exchange_rates.future_annual_drift` | Annual compounding drift rate applied to project rates beyond today's date. Simulates gradual currency movement for future dates. | `0.02` |
+| `exchange_rates.future_annual_drift` | Yearly trend of estimated rates, only for a currency with less than about a year of saved rates. Others follow their own trend of the last 10 years. | `0.02` |
 | `exchange_rates.include_monthly` | Generate `exchange_rates_monthly.parquet` with monthly aggregated rates alongside the daily rates table. When `false`, the Power BI project is packaged without the `ExchangeRateMonthly` table. | `true` |
 
-> Exchange rate dates are always coupled to `defaults.dates.start/end`. You cannot set FX dates independently.
+> Exchange rate dates are always coupled to `defaults.dates.start/end`. You cannot set FX dates independently. Rates continue for `dates.post_sale_tail_days` after the end, to the end of that month, so late returns have a rate.
+
+> The saved rates (`data/exchange_rates_master/fx_master.parquet`) are official daily rates for 20 currencies from 2000 on. Newer days are downloaded from Yahoo Finance. Without a connection the run continues with a warning and estimates them, as it does for future dates. Estimates are never saved with the real rates, and the next run tries the download again. The Danish krone follows the euro, and the Hong Kong dollar and UAE dirham the US dollar.
 
 ---
 

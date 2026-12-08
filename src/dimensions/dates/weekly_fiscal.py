@@ -207,9 +207,9 @@ def add_weekly_fiscal_columns(
 
     start_year = int(df["Date"].dt.year.min())
     end_year = int(df["Date"].dt.year.max())
-    # ±1 buffer is sufficient; the fiscal year boundaries for year Y are
-    # derived from calendar months in years Y-1..Y+1 at most.
-    year_span = range(start_year - 1, end_year + 2)
+    # A date can fall in the fiscal year before or after its calendar year, and
+    # the DatePrevious columns also need the fiscal year before that one.
+    year_span = range(start_year - 2, end_year + 2)
 
     bounds: Dict[int, Tuple[pd.Timestamp, pd.Timestamp]] = {}
     for y in year_span:

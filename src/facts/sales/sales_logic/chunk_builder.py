@@ -2230,6 +2230,11 @@ def build_chunk_table(
             promo_min_lines=State.promo_min_lines,
             promo_scope_ok=State.promo_scope_ok,
             promo_channel_group=_pcg,
+            promo_country_id=State.promo_country_id,
+            store_country=(
+                State.store_to_country_id[store_key_arr]
+                if State.store_to_country_id is not None else None
+            ),
             promo_audience_group=promo_audience_group,
             promo_salience_all=promo_salience_all,
             precedence=State.promo_precedence or "tiers",

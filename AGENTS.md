@@ -161,7 +161,7 @@ One line per tripwire. Where a skill owns the detail, it's tagged `→ skill`; l
 - **Coercion helpers** (`bool_or`/`int_or`/`float_or`/`str_or`) come from `src.utils.config_helpers`; don't redefine. → config-schema
 - **Dimension versioning:** a SHA-256 of each dim's config section gates regen. If an edit "did nothing," the hash didn't change — force with `--regen-dimensions`. → generate-dataset
 - **Pricing injection:** editing `models.yaml` pricing bands requires `--regen-dimensions products` to resync the product dim. → generate-dataset
-- **FX dates are coupled:** `exchange_rates` range is overridden to `defaults.dates.start/end`; can't be set independently. → generate-dataset
+- **FX dates are coupled:** `exchange_rates` range is `defaults.dates.start/end` plus `dates.post_sale_tail_days`, to the end of that month; can't be set independently. → generate-dataset
 - **Scratch vs final:** workers write scratch (`data/`), packaging copies to `generated_datasets/`; interrupted runs may leave scratch behind. → generate-dataset
 
 ### Web — load **web-layer** before editing `web/`

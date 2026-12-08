@@ -151,6 +151,16 @@ def _build_correlation_lookups(
         promo_channel_group[_cat_series.isin({"Store", "Physical"}).to_numpy()] = 1
         promo_channel_group[_cat_series.isin({"Online", "Digital"}).to_numpy()] = 2
 
+    # Promotion country: -1 = every country, -2 = a country without geography
+    from src.defaults import PROMOTION_ALL_COUNTRIES
+
+    promo_country_id = np.full(len(promo_keys_all), -1, dtype=np.int32)
+    if not promo_df.empty and "PromotionCountry" in promo_df.columns:
+        promo_country_id[:] = [
+            -1 if c == PROMOTION_ALL_COUNTRIES else _country_to_id.get(c, -2)
+            for c in promo_df["PromotionCountry"].astype(str)
+        ]
+
     # 5) Channel fulfillment days
     channel_fulfillment_days = DEFAULT_CHANNEL_FULFILLMENT_DAYS.copy()
     _sc_path = parquet_folder_p / "channels.parquet"
@@ -183,6 +193,7 @@ def _build_correlation_lookups(
         "channel_prob_by_store": channel_prob_by_store_list,
         "product_channel_eligible": product_channel_eligible,
         "promo_channel_group": promo_channel_group,
+        "promo_country_id": promo_country_id,
         "channel_fulfillment_days": channel_fulfillment_days,
         "_channel_to_elig_group": CHANNEL_TO_ELIG_GROUP,
     }

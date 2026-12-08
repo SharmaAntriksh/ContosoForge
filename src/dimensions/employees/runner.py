@@ -73,6 +73,13 @@ def _parse_employee_dates(
     )
 
 
+# Raise when the generated table changes for the same settings.
+# v23: names, pay and emergency contacts by country, hire dates that follow
+# the store's opening, closure retention limited to the country, and managers
+# who earn more than everyone who reports to them.
+EMPLOYEES_SCHEMA_VERSION = 23
+
+
 def run_employees(cfg: AppConfig, parquet_folder: Path) -> None:
     emp_cfg = cfg.employees
 
@@ -98,10 +105,7 @@ def run_employees(cfg: AppConfig, parquet_folder: Path) -> None:
         )
 
     version_cfg = as_dict(emp_cfg)
-    # v23: names, pay and emergency contacts by country, hire dates that follow
-    # the store's opening, closure retention limited to the country, and managers
-    # who earn more than everyone who reports to them.
-    version_cfg["schema_version"] = 23
+    version_cfg["schema_version"] = EMPLOYEES_SCHEMA_VERSION
     version_cfg["seed"] = int(seed)
     version_cfg["_stores_sig"] = _stores_signature(stores)
     version_cfg["_stores_cfg"] = as_dict(cfg.stores)

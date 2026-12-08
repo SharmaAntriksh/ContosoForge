@@ -84,7 +84,7 @@ python main.py --sales-rows 100000 --customers 5000 --stores 50 --products 500
 ## Dates
 
 ### `--start-date` / `--end-date`
-Override `defaults.dates.start` and `defaults.dates.end`. Use `YYYY-MM-DD` format; other formats are rejected, and the start must be before the end. The exchange-rates date range is automatically clamped to this window — you cannot set FX dates independently.
+Override `defaults.dates.start` and `defaults.dates.end`. Use `YYYY-MM-DD` format; other formats are rejected, and the start must be before the end. Exchange rates cover this window and continue for `dates.post_sale_tail_days`, to the end of that month, so late returns have a rate. You cannot set FX dates independently.
 
 ```bash
 python main.py --start-date 2022-01-01 --end-date 2025-12-31
@@ -110,7 +110,7 @@ Generate dimensions only. Useful when iterating on dimension config (e.g. tuning
 ### `--only sales`
 Generate sales only. Requires dimensions to already exist on disk (run `--only dimensions` first, or any prior full run). Lets you iterate on sales settings without rebuilding dims.
 
-The run stops if those dimensions were built with different settings, because mixing the two gives numbers no full run produces. This includes the date range, entity counts, pricing appearance and the trend preset (the trend also shapes when customers join and leave). Run once without `--only sales`: unchanged dimensions are reused. The run also stops if the last dimension build was interrupted. A different seed only gives a warning.
+The run stops if those dimensions were built with different settings, because mixing the two gives numbers no full run produces. This includes the date range, entity counts, pricing appearance and the trend preset (the trend also shapes when customers join and leave). Run once without `--only sales`: unchanged dimensions are reused. The run also stops if the last dimension build was interrupted, or if an update of the generator changed how a dimension is built. A different seed only gives a warning.
 
 Settings you can change freely between sales-only runs include row count, format, workers and most of `models.yaml`: quantity, inflation, markdown, basket, fulfillment and returns behavior.
 
@@ -129,7 +129,7 @@ python main.py --regen-dimensions all
 ```
 
 ### `--refresh-fx-master`
-Re-download FX rates from Yahoo Finance, update the master cache file, and **exit**. This does not run the pipeline — it's a maintenance command. Run it separately before a multi-year generation when extending the date range past previously-fetched data, then run the pipeline normally.
+Re-download FX rates from Yahoo Finance, update the master cache file, and **exit**. This does not run the pipeline — it's a maintenance command. Run it separately before a multi-year generation when extending the date range past previously-fetched data, then run the pipeline normally. If some currencies cannot be downloaded, the others are still saved and a warning names the missing ones.
 
 ```bash
 # 1. Top up the FX master

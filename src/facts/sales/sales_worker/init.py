@@ -1288,6 +1288,7 @@ def init_sales_worker(worker_cfg: SalesWorkerCfg) -> None:
             "channel_prob_by_store": worker_cfg.get("channel_prob_by_store"),
             "product_channel_eligible": worker_cfg.get("product_channel_eligible"),
             "promo_channel_group": worker_cfg.get("promo_channel_group"),
+            "promo_country_id": worker_cfg.get("promo_country_id"),
             "channel_fulfillment_days": worker_cfg.get("channel_fulfillment_days"),
             "_channel_to_elig_group": worker_cfg.get("_channel_to_elig_group"),
 

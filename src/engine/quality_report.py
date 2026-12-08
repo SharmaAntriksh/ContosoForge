@@ -1111,8 +1111,12 @@ def _check_promotion_alignment(
     *,
     min_rank_correlation: float = 0.5,
     new_customer_window_months: Optional[int] = None,
+    store_countries: Optional[pd.DataFrame] = None,
 ) -> None:
-    """Check nominal/realized promotion depth and audience eligibility."""
+    """Check nominal/realized promotion depth and eligibility.
+
+    ``store_countries`` has ``StoreKey, Country``.
+    """
     sales_cols = ["PromotionKey", "UnitPrice", "DiscountAmount"]
     promo_cols = ["PromotionKey", "DiscountPct"]
     if not _has_columns(sales, sales_cols) or not _has_columns(promotions, promo_cols):
@@ -1127,7 +1131,7 @@ def _check_promotion_alignment(
     )
     promo_extra = [audience_col] if audience_col is not None else []
     promo_extra.extend(
-        column for column in ["PromotionCategory", "StartDate", "EndDate"]
+        column for column in ["PromotionCategory", "PromotionCountry", "StartDate", "EndDate"]
         if column in promotions.columns and column not in promo_extra
     )
     merged = sales.merge(
@@ -1210,6 +1214,25 @@ def _check_promotion_alignment(
             message=(
                 "All Store/Online promotions match the sale channel group"
                 if invalid_count == 0 else f"{invalid_count} channel mismatch(es)"
+            ),
+            category="Analytical Integrity",
+        ))
+
+    if (
+        store_countries is not None
+        and _has_columns(sales, ["StoreKey"])
+        and _has_columns(promotions, ["PromotionCountry"])
+    ):
+        store_country = merged["StoreKey"].map(
+            store_countries.drop_duplicates("StoreKey").set_index("StoreKey")["Country"])
+        limited = merged["PromotionCountry"].notna() & merged["PromotionCountry"].ne("All")
+        invalid_count = int((limited & merged["PromotionCountry"].ne(store_country)).sum())
+        report.checks.append(CheckResult(
+            name="Promotion country eligibility",
+            passed=invalid_count == 0,
+            message=(
+                "All promotions of one country are sold by its stores"
+                if invalid_count == 0 else f"{invalid_count} sale(s) in another country"
             ),
             category="Analytical Integrity",
         ))
@@ -2528,7 +2551,7 @@ def _check_analytical_integrity(
         _find_table(dims_folder, "promotions"),
         [
             "PromotionKey", "DiscountPct", "SeasonType", "PromotionType",
-            "PromotionName", "PromotionCategory", "StartDate", "EndDate",
+            "PromotionName", "PromotionCategory", "PromotionCountry", "StartDate", "EndDate",
         ],
     )
     if promotions is not None:
@@ -2537,6 +2560,16 @@ def _check_analytical_integrity(
             _find_table(dims_folder, "channels"),
             ["ChannelKey", "IsPhysical", "IsDigital"],
         )
+        store_countries = None
+        if (
+            stores is not None and geography is not None
+            and _has_columns(stores, ["StoreKey", "GeographyKey"])
+            and _has_columns(geography, ["GeographyKey", "Country"])
+        ):
+            store_countries = stores[["StoreKey", "GeographyKey"]].merge(
+                geography[["GeographyKey", "Country"]].drop_duplicates("GeographyKey"),
+                on="GeographyKey", how="left",
+            )
         window = _config_value(
             cfg, "promotions", "new_customer_window_months", default=None)
         _check_promotion_alignment(
@@ -2546,6 +2579,7 @@ def _check_analytical_integrity(
             customers,
             channels,
             new_customer_window_months=window,
+            store_countries=store_countries,
         )
 
     wishlists = _load_available_columns(

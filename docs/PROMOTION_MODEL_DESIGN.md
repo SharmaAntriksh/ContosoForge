@@ -18,6 +18,14 @@ accepted, including all the decisions listed at the end; Phase 4b implements the
 > tag `legacy-models-archive` (commit `0335a17`); the prototype results are archived in
 > `docs/realism/results/legacy/`.
 
+> **Update (December 2026 review): real holiday dates.** Holiday sales follow the
+> real date of Easter, Black Friday and Diwali, run in channels that fit them,
+> and Diwali only in India (`PromotionCountry`). No promotion is deeper than the
+> 40% that sales can give, seasonal events stay in their season, and date jitter
+> only shortens a sale. The calendar is planned for whole years and then cut to
+> the data. Dates, depths and figures below describe the first version; the
+> current rules are in [Analytical semantics](ANALYTICAL_SEMANTICS.md#calendar-and-assignment).
+
 ## Summary
 
 The roadmap expected persistent holidays to be the main fix. They are not

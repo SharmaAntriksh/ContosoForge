@@ -167,6 +167,7 @@ class SalesWorkerCfg(TypedDict, total=False):
     store_channel_keys: Optional[list]
     channel_prob_by_store: Optional[list]
     promo_channel_group: Optional[np.ndarray]
+    promo_country_id: Optional[np.ndarray]
     channel_fulfillment_days: Optional[np.ndarray]
     _channel_to_elig_group: Optional[np.ndarray]
 
@@ -269,6 +270,7 @@ SHARED_FIELDS: List[str] = [
     "store_to_country_id",
     "product_channel_eligible",
     "promo_channel_group",
+    "promo_country_id",
     "channel_fulfillment_days",
     "_channel_to_elig_group",
     "product_scd2_starts",

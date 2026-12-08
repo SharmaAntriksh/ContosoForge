@@ -221,7 +221,10 @@ Post-generation compaction: `python scripts/optimize_delta.py <path>` /
   price grid. **If you edit pricing bands in `models.yaml`, run
   `--regen-dimensions products`** to resync the dimension.
 - **FX dates are coupled:** `exchange_rates` date range is overridden at runtime to
-  match `defaults.dates.start/end`. You can't set FX dates independently.
+  match `defaults.dates.start/end`, plus `dates.post_sale_tail_days` (to the end of that
+  month) so late returns have a rate. You can't set FX dates independently.
+  Offline, rates newer than the saved ones are estimated with a warning, and the
+  next run tries the download again.
 - **Interrupted runs** may leave scratch behind in `data/`; final output is only the
   packaged `generated_datasets/` folder.
 

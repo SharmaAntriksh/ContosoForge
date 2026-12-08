@@ -4,7 +4,6 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
-import numpy as np
 import pandas as pd
 
 from src.exceptions import DimensionError
@@ -15,6 +14,9 @@ from src.versioning import should_regenerate, save_version
 
 # Category-scope bridge (PromotionKey, CategoryKey) written beside promotions.
 PROMOTION_SCOPE_FILE = "promotion_category_scope.parquet"
+
+# Raise when the calendar rules or the columns change, so cached tables rebuild.
+PROMOTIONS_SCHEMA_VERSION = 2
 
 
 # ---------------------------------------------------------
@@ -49,15 +51,6 @@ def _write_parquet_with_date32(
 #  HELPERS
 # ---------------------------------------------------------
 
-def _mmdd(mmdd: str, year: int) -> pd.Timestamp:
-    m, d = map(int, mmdd.split("-"))
-    return pd.Timestamp(year=year, month=m, day=d)
-
-
-def _valid_window(s: Optional[pd.Timestamp], e: Optional[pd.Timestamp]) -> bool:
-    return s is not None and e is not None and s < e
-
-
 def _build_year_windows(
     start: pd.Timestamp, end: pd.Timestamp
 ) -> Tuple[List[int], Dict[int, Tuple[pd.Timestamp, pd.Timestamp]]]:
@@ -75,30 +68,6 @@ def _build_year_windows(
     return years, windows
 
 
-def _clamp_to_year_window(
-    dt: pd.Timestamp, year_windows: Dict[int, Tuple[pd.Timestamp, pd.Timestamp]]
-) -> Optional[pd.Timestamp]:
-    ws_we = year_windows.get(int(dt.year))
-    if not ws_we:
-        # Year outside the generated range: e.g. a holiday/season that wraps
-        # into year+1 (New Year, Winter Event) past the last in-range year.
-        # Clamp to the overall [start, end] span instead of dropping the row,
-        # so the final year's wrapping promotions survive.
-        gstart = min(w[0] for w in year_windows.values())
-        gend = max(w[1] for w in year_windows.values())
-        if dt < gstart:
-            return gstart
-        if dt > gend:
-            return gend
-        return dt
-    ws, we = ws_we
-    if dt < ws:
-        return ws
-    if dt > we:
-        return we
-    return dt
-
-
 def _normalize_override_dates(promo_cfg: Dict) -> Dict:
     """
     Supports either:
@@ -112,27 +81,6 @@ def _normalize_override_dates(promo_cfg: Dict) -> Dict:
         return override["dates"] or {}
     return override if isinstance(override, Mapping) else {}
 
-
-
-
-def _seasonal_start_date(rng: np.random.Generator, y: int, start_m: int, end_m: int) -> pd.Timestamp:
-    # window wraps year
-    if start_m <= end_m:
-        m = int(rng.integers(start_m, end_m + 1))
-        year_for_start = y
-    else:
-        months = list(range(start_m, 13)) + list(range(1, end_m + 1))
-        m = int(rng.choice(months))
-        year_for_start = y if m >= start_m else y + 1
-
-    day = int(rng.integers(1, 25))
-    return pd.Timestamp(year=year_for_start, month=m, day=day)
-
-
-def _random_start_date(rng: np.random.Generator, y: int) -> pd.Timestamp:
-    m = int(rng.integers(1, 13))
-    d = int(rng.integers(1, 25))
-    return pd.Timestamp(year=y, month=m, day=d)
 
 
 # ---------------------------------------------------------
@@ -156,7 +104,11 @@ def run_promotions(cfg: Dict, parquet_folder: Path) -> None:
 
     scope_path = parquet_folder / PROMOTION_SCOPE_FILE
 
-    from src.dimensions.promotions_planned import generate_planned_calendar, load_category_weights
+    from src.dimensions.promotions_planned import (
+        generate_planned_calendar,
+        load_category_weights,
+        load_countries,
+    )
 
     version_cfg = dict(as_dict(promo_cfg))
     # new_customer_window_months only affects sales-time promo assignment, not
@@ -167,6 +119,11 @@ def run_promotions(cfg: Dict, parquet_folder: Path) -> None:
     categories = load_category_weights(parquet_folder)
     version_cfg["categories"] = categories["CategoryKey"].astype(int).tolist()
     version_cfg["category_weights"] = [round(float(w), 9) for w in categories["weight_slow"]]
+    countries = load_countries(parquet_folder)
+    version_cfg["countries"] = countries
+    seed = resolve_seed(cfg, promo_cfg, fallback=42)
+    version_cfg["resolved_seed"] = int(seed)
+    version_cfg["schema_version"] = PROMOTIONS_SCHEMA_VERSION
 
     if not should_regenerate("promotions", version_cfg, out_path) and scope_path.exists():
         skip("Promotions up-to-date")
@@ -182,7 +139,6 @@ def run_promotions(cfg: Dict, parquet_folder: Path) -> None:
         end = pd.to_datetime(defaults_dates.end)
 
     years, windows = _build_year_windows(start, end)
-    seed = resolve_seed(cfg, promo_cfg, fallback=42)
 
     # Optional parquet settings (safe defaults)
     compression = promo_cfg.parquet_compression
@@ -196,6 +152,7 @@ def run_promotions(cfg: Dict, parquet_folder: Path) -> None:
             seed=seed,
             planned_cfg=promo_cfg,
             categories=categories,
+            countries=countries,
         )
 
         # Write with date32 for Power Query

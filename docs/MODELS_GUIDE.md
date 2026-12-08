@@ -112,7 +112,7 @@ Controls discount amounts applied to individual sales transactions. Only lines w
 | Key | Description | Example |
 |-----|-------------|---------|
 | `pricing.markdown.enabled` | Master toggle for markdowns. When `false`, all sales are at full price (DiscountAmount = 0). | `true` |
-| `pricing.markdown.max_pct_of_price` | Maximum discount as a fraction of unit price. 0.40 = discounts can't exceed 40% off. | `0.40` |
+| `pricing.markdown.max_pct_of_price` | Maximum discount as a fraction of unit price. 0.40 = discounts can't exceed 40% off. Promotions offer up to 40% whatever this setting, so with a lower one sales give less than `Promotions.DiscountPct`. | `0.40` |
 | `pricing.markdown.min_net_price` | Floor on the net price after discount. Prevents items from being sold for less than this amount. | `0.01` |
 | `pricing.markdown.allow_negative_margin` | When `false`, discounts are clamped so that `NetPrice` never drops below `UnitCost`. Prevents selling at a loss. | `false` |
 

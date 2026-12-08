@@ -262,7 +262,7 @@ exchange_rates:
   to_currencies: ["CAD", "GBP", "EUR", "INR", "AUD", "CNY", "JPY", "NOK", "PLN", "SEK", "CHF", "DKK"] #, "KRW", "SGD", "AED", "ZAR", "BRL", "MXN"]
   base_currency: "USD"
 
-  future_annual_drift: 0.02   # annual compounding rate applied to project rates beyond today
+  future_annual_drift: 0.02   # yearly trend of estimated rates for currencies with under a year of history
   include_monthly: true        # generate exchange_rates_monthly.parquet
   # refresh_fx_master is CLI-only: use --refresh-fx-master flag
 

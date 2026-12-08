@@ -149,6 +149,10 @@ def generate_suppliers_table(
 # Pipeline entrypoint
 # ---------------------------------------------------------
 
+# Raise when the generated table changes for the same settings.
+SUPPLIERS_SCHEMA_VERSION = 2  # v2: sectors match the catalog
+
+
 def run_suppliers(cfg: Dict[str, Any], parquet_folder: Path) -> None:
     """
     Pipeline wrapper for suppliers dimension generation.
@@ -190,7 +194,7 @@ def run_suppliers(cfg: Dict[str, Any], parquet_folder: Path) -> None:
     # Make seed explicit even if supplied via override/defaults
     version_cfg["seed"] = int(seed)
 
-    version_cfg["schema_version"] = 2  # v2: sectors match the catalog
+    version_cfg["schema_version"] = SUPPLIERS_SCHEMA_VERSION
     if include_unassigned:
         version_cfg["include_unassigned"] = True
     version_cfg["_sig"] = {

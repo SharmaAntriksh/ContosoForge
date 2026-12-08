@@ -107,8 +107,8 @@ correct. Summing the column directly would show 4.16 (416%) on a total row.
 at nominal weights when several currencies are in context (see Conventions).
 Compare a category with its target within one currency, or swap in
 `[Sales Amount (USD)]` and `[Gross Margin % (USD)]` for a converted view. At
-seed 42 the overall margin is 24.88% nominal and 24.87% converted, because the
-per-currency margins happen to be close (24.6%–25.8%); do not rely on that for
+seed 42 the overall margin is 24.66% nominal and 24.67% converted, because the
+per-currency margins happen to be close (24.4%–25.6%); do not rely on that for
 other seeds or filters.
 
 ## 2. Discount policy — naive and optimized versions

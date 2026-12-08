@@ -620,7 +620,7 @@ class TestGeneratePromotionsCatalog:
             "PromotionKey", "PromotionLabel", "PromotionName",
             "PromotionDescription", "DiscountPct", "PromotionType",
             "PromotionCategory", "PromotionYear", "PromotionSequence",
-            "StartDate", "EndDate",
+            "StartDate", "EndDate", "PromotionCountry",
         ]
         assert list(df.columns) == expected
 
@@ -717,17 +717,17 @@ class TestGeneratePromotionsCatalog:
         assert len(df) >= 1
 
     def test_last_year_wrapping_holiday_survives(self):
-        """New Year wraps into year+1; on the final year it is clamped to the
-        range end rather than silently dropped (regression)."""
+        """New Year runs over 1 January: the first and the last one are cut to the
+        dates of the data, not dropped."""
         years, windows = self._windows("2023-01-01", "2023-12-31")
         df = generate_promotions_catalog(
             years=years, year_windows=windows,
             seed=42, **_NO_CAMPAIGNS,
         )
         ny = df[df["PromotionName"] == "New Year"]
-        assert len(ny) == 1
-        assert (ny["StartDate"] < ny["EndDate"]).all()
-        assert ny["EndDate"].iloc[0] <= pd.Timestamp("2023-12-31")
+        assert ny["PromotionYear"].tolist() == [2023, 2024]
+        assert ny["StartDate"].iloc[0] == pd.Timestamp("2023-01-01")
+        assert ny["EndDate"].iloc[1] == pd.Timestamp("2023-12-31")
 
 
 # ===================================================================
@@ -2182,9 +2182,13 @@ class TestTriangulateRates:
             rows.append({"Date": d.date(), "FromCurrency": "USD", "ToCurrency": "GBP", "Rate": 0.80})
         return pd.DataFrame(rows)
 
+    @staticmethod
+    def _other(df):
+        return df[df["FromCurrency"] != df["ToCurrency"]]
+
     def test_direct_usd_to_eur(self):
         from src.dimensions.exchange_rates.exchange_rates import _triangulate_rates
-        df = _triangulate_rates(self._master(), ["USD"], ["EUR"])
+        df = self._other(_triangulate_rates(self._master(), ["USD"], ["EUR"]))
         assert len(df) == 3
         assert (df["FromCurrency"] == "USD").all()
         assert (df["ToCurrency"] == "EUR").all()
@@ -2192,31 +2196,32 @@ class TestTriangulateRates:
 
     def test_inverse_eur_to_usd(self):
         from src.dimensions.exchange_rates.exchange_rates import _triangulate_rates
-        df = _triangulate_rates(self._master(), ["EUR"], ["USD"])
+        df = self._other(_triangulate_rates(self._master(), ["EUR"], ["USD"]))
         assert len(df) == 3
         assert np.allclose(df["Rate"], 1.0 / 0.90)
 
     def test_cross_eur_to_gbp(self):
         from src.dimensions.exchange_rates.exchange_rates import _triangulate_rates
-        df = _triangulate_rates(self._master(), ["EUR"], ["GBP"])
+        df = self._other(_triangulate_rates(self._master(), ["EUR"], ["GBP"]))
         assert len(df) == 3
         # EUR→GBP = rate(USD→GBP) / rate(USD→EUR) = 0.80 / 0.90
         assert np.allclose(df["Rate"], 0.80 / 0.90)
 
-    def test_same_currency_excluded(self):
+    def test_same_currency_has_rate_one(self):
         from src.dimensions.exchange_rates.exchange_rates import _triangulate_rates
         df = _triangulate_rates(self._master(), ["EUR"], ["EUR"])
-        assert len(df) == 0
+        assert len(df) == 3
+        assert (df["Rate"] == 1.0).all()
 
     def test_multiple_from_to(self):
         from src.dimensions.exchange_rates.exchange_rates import _triangulate_rates
         df = _triangulate_rates(self._master(), ["USD", "EUR"], ["EUR", "GBP"])
         pairs = set(zip(df["FromCurrency"], df["ToCurrency"]))
-        # USD→EUR, USD→GBP, EUR→GBP (EUR→EUR excluded)
         assert ("USD", "EUR") in pairs
         assert ("USD", "GBP") in pairs
         assert ("EUR", "GBP") in pairs
-        assert ("EUR", "EUR") not in pairs
+        assert ("EUR", "EUR") in pairs
+        assert not df.duplicated(["Date", "FromCurrency", "ToCurrency"]).any()
 
 
 # ===================================================================

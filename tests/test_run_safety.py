@@ -6,6 +6,7 @@ against dimensions from other settings, and switches that left old data behind.
 from __future__ import annotations
 
 import copy
+import json
 import shutil
 from dataclasses import replace
 from types import SimpleNamespace
@@ -272,7 +273,7 @@ def test_dependents_lose_their_version_as_soon_as_upstream_changes(tmp_path, mon
     ])
     with pytest.raises(KeyboardInterrupt):
         dimensions_runner.generate_dimensions(AppConfig(), tmp_path)
-    assert dropped == ["customers", "stores", "warehouses"]
+    assert sorted(dropped) == ["customers", "promotions", "stores", "warehouses"]
 
 
 def test_changed_hash_drops_the_old_version(tmp_path, versions):
@@ -341,6 +342,20 @@ def stamped(ws, monkeypatch):
 def test_only_sales_stops_on_changed_dimension_settings(stamped, change, named):
     change(stamped)
     with pytest.raises(ConfigError, match=named):
+        stamped.run(only="sales")
+    assert not stamped.sales_runs
+
+
+@pytest.mark.parametrize("saved", ["older version", "no versions"])
+def test_only_sales_stops_on_dimensions_of_another_generator_version(stamped, saved):
+    path = stamped.dims / dimensions_runner.STAMP_FILE
+    stamp = json.loads(path.read_text(encoding="utf-8"))
+    if saved == "older version":
+        stamp["versions"]["promotions"] -= 1
+    else:
+        del stamp["versions"]
+    path.write_text(json.dumps(stamp), encoding="utf-8")
+    with pytest.raises(ConfigError, match="another version of the generator"):
         stamped.run(only="sales")
     assert not stamped.sales_runs
 

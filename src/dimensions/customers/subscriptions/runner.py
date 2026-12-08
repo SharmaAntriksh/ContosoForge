@@ -17,6 +17,10 @@ from .bridge_serial import write_bridge_streaming
 from .bridge_parallel import write_bridge_parallel
 
 
+# Raise when the generated table changes for the same settings.
+SUBSCRIPTIONS_SCHEMA_VERSION = 9  # Trials only for plans that offer one; plans by customer type
+
+
 def run_subscriptions(cfg: Any, parquet_folder: Path) -> Dict[str, Any]:
     parquet_folder = Path(parquet_folder)
 
@@ -42,7 +46,7 @@ def run_subscriptions(cfg: Any, parquet_folder: Path) -> Dict[str, Any]:
     from src.utils.config_helpers import as_dict
     st = os.stat(customers_fp)
     version_cfg = as_dict(cfg.subscriptions)
-    version_cfg["_schema_version"] = 9  # Trials only for plans that offer one; plans by customer type
+    version_cfg["_schema_version"] = SUBSCRIPTIONS_SCHEMA_VERSION
     version_cfg["_upstream_customers_sig"] = {
         "path": str(customers_fp),
         "size": int(st.st_size),

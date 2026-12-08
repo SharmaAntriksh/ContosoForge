@@ -32,6 +32,13 @@ def _require_cfg(cfg: AppConfig) -> StoresConfig:
     return stores_cfg
 
 
+# Raise when the generated table changes for the same settings.
+# v17: closures with a cause, moves within a city, phone numbers and manager
+# names by country, unique store names, districts and regions that small
+# countries share.
+STORES_SCHEMA_VERSION = 17
+
+
 def run_stores(cfg: AppConfig, parquet_folder: Path) -> None:
     """
     Pipeline wrapper for stores dimension generation.
@@ -118,10 +125,7 @@ def run_stores(cfg: AppConfig, parquet_folder: Path) -> None:
     wh_min_sow = int(wh_cfg.get("min_stores_for_own_warehouse", 5))
 
     version_cfg = dict(store_cfg)
-    # v17: closures with a cause, moves within a city, phone numbers and manager
-    # names by country, unique store names, districts and regions that small
-    # countries share.
-    version_cfg["schema_version"] = 17
+    version_cfg["schema_version"] = STORES_SCHEMA_VERSION
     version_cfg["_geography_sig"] = _geography_signature(geo_df)
     version_cfg["seed"] = int(seed)
     version_cfg["_warehouses"] = {
