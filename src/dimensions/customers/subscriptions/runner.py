@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict
 
 import pandas as pd
 
@@ -42,7 +42,7 @@ def run_subscriptions(cfg: Any, parquet_folder: Path) -> Dict[str, Any]:
     from src.utils.config_helpers import as_dict
     st = os.stat(customers_fp)
     version_cfg = as_dict(cfg.subscriptions)
-    version_cfg["_schema_version"] = 7  # Explicit current-attribute lifetime attribution
+    version_cfg["_schema_version"] = 9  # Trials only for plans that offer one; plans by customer type
     version_cfg["_upstream_customers_sig"] = {
         "path": str(customers_fp),
         "size": int(st.st_size),
@@ -92,11 +92,6 @@ def run_subscriptions(cfg: Any, parquet_folder: Path) -> Dict[str, Any]:
             n_cust = len(customers)
             estimated_eligible = int(n_cust * c.participation_rate * 0.9)
 
-            workers: Optional[int] = None
-            w_attr = getattr(cfg, "scale", None) or getattr(cfg, "defaults", None)
-            if w_attr is not None:
-                workers = int(getattr(w_attr, "workers", 0) or 0) or None
-
             if estimated_eligible >= SUBSCRIPTION_PARALLEL_THRESHOLD:
                 info(f"Subscriptions: {n_cust:,} customers -> parallel path "
                      f"(estimated {estimated_eligible:,} eligible)")
@@ -107,7 +102,7 @@ def run_subscriptions(cfg: Any, parquet_folder: Path) -> Dict[str, Any]:
                     g_start=g_start,
                     g_end=g_end,
                     out_bridge=out_bridge,
-                    workers=workers,
+                    workers=cfg.sales.workers,
                 )
             else:
                 n_rows = write_bridge_streaming(

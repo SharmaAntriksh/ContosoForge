@@ -130,6 +130,19 @@ _PLAN_TYPE_WEIGHT = {
     "Meal Kit": 1.0,
 }
 
+# Plans that only companies take. People choose from all other plans.
+BUSINESS_PLANS = ("Dropbox Business", "Microsoft 365 Business")
+
+# Companies choose only from these plans, by type and with these weights.
+COMPANY_PLANS = (*BUSINESS_PLANS, "LinkedIn Learning", "NordVPN", "NYT Digital", "NYT All Access")
+_COMPANY_PLAN_TYPE_WEIGHT = {
+    "Productivity": 5.0,
+    "Cloud Storage": 4.0,
+    "Education": 2.0,
+    "VPN": 2.0,
+    "News & Media": 1.0,
+}
+
 PAYMENT_METHODS = ["Credit Card", "Debit Card", "PayPal", "Bank Transfer"]
 _PAYMENT_WEIGHTS = np.array([0.45, 0.25, 0.20, 0.10])
 if abs(_PAYMENT_WEIGHTS.sum() - 1.0) > 1e-9:

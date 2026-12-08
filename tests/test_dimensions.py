@@ -1741,9 +1741,10 @@ class TestCustomerGenerator:
         """Home/Work addresses are street-line only (no embedded city/state)."""
         cfg = self._minimal_cfg(n=100)
         customers_df, *_ = self._run(cfg)
-        pat = r"^\d+ .+, (Apt|Suite|Unit|Fl|#) \d+$"
-        assert customers_df["HomeAddress"].str.match(pat).all()
-        assert customers_df["WorkAddress"].str.match(pat).all()
+        assert customers_df["HomeAddress"].str.match(r"^\d+ \w+ \w+(, (Apt|Unit|#) \d{1,4})?$").all()
+        assert customers_df["WorkAddress"].str.match(r"^\d+ \w+ \w+(, (Suite|Unit|Fl) \d{1,4})?$").all()
+        # Houses have no unit number, flats do.
+        assert 0.2 < customers_df["HomeAddress"].str.contains(",").mean() < 0.7
         # Fixture city/state names must not appear in the address string.
         assert not customers_df["HomeAddress"].str.contains(r"City\d|State\d").any()
 

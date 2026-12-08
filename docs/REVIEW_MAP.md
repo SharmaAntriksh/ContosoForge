@@ -15,7 +15,7 @@ against the part that owns them instead of following them.
 |:---:|---|---|---|---:|
 | ✅ | 1 | [Settings and command line](#part-1-settings-and-command-line) | Setup | 5,400 |
 | ✅ | 2 | [Pipeline control and shared tools](#part-2-pipeline-control-and-shared-tools) | Setup | 4,900 |
-| | 3 | [Customers and subscriptions](#part-3-customers-and-subscriptions) | Dimensions | 5,800 |
+| ✅ | 3 | [Customers and subscriptions](#part-3-customers-and-subscriptions) | Dimensions | 6,100 |
 | ✅ | 4 | [Products and suppliers](#part-4-products-and-suppliers) | Dimensions | 4,500 |
 | | 5 | [Stores, warehouses and employees](#part-5-stores-warehouses-and-employees) | Dimensions | 5,800 |
 | | 6 | [Dates, currency, promotions and lookups](#part-6-dates-currency-promotions-and-lookups) | Dimensions | 3,600 |
@@ -36,6 +36,7 @@ and count Python only.
 Found during those reviews and not fixed or checked yet:
 
 - [ ] **Part 12:** run a SQL Server import into a container, where the server sees the files under another path (`-ServerDataPath`). Imports into a local SQL Server work.
+- [ ] **Part 5:** give employees and store managers names that fit their country, as customers have since part 3. They still use the regional name lists.
 
 ## Suggested order
 
@@ -84,7 +85,7 @@ Who the customers are, how they change over time, and what they subscribe to.
 - **Hands on:** customers, customer and organization profiles, plans and customer subscriptions. Sales (parts 7 and 8) depends on customer start and end dates.
 - **Split further:** customer attributes (`generator.py`, `helpers.py`, `org_profile.py`), households and referrals, history (`scd2.py`), `subscriptions/`.
 - **Review for:** believable combinations of age, income, education and family; history rows that overlap or leave gaps; subscriptions outside a customer's lifetime.
-- **Tests:** `test_customer_semantics.py`, `test_subscriptions.py`, `test_dimensions.py` (shared with part 5)
+- **Tests:** `test_customer_semantics.py`, `test_customer_realism.py`, `test_subscriptions.py`, `test_dimensions.py` (shared with part 5)
 - **Read first:** [customer dimensions](CUSTOMER_DIMENSIONS.md)
 
 ## Part 4: Products and suppliers

@@ -418,15 +418,15 @@ CUSTOMER_CONSENT_SMS_RATE = 0.55
 CUSTOMER_CONSENT_CALL_RATE = 0.30
 
 # Name fields. MiddleName is intentionally sparse (most records have no recorded
-# middle name). Title/Salutation is gendered (Mr/Mrs/Ms) with a small Dr share.
+# middle name). Title/Salutation is gendered (Mr/Mrs/Ms); Dr needs the education.
 CUSTOMER_MIDDLE_NAME_RATE = 0.35
-CUSTOMER_TITLE_DR_RATE = 0.04
+CUSTOMER_TITLE_DR_RATE_BY_EDUCATION = {"PhD": 0.45, "Masters": 0.02}
 
 # Engagement / behavioral choice distributions (CustomerProfile columns).
-CUSTOMER_REFERRAL_SOURCE_LABELS = np.array(["None", "Friend", "Family", "Colleague"])
-CUSTOMER_REFERRAL_SOURCE_PROBS = np.array([0.50, 0.25, 0.13, 0.12])
-# Sources that name a person, so Customers.ReferredByCustomerID can link to them.
+# ReferralSource of customers who came by referral ("None" for all others). These
+# name a person, so Customers.ReferredByCustomerID can link to them.
 CUSTOMER_PERSONAL_REFERRAL_SOURCES = ("Friend", "Family", "Colleague")
+CUSTOMER_PERSONAL_REFERRAL_PROBS = np.array([0.50, 0.26, 0.24])
 # Salt for the referral-link random stream. It is drawn from its own stream so
 # adding referral links leaves every other customer column unchanged.
 CUSTOMER_REFERRAL_STREAM_SALT = 0x5EF3
@@ -542,6 +542,48 @@ CUSTOMER_LANGUAGE_BY_COUNTRY = {
     "United Arab Emirates": ["Arabic", "English", "Hindi"],
 }
 
+# Languages that people's names come from, with their shares, for the lists in
+# data/name_pools/people/names_by_language.csv. Countries left out (India among
+# them) use the regional lists in the same folder.
+NAME_LANGUAGES_BY_COUNTRY = {
+    "United States": {"English": 0.85, "Spanish": 0.13, "Chinese": 0.02},
+    "Canada": {"English": 0.74, "French": 0.21, "Chinese": 0.05},
+    "United Kingdom": {"English": 1.0},
+    "Ireland": {"Irish": 0.85, "English": 0.11, "Polish": 0.04},
+    "Australia": {"English": 0.91, "Chinese": 0.05, "Italian": 0.04},
+    "New Zealand": {"English": 1.0},
+    "Germany": {"German": 1.0}, "Austria": {"German": 1.0},
+    "Switzerland": {"German": 0.66, "French": 0.24, "Italian": 0.10},
+    "France": {"French": 1.0},
+    "Belgium": {"Dutch": 0.59, "French": 0.41},
+    "Netherlands": {"Dutch": 1.0},
+    "Italy": {"Italian": 1.0}, "Spain": {"Spanish": 1.0}, "Portugal": {"Portuguese": 1.0},
+    "Poland": {"Polish": 1.0},
+    "Sweden": {"Swedish": 1.0}, "Norway": {"Norwegian": 1.0}, "Denmark": {"Danish": 1.0},
+    "Japan": {"Japanese": 1.0},
+    "China": {"Chinese": 1.0}, "Taiwan": {"Chinese": 1.0}, "Hong Kong": {"Chinese": 1.0},
+    "Argentina": {"Spanish": 1.0}, "Chile": {"Spanish": 1.0}, "Colombia": {"Spanish": 1.0},
+    "Mexico": {"Spanish": 1.0}, "Peru": {"Spanish": 1.0},
+    "Brazil": {"Portuguese": 1.0},
+}
+for _country, _mix in NAME_LANGUAGES_BY_COUNTRY.items():
+    if abs(sum(_mix.values()) - 1.0) > 1e-6:
+        raise ValidationError(f"NAME_LANGUAGES_BY_COUNTRY[{_country!r}] must sum to 1.0")
+del _country, _mix
+
+# Legal forms that end a company's name, by country of the customer.
+NAME_LEGAL_FORMS_BY_COUNTRY = {
+    "United States": ["Inc", "LLC", "Corp", "Co"], "Canada": ["Inc", "Ltd", "Corp"],
+    "United Kingdom": ["Ltd", "Ltd", "PLC"], "Ireland": ["Ltd", "DAC", "PLC"],
+    "Australia": ["Pty Ltd", "Pty Ltd", "Ltd"],
+    "Germany": ["GmbH", "GmbH", "AG"], "Austria": ["GmbH", "GmbH", "AG"],
+    "Switzerland": ["AG", "GmbH", "SA"], "France": ["SAS", "SARL", "SA"],
+    "Belgium": ["BV", "NV", "SA"], "Netherlands": ["BV", "BV", "NV"],
+    "Italy": ["Srl", "SpA"], "Spain": ["SL", "SA"], "Portugal": ["Lda", "SA"],
+    "Poland": ["Sp. z o.o.", "SA"], "Sweden": ["AB"], "Norway": ["AS"], "Denmark": ["ApS", "A/S"],
+    "India": ["Pvt Ltd", "Pvt Ltd", "Ltd"], "Japan": ["KK", "Co Ltd"], "China": ["Co Ltd"],
+}
+
 CUSTOMER_INCOME_ROUND_TO = 1_000
 
 # Reference income used to normalize income_norm into [0, 1]. Kept at the old
@@ -588,7 +630,10 @@ CUSTOMER_HOME_OWNERSHIP_PROBS_BY_INCOME = {
 }
 
 CUSTOMER_CONTACT_METHOD_LABELS = np.array(["Email", "Phone", "SMS", "Mail"])
+# Relative weights among the channels a customer agreed to (Mail needs no consent).
 CUSTOMER_CONTACT_METHOD_PROBS = np.array([0.45, 0.20, 0.25, 0.10])
+# Customers without any consent: share that wants no contact; the rest get Mail.
+CUSTOMER_NO_CONSENT_CONTACT_NONE_RATE = 0.70
 
 # Age-conditioned demographic tables
 # Age bracket index: 0=18-24, 1=25-34, 2=35-44, 3=45-54, 4=55-64, 5=65+
@@ -602,7 +647,7 @@ CUSTOMER_MARITAL_PROBS_BY_AGE = [
 ]
 
 CUSTOMER_EDUCATION_PROBS_BY_AGE = [
-    np.array([0.60, 0.35, 0.04, 0.01]),  # 18-24: mostly HS/Bachelors
+    np.array([0.60, 0.36, 0.04, 0.00]),  # 18-24: mostly HS/Bachelors, too young for a PhD
     np.array([0.15, 0.55, 0.25, 0.05]),  # 25-34
     np.array([0.15, 0.45, 0.30, 0.10]),  # 35-44
     np.array([0.20, 0.45, 0.28, 0.07]),  # 45-54
@@ -625,6 +670,11 @@ CUSTOMER_CHILDREN_LAMBDA_BY_MARITAL_AGE = {
     ("Married", 3): 2.10, ("Married", 4): 2.20, ("Married", 5): 2.20,
 }
 
+# Children fit the age of the younger partner, also when one is born later: one
+# child for every so many years after the first age, so 1 at 22 and 2 at 24.
+CUSTOMER_FIRST_CHILD_AGE = 19
+CUSTOMER_YEARS_PER_CHILD = 2
+
 # HomeOwnership age adjustment: [Rent, Mortgage, Own] shift per age bracket
 CUSTOMER_HOME_OWNERSHIP_AGE_SHIFT = [
     np.array([0.20, -0.10, -0.10]),   # 18-24: shift toward Rent
@@ -638,6 +688,15 @@ CUSTOMER_HOME_OWNERSHIP_AGE_SHIFT = [
 # NumberOfCars: Poisson lambda by age bracket
 CUSTOMER_CAR_LAMBDA_BY_AGE = np.array([0.3, 0.8, 1.2, 1.3, 1.2, 0.9])
 
+# ----- Life events (customer history) -----
+# Last age at which a person can have another child, or marries.
+CUSTOMER_LAST_BIRTH_AGE = {"Female": 44, "Male": 49}
+CUSTOMER_LAST_MARRIAGE_AGE = 75
+# Divorce is rare from this age on.
+CUSTOMER_LATE_DIVORCE_AGE = 60
+# Occupations without a salary that could grow.
+CUSTOMER_NO_CAREER_OCCUPATIONS = ("Student", "Retired", "Unemployed")
+
 # ----- Household defaults -----
 # Fraction of *individual* customers placed into multi-person households
 CUSTOMER_HOUSEHOLD_PCT = 0.35
@@ -650,7 +709,10 @@ CUSTOMER_HOUSEHOLD_ROLE_LABELS = np.array(
 # Min age for a household head (years)
 CUSTOMER_HOUSEHOLD_HEAD_MIN_AGE = 25
 
-# Max spousal age gap in years (absolute)
+# Years a husband is older than his wife: mean and spread, and how far a drawn
+# gap can go. The absolute maximum applies when the right age has run out.
+CUSTOMER_HOUSEHOLD_SPOUSE_AGE_GAP = (2.5, 4.0)
+CUSTOMER_HOUSEHOLD_SPOUSE_TYPICAL_GAP_LIMIT = 9
 CUSTOMER_HOUSEHOLD_SPOUSE_MAX_AGE_GAP = 12
 
 # Min age for a spouse (years)
@@ -661,6 +723,39 @@ CUSTOMER_HOUSEHOLD_DEPENDENT_MIN_AGE_GAP = 18
 
 # Max age for a dependent (years) — young adults still in household
 CUSTOMER_HOUSEHOLD_DEPENDENT_MAX_AGE = 24
+
+# Share of unmarried, childless customers of that age who live with their
+# parents; a higher household_pct raises it.
+CUSTOMER_HOUSEHOLD_DEPENDENT_HOME_SHARE = 0.5
+
+# Mother's age when her child was born: mean, spread, lowest, highest
+CUSTOMER_HOUSEHOLD_MOTHER_AGE_AT_BIRTH = (28, 5, 18, 42)
+
+# Share of couples with one last name. Custom differs between countries.
+CUSTOMER_SHARED_LAST_NAME_RATE = 0.85
+CUSTOMER_SHARED_LAST_NAME_RATE_BY_COUNTRY = {
+    "Belgium": 0.03, "China": 0.02, "Hong Kong": 0.10, "Italy": 0.05, "Spain": 0.02, "Taiwan": 0.05,
+    "Argentina": 0.05, "Chile": 0.02, "Colombia": 0.05, "Mexico": 0.05, "Peru": 0.05,
+    "Netherlands": 0.55, "Portugal": 0.50, "Denmark": 0.65, "Norway": 0.65, "Sweden": 0.70,
+    "Japan": 0.97,
+}
+
+# ----- Company profile -----
+# AnnualRevenue = employees x revenue per employee (USD, lognormal: median and
+# spread). The median applies to the US; other regions scale it like incomes.
+CUSTOMER_ORG_REVENUE_PER_EMPLOYEE = (170_000, 0.45)
+
+# Cut points on the credit score for AAA, AA, A, BBB, BB and B, best first. They
+# give about 3/10/22/30/22/13 percent of companies.
+CUSTOMER_ORG_CREDIT_CUTS = np.array([2.10, 1.25, 0.37, -0.47, -1.18])
+
+# Customers are local offices: the head office is in the customer's country,
+# except for this share of Large and Enterprise companies.
+CUSTOMER_ORG_FOREIGN_HQ_RATE = 0.20
+CUSTOMER_ORG_FOREIGN_HQ_COUNTRIES = np.array([
+    "United States", "Japan", "Germany", "United Kingdom", "France", "Switzerland",
+    "Netherlands", "China",
+], dtype=object)
 
 CUSTOMER_ORG_EMAIL_PREFIXES = np.array([
     "info", "contact", "sales", "hello", "support",
@@ -682,6 +777,14 @@ CUSTOMER_STREET_NAMES = np.array([
 CUSTOMER_STREET_TYPES = np.array([
     "St", "Ave", "Blvd", "Dr", "Ln", "Way", "Rd", "Ct", "Pl", "Cir",
 ], dtype=object)
+
+# Unit at the end of a street address: share of addresses with one, and the
+# labels used. Floors run to 20, other units are numbered like 4 or 1207.
+CUSTOMER_ADDRESS_UNITS = {
+    "home": (0.45, np.array(["Apt", "Apt", "Apt", "Unit", "#"], dtype=object)),
+    "work": (0.60, np.array(["Suite", "Suite", "Fl", "Unit"], dtype=object)),
+    "company": (0.55, np.array(["Suite", "Suite", "Floor", "Bldg"], dtype=object)),
+}
 
 # Customer Latitude/Longitude is anchored on the actual city centroid carried by
 # the geography dimension, then spread by this much (degrees, ~16 km) so customers
@@ -942,7 +1045,7 @@ def _validate_probability_arrays() -> None:
         "CUSTOMER_EDUCATION_PROBS": CUSTOMER_EDUCATION_PROBS,
         "CUSTOMER_OCCUPATION_PROBS": CUSTOMER_OCCUPATION_PROBS,
         "CUSTOMER_CONTACT_METHOD_PROBS": CUSTOMER_CONTACT_METHOD_PROBS,
-        "CUSTOMER_REFERRAL_SOURCE_PROBS": CUSTOMER_REFERRAL_SOURCE_PROBS,
+        "CUSTOMER_PERSONAL_REFERRAL_PROBS": CUSTOMER_PERSONAL_REFERRAL_PROBS,
         "CUSTOMER_PAYMENT_METHOD_PROBS": CUSTOMER_PAYMENT_METHOD_PROBS,
         "CUSTOMER_DEVICE_PROBS_YOUNG": CUSTOMER_DEVICE_PROBS_YOUNG,
         "CUSTOMER_DEVICE_PROBS_OLD": CUSTOMER_DEVICE_PROBS_OLD,

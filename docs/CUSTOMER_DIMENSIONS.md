@@ -17,6 +17,35 @@ population size may change values. Seed precedence is customers.override.seed,
 customers.seed, defaults.seed, then 42. With defaults.random enabled, the
 coordinator resolves one run seed before deriving the worker seeds.
 
+## Names, titles and contact details
+
+People's names fit their country. `data/name_pools/people/names_by_language.csv`
+holds first and last names for 14 languages, and `NAME_LANGUAGES_BY_COUNTRY` in
+`src/defaults.py` gives the languages of each country with their shares (Canada:
+English, French and some Chinese names). Countries that are not listed, such as
+India, use the regional lists in the same folder. Employees and store managers
+still use the regional lists everywhere.
+
+The title is Dr for 45% of people with a PhD and 2% with a Masters degree.
+Everyone else is Mr, Mrs (married women) or Ms.
+
+PreferredContactMethod is a channel the person agreed to: Email, SMS and Phone
+need the matching consent flag, Mail needs none. Most people without any
+consent have the value "None".
+
+## Companies
+
+OrganizationProfile describes companies that could exist:
+
+- FoundedYear is before the year the company became a customer.
+- AnnualRevenue follows the number of employees, with a median of about USD
+  170,000 per employee in the United States, scaled by region like incomes.
+- CreditRating runs from AAA (best) down. Larger and older companies rate better.
+- SatisfactionTier falls as the risk of losing the customer rises.
+- HeadquarterCountry is the customer's own country, except for 20% of Large and
+  Enterprise companies.
+- The company name ends in a legal form of its country, such as GmbH or Pty Ltd.
+
 ## Profiles are end-of-window snapshots
 
 CustomerProfile and OrganizationProfile include CustomerID and ProfileAsOfDate
@@ -55,21 +84,41 @@ membership. NumberOfChildren describes the family, while registered dependent
 rows represent adult customers only. Members can acquire accounts at different
 times, so a household head may join the customer dataset after another member.
 
-Households share geography, home address, postal code and coordinates. With
-SCD2, relocation and divorce end co-residence for the affected person. A dependent's
-marriage starts a separate household whose partner need not be registered.
-Later marriage or a return to the same address does not rejoin the original household.
-Peer versions split at household boundaries so a remaining partner can become
-Head after the original head departs. scd2.max_versions caps sampled personal
-versions. Additional household splits can take the total above this cap. Personal
-history runs through dataset end even when sales and subscriptions stop at churn.
+Households share geography, home address, postal code and coordinates. Couples
+also share NumberOfChildren and HomeOwnership, and husbands are about 2.5 years
+older on average. Whether a couple shares a last name depends on the country:
+common in the United States or Japan, rare in Spain or China. Dependents are
+unmarried, have no children, carry a parent's last name and are 18 to 24 years
+old, with parents of a matching age. NumberOfChildren of a couple fits the age of
+the younger partner, with at most one child at 22 and two at 24.
+
+With SCD2, the life events of one member count for the family:
+
+- A child is born to both partners. Women have children up to age 44, men up to 49.
+- A move or home purchase by a partner counts for everyone in the household.
+- Everyone who moves to another country gets a new WorkAddress of their own.
+- A divorce ends the marriage of both. One partner moves out with a new
+  HouseholdKey, and the other stays and becomes Head if needed.
+- A dependent who moves or marries leaves with a new HouseholdKey. The person they
+  marry need not be a customer. They rent their first home.
+
+Those who stay keep their HouseholdKey. Nobody rejoins a household they left. A
+partner who becomes a customer after such an event starts with its result, for
+example as Divorced. Students, retired and unemployed people get no raises, and
+nobody starts a marriage after age 75.
+
+Every version differs from the one before it. scd2.max_versions caps the events
+drawn per person. Events of other family members can take the total above this
+cap. Personal history runs through dataset end even when sales and subscriptions
+stop at churn.
 
 ## Referral links
 
 Customers.ReferredByCustomerID holds the CustomerID of the customer who referred
 this one. It is set only for individuals whose CustomerProfile.ReferralSource
 names a person (Friend, Family or Colleague), and it is the same on every SCD2
-version of the referee. It is null for organizations, for ReferralSource "None",
+version of the referee. ReferralSource names a person exactly when the customer's
+acquisition channel is Referral. It is null for organizations, for ReferralSource "None",
 and when no earlier customer qualifies, such as the first customers in a country.
 
 The referrer is an individual who became a customer strictly before the referee
@@ -193,6 +242,12 @@ CustomerSubscriptions is lifetime entity billing generated once from the current
 customer row, keyed to its CustomerKey. Period dates, subscription identities,
 prices and billing sequences are neither split nor duplicated across versions.
 Attribute slicing uses current customer attributes even for past billing.
+Only plans with Plans.HasFreeTrial can start with a trial, and
+`subscriptions.trial_rate` is the share of their subscriptions that do.
+
+Plans fit the customer type. Only companies take Dropbox Business and Microsoft 365
+Business. Their other choices are LinkedIn Learning, NordVPN and the NYT plans.
+People choose from all plans except the two business ones.
 
 The generated `vw_CustomerSubscriptionsByCurrentAttributes` view (unprefixed in
 a custom view schema) names that policy and exposes CustomerID,
@@ -201,7 +256,7 @@ subscription relationships use the same current-attribute policy.
 
 ## Migration
 
-Customer cache version 11 forces regeneration on the next normal dimension run.
+A raised customer cache version forces regeneration on the next normal dimension run.
 Seed and date defaults now participate in the version key. Existing dimension cascades
 and upstream customer-file signatures invalidate dependent caches. Profile
 schemas and all source-backed CSV/Parquet PBIP variants include CustomerID and
@@ -217,6 +272,9 @@ occupation changes intentionally alter newly generated customer and sales
 fingerprints.
 
 ## Verification
+
+`tests/test_customer_realism.py` checks names, titles, contact details, families,
+life events and companies, for populations generated in one stream and in chunks.
 
 The customer regression tests compare 199,999 and 200,000 customer runs across
 one, two and three workers. They also exercise the parallel SCD2 worker with

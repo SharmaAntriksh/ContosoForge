@@ -74,9 +74,10 @@ from src.defaults import (
     CUSTOMER_CONSENT_CALL_RATE,
     CUSTOMER_CITY_LATLON_JITTER as _CITY_LATLON_JITTER,
     CUSTOMER_MIDDLE_NAME_RATE,
-    CUSTOMER_TITLE_DR_RATE,
-    CUSTOMER_REFERRAL_SOURCE_LABELS,
-    CUSTOMER_REFERRAL_SOURCE_PROBS,
+    CUSTOMER_TITLE_DR_RATE_BY_EDUCATION,
+    CUSTOMER_PERSONAL_REFERRAL_SOURCES,
+    CUSTOMER_PERSONAL_REFERRAL_PROBS,
+    CUSTOMER_NO_CONSENT_CONTACT_NONE_RATE,
     CUSTOMER_PAYMENT_METHOD_LABELS,
     CUSTOMER_PAYMENT_METHOD_PROBS,
     CUSTOMER_DEVICE_PREF_LABELS,
@@ -110,13 +111,17 @@ from src.dimensions.customers.helpers import (
     generate_correlated_income,
     generate_phone_numbers,
     generate_credit_scores,
-    generate_addresses,
+    generate_street_lines,
     generate_postal_codes,
 )
 from src.dimensions.customers.org_profile import generate_org_profile
 from src.dimensions.customers.profile_contract import reconcile_household_history, snapshot_profiles
 from src.dimensions.customers.referrals import add_referral_links
-from src.dimensions.customers.households import assign_households, head_indices_for_members
+from src.dimensions.customers.households import (
+    assign_households,
+    head_indices_for_members,
+    share_family_details,
+)
 from src.dimensions.customers.scd2 import (
     generate_scd2_versions,
     _build_region_pools,
@@ -176,6 +181,18 @@ def _vectorized_cdf_sample(cdfs: np.ndarray, brackets: np.ndarray, u: np.ndarray
     return out
 
 
+def _email_user(first, last) -> str:
+    """'Mary Ann', "O'Brien" -> 'maryann.obrien'."""
+    return f"{first}.{last}".lower().replace(" ", "").replace("'", "")
+
+
+def _rename_people(changed, *, keys, first, last, full_name, email) -> None:
+    """Refresh FullName and EmailAddress, in place, after a last name changed."""
+    for i in np.flatnonzero(changed):
+        full_name[i] = f"{first[i]} {last[i]}"
+        email[i] = f"{_email_user(first[i], last[i])}{keys[i]}@{email[i].split('@')[1]}"
+
+
 def build_email_addresses(rng, *, safe_first, safe_last, org_name, keys, is_org):
     """Vectorized EmailAddress for all rows.
 
@@ -194,12 +211,11 @@ def build_email_addresses(rng, *, safe_first, safe_last, org_name, keys, is_org)
     n_personal = int(personal_mask.sum())
     if n_personal:
         domain = rng.choice(PERSONAL_EMAIL_DOMAINS, size=n_personal, replace=True)
-        user = (
-            np.asarray(safe_first)[personal_mask].astype(str)
-            + "."
-            + np.asarray(safe_last)[personal_mask].astype(str)
-        ).astype(str)
-        user = np.char.lower(np.char.replace(user, " ", ""))
+        user = np.array(
+            [_email_user(first, last) for first, last in zip(np.asarray(safe_first)[personal_mask],
+                                                             np.asarray(safe_last)[personal_mask])],
+            dtype=object,
+        )
         suffix = keys[personal_mask].astype(str)
         email[personal_mask] = user + suffix + "@" + domain
 
@@ -229,6 +245,11 @@ def lognormal_p95_ref(sigma: float) -> float:
     """Analytical 95th percentile of ``lognormal(mean=0, sigma)`` — a fixed
     normalization reference that does not depend on the sample."""
     return math.exp(_P95_Z * float(sigma))
+
+
+def _churn_bias_sigma(cust_cfg) -> float:
+    lifecycle = getattr(cust_cfg, "lifecycle", {}) or {}
+    return float((lifecycle.get("churn_bias", {}) or {}).get("sigma", 0.5))
 
 
 def _robust_unit_norm(x: np.ndarray, ref: float) -> np.ndarray:
@@ -338,18 +359,6 @@ def _build_demographics(
         _ms_idx = np.clip(_ms_idx, 0, len(_ms_labels) - 1)
         MaritalStatus[person_idx] = _ms_labels[_ms_idx]
 
-    # Title / Salutation: gendered (Mr; Mrs if married else Ms) with a small Dr
-    # overlay. Orgs have no title (None). (No gender-neutral Mx — Gender is
-    # strictly M/F/O, so every person maps to a gendered salutation.)
-    Title = np.full(N, None, dtype=object)
-    if n_person:
-        _male = Gender[person_mask] == "Male"
-        _married = MaritalStatus[person_mask] == "Married"
-        _t = np.where(_male, "Mr", np.where(_married, "Mrs", "Ms")).astype(object)
-        _tu = rng.random(n_person)
-        _t[_tu < CUSTOMER_TITLE_DR_RATE] = "Dr"
-        Title[person_idx] = _t
-
     Education = np.empty(N, dtype=object)
     Education[:] = None
     if n_person:
@@ -360,6 +369,19 @@ def _build_demographics(
         _ed_idx = _vectorized_cdf_sample(_ed_cdfs, person_age_bracket, _u)
         _ed_idx = np.clip(_ed_idx, 0, len(_ed_labels) - 1)
         Education[person_idx] = _ed_labels[_ed_idx]
+
+    # Title / Salutation: gendered (Mr; Mrs if married else Ms), or Dr for part
+    # of the highly educated. Orgs have no title (None). (No gender-neutral Mx —
+    # Gender is strictly M/F/O, so every person maps to a gendered salutation.)
+    Title = np.full(N, None, dtype=object)
+    if n_person:
+        _male = Gender[person_mask] == "Male"
+        _married = MaritalStatus[person_mask] == "Married"
+        _t = np.where(_male, "Mr", np.where(_married, "Mrs", "Ms")).astype(object)
+        _tu = rng.random(n_person)
+        for _level, _rate in CUSTOMER_TITLE_DR_RATE_BY_EDUCATION.items():
+            _t[(Education[person_mask] == _level) & (_tu < _rate)] = "Dr"
+        Title[person_idx] = _t
 
     Occupation = np.empty(N, dtype=object)
     Occupation[:] = None
@@ -569,6 +591,20 @@ def _build_engagement_profile(
     ConsentSMS = _marketing_consent & (rng.random(N) < CUSTOMER_CONSENT_SMS_RATE)
     ConsentCall = _marketing_consent & (rng.random(N) < CUSTOMER_CONSENT_CALL_RATE)
 
+    # People are contacted through a channel they agreed to. Letters need no
+    # consent; without any, most prefer not to be contacted at all.
+    allowed = np.column_stack([
+        {"Email": ConsentEmail, "Phone": ConsentCall, "SMS": ConsentSMS}.get(label, np.ones(N, dtype=bool))
+        for label in CONTACT_METHOD_LABELS
+    ])
+    contact_cdf = np.cumsum(allowed * CONTACT_METHOD_PROBS, axis=1)
+    contact_u = rng.random(N)
+    PreferredContactMethod = CONTACT_METHOD_LABELS[
+        (contact_u[:, None] * contact_cdf[:, -1:] >= contact_cdf[:, :-1]).sum(axis=1)
+    ].astype(object)
+    no_consent = ~(ConsentEmail | ConsentSMS | ConsentCall)
+    PreferredContactMethod[no_consent & (contact_u < CUSTOMER_NO_CONSENT_CONTACT_NONE_RATE)] = "None"
+
     NewsletterFrequency = np.where(
         ~ConsentEmail,
         "None",
@@ -669,6 +705,7 @@ def _build_engagement_profile(
         "ConsentEmail": ConsentEmail,
         "ConsentSMS": ConsentSMS,
         "ConsentCall": ConsentCall,
+        "PreferredContactMethod": PreferredContactMethod,
         "SocialMediaFollower": SocialMediaFollower,
         "AppInstalled": AppInstalled,
         "NewsletterFrequency": NewsletterFrequency,
@@ -806,6 +843,7 @@ def generate_synthetic_customers(cfg: Dict, parquet_dims_folder: Path,
         GeographyKey = rng.choice(geo_keys, size=N, replace=True)
 
     # --- names via name_pools (First/Middle/Last emitted as separate columns) ---
+    Country = geo_lookup["Country"].reindex(GeographyKey).to_numpy(dtype=object)
     FirstName, LastName, MiddleInitial = assign_person_names(
         keys=CustomerKey,
         region=Region,
@@ -815,6 +853,7 @@ def generate_synthetic_customers(cfg: Dict, parquet_dims_folder: Path,
         seed=int(seed),
         include_middle=True,
         default_region="US",
+        country=Country,
     )
     safe_first = np.where(pd.isna(FirstName), "", FirstName.astype(object))
     safe_last = np.where(pd.isna(LastName), "", LastName.astype(object))
@@ -836,6 +875,7 @@ def generate_synthetic_customers(cfg: Dict, parquet_dims_folder: Path,
         is_org=IsOrg,
         org_pool=org_pool,
         seed=int(seed),
+        country=Country,
     )
 
     # -----------------------------------------------------
@@ -855,7 +895,7 @@ def generate_synthetic_customers(cfg: Dict, parquet_dims_folder: Path,
         IsOrg,
         OrgName.astype(str),
         safe_first.astype(str) + " " + safe_last.astype(str),
-    )
+    ).astype(object)
 
     # -----------------------------------------------------
     # Lifecycle + behavioral knobs
@@ -908,8 +948,7 @@ def generate_synthetic_customers(cfg: Dict, parquet_dims_folder: Path,
     CustomerWeight = rng.lognormal(mean=0.0, sigma=WEIGHT_SIGMA, size=N).astype("float64")
     CustomerTemperature = np.clip(rng.normal(loc=0.6, scale=0.25, size=N), 0.05, 1.0).astype("float64")
 
-    churn_bias_cfg = lifecycle_cfg.get("churn_bias", {}) or {}
-    bias_sigma = float(churn_bias_cfg.get("sigma", 0.5))
+    bias_sigma = _churn_bias_sigma(cust_cfg)
     CustomerChurnBias = rng.lognormal(mean=0.0, sigma=bias_sigma, size=N).astype("float64")
 
     CustomerEndMonth = simulate_end_month(
@@ -996,14 +1035,6 @@ def generate_synthetic_customers(cfg: Dict, parquet_dims_folder: Path,
 
     PhoneNumber = generate_phone_numbers(rng, N)
 
-    ReferralSource = rng.choice(
-        CUSTOMER_REFERRAL_SOURCE_LABELS, size=N, p=CUSTOMER_REFERRAL_SOURCE_PROBS,
-    )
-
-    PreferredContactMethod = rng.choice(
-        CONTACT_METHOD_LABELS, size=N, p=CONTACT_METHOD_PROBS
-    )
-
     # -----------------------------------------------------
     # Loyalty tier + acquisition channel
     # -----------------------------------------------------
@@ -1070,6 +1101,14 @@ def generate_synthetic_customers(cfg: Dict, parquet_dims_folder: Path,
     if IsOrg.any():
         CustomerAcquisitionChannelKey[IsOrg] = rng.choice(acq_keys, size=int(IsOrg.sum()), replace=True, p=w_org)
 
+    # A person is named as the source exactly when the customer came by referral.
+    referral_keys = acq_keys[np.char.find(np.char.lower(acq_names.astype(str)), "referral") >= 0]
+    ReferralSource = np.where(
+        np.isin(CustomerAcquisitionChannelKey, referral_keys),
+        rng.choice(CUSTOMER_PERSONAL_REFERRAL_SOURCES, size=N, p=CUSTOMER_PERSONAL_REFERRAL_PROBS),
+        "None",
+    )
+
     CustomerEndDate = np.where(pd.isna(CustomerEndDate), CustomerEndDate,
                                np.maximum(CustomerEndDate, CustomerStartDate))
     CustomerType = np.where(IsOrg, "Organization", "Individual")
@@ -1107,7 +1146,8 @@ def generate_synthetic_customers(cfg: Dict, parquet_dims_folder: Path,
                 BirthCity[m] = rng.choice(pool, size=int(m.sum()))
 
     # --- Address columns (street line only; City/State come from GeographyKey) ---
-    HomeAddress, WorkAddress = generate_addresses(rng, CustomerKey, N)
+    HomeAddress = generate_street_lines(rng, N, "home")
+    WorkAddress = generate_street_lines(rng, N, "work")
     PostalCode = generate_postal_codes(rng, geo_country, N)
 
     # --- Lat/Lon: actual city centroid (geography dim) + small jitter ---
@@ -1137,6 +1177,7 @@ def generate_synthetic_customers(cfg: Dict, parquet_dims_folder: Path,
             marital_status=MaritalStatus,
             children_raw=children_raw,
             household_pct=household_pct,
+            country=geo_country,
         )
 
         _hh_counts = np.bincount(HouseholdKey)
@@ -1152,8 +1193,16 @@ def generate_synthetic_customers(cfg: Dict, parquet_dims_folder: Path,
         moved, head_of = head_indices_for_members(HouseholdKey, HouseholdRole)
         if moved.any():
             for arr in (Region, HomeAddress, PostalCode, Latitude, Longitude,
-                        geo_city, geo_state, CurrentCity):
+                        geo_city, geo_state, geo_country, CurrentCity):
                 arr[moved] = arr[head_of]
+
+        renamed = share_family_details(
+            rng, HouseholdKey, HouseholdRole, Gender, geo_country,
+            LastName, children_raw, HomeOwnership, ages_years,
+        )
+        TotalChildren = pd.array(np.where(IsOrg, pd.NA, children_raw), dtype="Int32")
+        _rename_people(renamed, keys=CustomerKey, first=FirstName, last=LastName,
+                       full_name=FullName, email=Email)
 
         # Dependents (18-24, recruited into a head's household) are students /
         # early-career; cap their income at an entry-level ceiling and refresh
@@ -1186,6 +1235,7 @@ def generate_synthetic_customers(cfg: Dict, parquet_dims_folder: Path,
     ConsentEmail = _eng["ConsentEmail"]
     ConsentSMS = _eng["ConsentSMS"]
     ConsentCall = _eng["ConsentCall"]
+    PreferredContactMethod = _eng["PreferredContactMethod"]
     SocialMediaFollower = _eng["SocialMediaFollower"]
     AppInstalled = _eng["AppInstalled"]
     NewsletterFrequency = _eng["NewsletterFrequency"]
@@ -1253,6 +1303,9 @@ def generate_synthetic_customers(cfg: Dict, parquet_dims_folder: Path,
             "CustomerEndDate": pd.to_datetime(CustomerEndDate),
         }
     )
+
+    # Life events depend on it; dropped again once the history is complete.
+    customers_df["_Occupation"] = Occupation
 
     if _skip_post_phases:
         # Transient columns piped through to the parallel orchestrator so
@@ -1325,6 +1378,9 @@ def generate_synthetic_customers(cfg: Dict, parquet_dims_folder: Path,
             churn_bias=CustomerChurnBias,
             people_pools=people_pools,
             end_date=end_date,
+            country=geo_country,
+            churn_ref=lognormal_p95_ref(bias_sigma),
+            seed=int(seed),
         )
 
     # =====================================================
@@ -1349,7 +1405,8 @@ def generate_synthetic_customers(cfg: Dict, parquet_dims_folder: Path,
 
 
     if not _skip_post_phases:
-        customers_df = reconcile_household_history(customers_df)
+        customers_df = reconcile_household_history(
+            customers_df.drop(columns="_Occupation"), geography, seed)
         _titles = customers_df["Title"].to_numpy(dtype=object).copy()
         _reconcile_titles_with_marital(_titles, customers_df["MaritalStatus"].to_numpy())
         customers_df["Title"] = _titles
@@ -1477,6 +1534,9 @@ def _generate_parallel(cfg, parquet_dims_folder: Path, n_workers: int):
             np.random.SeedSequence(seed).spawn(n_chunks + 2)[n_chunks]
         )
 
+        geography, _ = load_dimension("geography", parquet_dims_folder, cfg.geography)
+        geo_lookup = _geo_lookup_with_iso(geography)
+
         # Extract arrays from merged DataFrame (only GeographyKey is mutated in-place)
         IsOrg = (customers_df["CustomerType"] == "Organization").to_numpy()
         Gender = customers_df["Gender"].to_numpy()
@@ -1495,6 +1555,7 @@ def _generate_parallel(cfg, parquet_dims_folder: Path, n_workers: int):
             marital_status=MaritalStatus,
             children_raw=children_raw,
             household_pct=household_pct,
+            country=geo_lookup["Country"].reindex(GeographyKey).to_numpy(dtype=object),
         )
 
         customers_df["HouseholdKey"] = HouseholdKey
@@ -1513,9 +1574,6 @@ def _generate_parallel(cfg, parquet_dims_folder: Path, n_workers: int):
         Region = customers_df["_Region"].to_numpy(dtype=object)
         CustomerChurnBias = customers_df["_CustomerChurnBias"].to_numpy(dtype=np.float64)
         enable_asia = bool((Region == "AS").any())
-
-        geography, _ = load_dimension("geography", parquet_dims_folder, cfg.geography)
-        geo_lookup = _geo_lookup_with_iso(geography)
 
         # Copy head's home address columns to household members
         moved, head_of = head_indices_for_members(HouseholdKey, HouseholdRole)
@@ -1543,6 +1601,24 @@ def _generate_parallel(cfg, parquet_dims_folder: Path, n_workers: int):
                 full[person_mask_p] = src
                 full[moved] = full[head_of]
                 profile_df[col] = full[person_mask_p]
+
+        Country = geo_lookup["Country"].reindex(GeographyKey).to_numpy(dtype=object)
+        last_name, home_ownership, full_name, email = (
+            customers_df[col].to_numpy(dtype=object).copy()
+            for col in ("LastName", "HomeOwnership", "FullName", "EmailAddress"))
+        renamed = share_family_details(
+            hh_rng, HouseholdKey, HouseholdRole, Gender, Country,
+            last_name, children_raw, home_ownership, ages_years,
+        )
+        _rename_people(renamed, keys=customers_df["CustomerKey"].to_numpy(),
+                       first=customers_df["FirstName"].to_numpy(dtype=object), last=last_name,
+                       full_name=full_name, email=email)
+        customers_df["LastName"] = last_name
+        customers_df["HomeOwnership"] = home_ownership
+        customers_df["FullName"] = full_name
+        customers_df["EmailAddress"] = email
+        customers_df["NumberOfChildren"] = pd.array(
+            np.where(IsOrg, pd.NA, children_raw), dtype="Int32")
 
         # Dependents are students / early-career; cap their income and refresh
         # IncomeGroup (same as the serial path).
@@ -1582,6 +1658,9 @@ def _generate_parallel(cfg, parquet_dims_folder: Path, n_workers: int):
             churn_bias=CustomerChurnBias,
             people_pools=people_pools,
             end_date=end_date,
+            country=Country,
+            churn_ref=lognormal_p95_ref(_churn_bias_sigma(cust_cfg)),
+            seed=int(seed),
         )
 
         # Drop chunk-time transient columns; downstream SCD2 + final write
@@ -1692,7 +1771,8 @@ def _generate_parallel(cfg, parquet_dims_folder: Path, n_workers: int):
         import shutil
         shutil.rmtree(scratch_dir, ignore_errors=True)
 
-    customers_df = reconcile_household_history(customers_df)
+    customers_df = reconcile_household_history(
+        customers_df.drop(columns="_Occupation"), geography, seed)
     _titles = customers_df["Title"].to_numpy(dtype=object).copy()
     _reconcile_titles_with_marital(_titles, customers_df["MaritalStatus"].to_numpy())
     customers_df["Title"] = _titles
@@ -1721,7 +1801,7 @@ def run_customers(cfg: Dict, parquet_folder: Path):
     cust_cfg = cfg.customers
 
     version_cfg = dict(cust_cfg)
-    version_cfg["_schema_version"] = 14  # Referral links match household/country as of the referee start
+    version_cfg["_schema_version"] = 16  # Names by country, family details, shared life events
     version_cfg["_defaults"] = {
         "seed": cfg.defaults.seed, "random": cfg.defaults.random,
         "dates": cfg.defaults.dates.model_dump(),

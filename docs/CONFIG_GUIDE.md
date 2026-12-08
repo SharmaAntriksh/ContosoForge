@@ -240,9 +240,9 @@ Customer subscription bridge table for DAX many-to-many patterns.
 | `subscriptions.generate_bridge` | Generate the `CustomerSubscriptionBridge` table (DAX bridge pattern for many-to-many). | `true` |
 | `subscriptions.participation_rate` | Fraction of customers who have at least one subscription. | `0.65` |
 | `subscriptions.avg_subscriptions_per_customer` | Mean subscriptions per subscriber (Poisson lambda). | `1.5` |
-| `subscriptions.max_subscriptions` | Maximum subscriptions per customer. | `5` |
+| `subscriptions.max_subscriptions` | Maximum subscriptions per customer. Companies have at most 5, one for each type of plan they can take. | `5` |
 | `subscriptions.churn_rate` | Fraction of subscriptions that are cancelled before their natural expiry date. | `0.25` |
-| `subscriptions.trial_rate` | Fraction of new subscriptions that start with a free trial period. | `0.30` |
+| `subscriptions.trial_rate` | Fraction of new subscriptions that start with a free trial, among plans that offer one (`Plans.HasFreeTrial`). | `0.30` |
 | `subscriptions.trial_conversion_rate` | Fraction of trial users who convert to a paid subscription after the trial ends. | `0.85` |
 | `subscriptions.trial_days` | Inclusive free-trial window. Non-conversion is emitted only when the full window is observable; otherwise the trial is right-censored. | `14` |
 | `subscriptions.seed` | Random seed for subscription generation. | `700` |

@@ -10,6 +10,8 @@ import pytest
 import src.dimensions.customers.subscriptions.helpers as subscription_helpers
 
 from src.dimensions.customers.subscriptions.catalog import (
+    BUSINESS_PLANS,
+    COMPANY_PLANS,
     PLANS_CATALOG,
     _PAYMENT_WEIGHTS,
     PAYMENT_METHODS,
@@ -351,6 +353,7 @@ def _generate_one_customer_subscriptions(
     churn_rate: float = 0.0,
     trial_rate: float = 0.0,
     trial_conversion_rate: float = 1.0,
+    plan_has_trial: np.ndarray | None = None,
 ):
     lo = pd.Timestamp("2024-01-15")
     hi = pd.Timestamp("2024-04-10")
@@ -373,10 +376,46 @@ def _generate_one_customer_subscriptions(
         trial_conversion_rate=trial_conversion_rate,
         trial_days=14,
         rng=np.random.default_rng(42),
+        plan_has_trial=plan_has_trial,
     ).to_pandas()
 
 
 class TestSubscriptionLifecycleContract:
+    def test_trial_needs_a_plan_that_offers_one(self):
+        offered, not_offered = (
+            _generate_one_customer_subscriptions(trial_rate=1.0, plan_has_trial=np.array([flag]))
+            for flag in (True, False))
+        assert offered["IsTrialPeriod"].any()
+        assert not not_offered["IsTrialPeriod"].any()
+
+    @pytest.mark.parametrize("parallel", [False, True])
+    def test_writers_respect_plan_trials_and_worker_setting(self, tmp_path, monkeypatch, parallel):
+        from src.dimensions.customers.subscriptions import runner
+        from src.engine.config.config_schema import AppConfig
+        import src.versioning.version_store as version_store
+        monkeypatch.setattr(version_store, "VERSION_DIR", tmp_path)
+        monkeypatch.setattr(runner, "SUBSCRIPTION_PARALLEL_THRESHOLD", 1 if parallel else 10**9)
+        used = []
+        original = runner.write_bridge_parallel
+        monkeypatch.setattr(runner, "write_bridge_parallel",
+                            lambda **kwargs: used.append(kwargs["workers"]) or original(**kwargs))
+        n = 400
+        pd.DataFrame({
+            "CustomerKey": range(1, n + 1), "CustomerStartDate": pd.Timestamp("2022-01-01"),
+            "CustomerEndDate": pd.NaT, "IsCurrent": True,
+        }).to_parquet(tmp_path / "customers.parquet")
+        cfg = AppConfig.model_validate({
+            "defaults": {"seed": 1, "dates": {"start": "2022-01-01", "end": "2024-12-31"}},
+            "subscriptions": {"enabled": True, "generate_bridge": True, "trial_rate": 0.9},
+            "sales": {"workers": 2},
+        })
+        result = runner.run_subscriptions(cfg, tmp_path)
+        assert used == ([2] if parallel else [])
+        plans = pd.read_parquet(result["dim"])
+        rows = pd.read_parquet(result["bridge"]).merge(plans[["PlanKey", "HasFreeTrial"]], on="PlanKey")
+        trials = rows.groupby("HasFreeTrial")["IsTrialPeriod"].any()
+        assert trials[True] and not trials[False]
+
     def test_plan_launch_groups_are_cached_by_cutoff(self, monkeypatch):
         original = subscription_helpers._eligible_plan_groups
         calls = 0
@@ -474,11 +513,30 @@ class TestSubscriptionLifecycleContract:
         if df["TerminationReason"].iloc[-1] == "VoluntaryChurn":
             assert bool(df["IsChurnPeriod"].iloc[-1])
 
+    def test_plans_fit_the_customer_type(self, tmp_path):
+        keys = np.random.default_rng(5).permutation(np.arange(1, 1201, dtype=np.int32))
+        customers = pd.DataFrame({
+            "CustomerKey": keys,
+            "CustomerStartDate": pd.Timestamp("2022-01-15"),
+            "CustomerEndDate": pd.NaT,
+            "CustomerType": np.where(keys % 3, "Individual", "Organization"),
+        })
+        start, end = pd.Timestamp("2022-01-01"), pd.Timestamp("2024-12-31")
+        plans = build_dim_plans(start)
+        path = tmp_path / "bridge.parquet"
+        write_bridge_streaming(customers, plans, SubscriptionsCfg(participation_rate=1.0), start, end, path)
+        rows = pd.read_parquet(path).merge(plans, on="PlanKey")
+        company = rows.CustomerKey % 3 == 0
+        assert set(rows.CustomerKey) == set(keys)
+        assert set(rows.PlanName[company]) == set(COMPANY_PLANS)
+        assert set(rows.PlanName[~company]) == set(plans.PlanName) - set(BUSINESS_PLANS)
+
     def test_serial_and_parallel_outputs_match(self, tmp_path):
         customers = pd.DataFrame({
             "CustomerKey": np.arange(1, 25, dtype=np.int32),
             "CustomerStartDate": pd.Timestamp("2024-01-15"),
             "CustomerEndDate": pd.Timestamp("2024-10-20"),
+            "CustomerType": np.where(np.arange(24) % 3, "Individual", "Organization"),
         })
         plans = build_dim_plans(pd.Timestamp("2024-01-01"))
         cfg = SubscriptionsCfg(

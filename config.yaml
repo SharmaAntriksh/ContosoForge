@@ -164,7 +164,7 @@ subscriptions:
   avg_subscriptions_per_customer: 1.5
   max_subscriptions: 5
   churn_rate: 0.25                  # fraction that cancel before expiry
-  trial_rate: 0.30                  # fraction that start with a trial
+  trial_rate: 0.30                  # fraction that start with a trial, for plans that offer one
   trial_conversion_rate: 0.85       # fraction of trial users that convert to paid
 
   seed: 700

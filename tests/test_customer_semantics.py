@@ -366,7 +366,7 @@ def test_scd2_no_change_cases(customer_inputs, rate, versions, short):
     assert profiles.CustomerKey.is_unique
 
 
-def test_known_move_splits_partner_history_without_changing_identity():
+def test_known_move_of_one_partner_moves_the_household():
     rows = []
     for entity, version, start, end, home in [(10, 1, "2024-01-01", "2024-06-30", "Old home"),
                                             (10, 2, "2024-07-01", "2099-12-31", "New home"),
@@ -381,20 +381,22 @@ def test_known_move_splits_partner_history_without_changing_identity():
     result = reconcile_household_history(pd.DataFrame(rows))
     partner = result.loc[result.CustomerID == 20].sort_values("EffectiveStartDate")
     assert len(partner) == 2
-    assert partner.HouseholdRole.tolist() == ["Spouse", "Head"]
+    assert partner.HouseholdRole.tolist() == ["Spouse", "Spouse"]
+    assert partner.HomeAddress.tolist() == ["Old home", "New home"]
+    assert partner.GeographyKey.tolist() == [1, 2]
     assert partner.EffectiveStartDate.tolist() == [pd.Timestamp("2024-01-01"), pd.Timestamp("2024-07-01")]
-    assert result.loc[result.IsCurrent].HouseholdKey.nunique() == 2
+    assert result.HouseholdKey.eq(1).all()
     assert result.CustomerKey.is_unique and result.groupby("CustomerID").IsCurrent.sum().eq(1).all()
 
 
-@pytest.mark.parametrize("second_home,second_status", [("Home", "Divorced"), ("Away", "Married")])
-def test_household_departure_survives_remarriage_or_return_to_address(second_home, second_status):
+@pytest.mark.parametrize("second_home", ["Home", "Away"])
+def test_divorce_survives_remarriage_or_return_to_address(second_home):
     start, departure, later = pd.to_datetime(["2024-01-01", "2024-07-01", "2025-01-01"])
     open_end = pd.Timestamp("2099-12-31")
     day = pd.Timedelta(days=1)
     family = pd.DataFrame([
         (10, 1, start, departure - day, "Home", "Married", "Head"),
-        (10, 2, departure, later - day, second_home, second_status, "Head"),
+        (10, 2, departure, later - day, second_home, "Divorced", "Head"),
         (10, 3, later, open_end, "Home", "Married", "Head"),
         (20, 1, start, open_end, "Home", "Married", "Spouse"),
     ], columns=["CustomerID", "VersionNumber", "EffectiveStartDate", "EffectiveEndDate",
@@ -409,6 +411,11 @@ def test_household_departure_survives_remarriage_or_return_to_address(second_hom
     assert original.HouseholdKey.nunique() == 1
     departed = result.loc[(result.CustomerID == 10) & (result.EffectiveStartDate >= departure)]
     assert not departed.HouseholdKey.isin(original.HouseholdKey).any()
+    # The partner is divorced too, and stays in the original household.
+    stayed = result.loc[(result.CustomerID == 20) & (result.EffectiveStartDate >= departure)]
+    assert stayed.MaritalStatus.tolist() == ["Divorced"]
+    assert stayed.HomeAddress.tolist() == ["Home"]
+    assert stayed.HouseholdKey.isin(original.HouseholdKey).all()
     current = result.loc[result.IsCurrent]
     assert current.HouseholdKey.nunique() == 2
     assert current.HouseholdRole.tolist() == ["Head", "Head"]

@@ -22,6 +22,7 @@ from src.defaults import (
     CUSTOMER_INCOME_AGE_MULT as INCOME_AGE_MULT,
     CUSTOMER_INCOME_REGION_MULT as INCOME_REGION_MULT,
     CUSTOMER_INCOME_REGION_MULT_DEFAULT as INCOME_REGION_MULT_DEFAULT,
+    CUSTOMER_ADDRESS_UNITS as _ADDRESS_UNITS,
     CUSTOMER_STREET_NAMES as _STREET_NAMES,
     CUSTOMER_STREET_TYPES as _STREET_TYPES,
     CUSTOMER_POSTCODE_FMT_BY_COUNTRY as _POSTCODE_FMT_BY_COUNTRY,
@@ -314,7 +315,7 @@ def acquisition_weights_from_names(names: np.ndarray, *, org: bool) -> np.ndarra
         boost(["social", "influenc"], 0.7)
     else:
         boost(["organic", "direct"], 1.6)
-        boost(["referral"], 1.5)
+        boost(["referral"], 2.5)
         boost(["search", "seo", "sem"], 1.3)
         boost(["social", "influenc"], 1.2)
         boost(["email"], 1.1)
@@ -440,31 +441,24 @@ def generate_credit_scores(
 # ---------------------------------------------------------
 # Helper: synthetic address generation
 # ---------------------------------------------------------
-def generate_addresses(
-    rng: np.random.Generator,
-    customer_key: np.ndarray,
-    N: int,
-) -> tuple[np.ndarray, np.ndarray]:
-    """Generate street-line-only HomeAddress and WorkAddress strings.
+def generate_street_lines(rng: np.random.Generator, N: int, kind: str) -> np.ndarray:
+    """Street lines such as "214 Oak St" or "88 Park Ave, Apt 407".
 
+    ``kind`` is a key of CUSTOMER_ADDRESS_UNITS: home, work or company.
     City/State/Country are not embedded — they are available via the customer's
     GeographyKey join, so the address column stays normalized (no "Tokyo, Tokyo").
     """
-    _UNIT_LABELS = np.array(["Apt", "Suite", "Unit", "Fl", "#"])
-    unit_num = customer_key.astype(str)
-
-    def _street_line(unit_labels: np.ndarray) -> np.ndarray:
-        street_num = rng.integers(1, 9999, size=N).astype(str)
-        street_name = rng.choice(_STREET_NAMES, size=N)
-        street_type = rng.choice(_STREET_TYPES, size=N)
-        return (
-            street_num.astype(object) + " " + street_name + " " + street_type
-            + ", " + unit_labels + " " + unit_num
-        )
-
-    HomeAddress = _street_line(rng.choice(_UNIT_LABELS, size=N))
-    WorkAddress = _street_line(rng.choice(_UNIT_LABELS, size=N))
-    return HomeAddress, WorkAddress
+    share, labels = _ADDRESS_UNITS[kind]
+    number = rng.integers(1, 9999, size=N).astype(str).astype(object)
+    street = number + " " + rng.choice(_STREET_NAMES, size=N) + " " + rng.choice(_STREET_TYPES, size=N)
+    label = rng.choice(labels, size=N)
+    floor = rng.integers(1, 21, size=N)
+    door = rng.integers(1, 25, size=N)
+    # Tall buildings number by floor (1207), small ones count doors (4).
+    unit = np.where(np.isin(label, ["Fl", "Floor"]) | (label == "Bldg"), floor,
+                    np.where(rng.random(N) < 0.5, floor * 100 + door, door))
+    with_unit = rng.random(N) < share
+    return np.where(with_unit, street + ", " + label + " " + unit.astype(str).astype(object), street)
 
 
 # ---------------------------------------------------------

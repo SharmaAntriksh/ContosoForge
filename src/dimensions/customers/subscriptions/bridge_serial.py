@@ -13,9 +13,10 @@ from src.exceptions import DimensionError
 from .helpers import (
     SubscriptionsCfg,
     _NS_PER_DAY,
-    build_type_groups,
+    company_flags,
     compute_customer_windows,
     generate_subscriptions_bulk,
+    plan_groups_by_customer_type,
 )
 
 
@@ -34,13 +35,13 @@ def write_bridge_streaming(
         raise DimensionError("customers must include CustomerKey")
 
     plan_keys = dim_plans["PlanKey"].astype(np.int32).to_numpy()
-    plan_types = dim_plans["PlanType"].astype(str).to_numpy()
     plan_cycle_prices = dim_plans["CyclePrice"].to_numpy(dtype=np.float64, na_value=0.0)
     plan_cycle_months = dim_plans["CycleMonths"].astype(np.int32).to_numpy()
     plan_launch_ns = pd.to_datetime(dim_plans["LaunchDate"]).to_numpy(
         dtype="datetime64[ns]",
     ).view(np.int64)
-    unique_types, type_members, type_weights = build_type_groups(plan_types)
+    plan_has_trial = dim_plans["HasFreeTrial"].to_numpy(dtype=bool)
+    (unique_types, type_members, type_weights), company_groups = plan_groups_by_customer_type(dim_plans)
 
     cust_keys, cust_start_ns, cust_end_ns = compute_customer_windows(
         customers, g_start, g_end,
@@ -63,6 +64,7 @@ def write_bridge_streaming(
     eligible_lo = cust_start_ns[eligible_idx]
     eligible_hi = cust_end_ns[eligible_idx]
     eligible_span = _spans[_ok]
+    eligible_company = company_flags(customers)[eligible_idx]
 
     out_bridge.parent.mkdir(parents=True, exist_ok=True)
     if out_bridge.exists():
@@ -91,6 +93,7 @@ def write_bridge_streaming(
                 trial_days=c.trial_days,
                 rng=np.random.default_rng(c.seed),
                 plan_launch_ns=plan_launch_ns,
+                plan_has_trial=plan_has_trial,
             ),
             out_bridge,
             compression="snappy",
@@ -129,6 +132,9 @@ def write_bridge_streaming(
                 rng=np.random.default_rng(child_seeds[chunk_idx]),
                 sub_key_start=sub_key_cursor,
                 plan_launch_ns=plan_launch_ns,
+                plan_has_trial=plan_has_trial,
+                eligible_company=eligible_company[indices],
+                company_groups=company_groups,
             )
             if writer is None:
                 writer = pq.ParquetWriter(

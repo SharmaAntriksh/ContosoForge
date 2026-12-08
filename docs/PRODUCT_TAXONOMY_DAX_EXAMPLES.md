@@ -107,8 +107,8 @@ correct. Summing the column directly would show 4.16 (416%) on a total row.
 at nominal weights when several currencies are in context (see Conventions).
 Compare a category with its target within one currency, or swap in
 `[Sales Amount (USD)]` and `[Gross Margin % (USD)]` for a converted view. At
-seed 42 the overall margin is 24.86% nominal and 24.80% converted, because the
-per-currency margins happen to be close (24.7%–25.2%); do not rely on that for
+seed 42 the overall margin is 24.87% nominal and 24.86% converted, because the
+per-currency margins happen to be close (24.8%–25.9%); do not rely on that for
 other seeds or filters.
 
 ## 2. Discount policy — naive and optimized versions
@@ -358,7 +358,7 @@ Keep these populations distinct:
 `TargetAssortmentSize` is defined against the third population over a trailing
 12 months; it is derived from the catalog count (see the semantics document).
 At seed 42 with the full catalog: 7,930 catalog products, 7,612 that ever sold
-(96.0%, close to `active_ratio` 0.96 but not the same set), and 7,610
+(96.0%, close to `active_ratio` 0.96 but not the same set), and 7,611
 in the last 12 months. Products do not stop selling during the horizon, so the
 trailing window does not yet show any product lifecycle.
 
@@ -457,8 +457,8 @@ RETURN
 **Is there anything to clear?** A product past its threshold has three
 possible inventory states at the as-of snapshot: stock on hand, an Inventory
 record with zero on hand, or no Inventory record at all (C-class or short
-history, never stocked). At seed 42 on 2025-12-31 only 35% of flagged products
-have stock; the other 65% have no Inventory record. A clearance *candidate*
+history, never stocked). At seed 42 on 2025-12-31 only 27% of flagged products
+have stock; the other 73% have no Inventory record. A clearance *candidate*
 needs stock:
 
 ```DAX
@@ -548,8 +548,8 @@ defined in [Analytical semantics](ANALYTICAL_SEMANTICS.md#coverage):
 | Metric | Use | Seed 42, full catalog |
 |---|---|---|
 | Aggregate coverage | Run-level realism | 130 days |
-| Subcategory coverage (below) | Compare with `TargetStockCoverageDays` | median 110 days at the last snapshot |
-| Product-warehouse coverage | Diagnose slow movers | median 157 days |
+| Subcategory coverage (below) | Compare with `TargetStockCoverageDays` | median 111 days at the last snapshot |
+| Product-warehouse coverage | Diagnose slow movers | median 156 days |
 
 ```DAX
 Stock Coverage Days =
@@ -585,10 +585,10 @@ COUNTROWS (
   snapshot months ending there. This is right for month, quarter and year
   rows; for a mid-month as-of date use the logic of `[On Hand (as of)]`.
 - Coverage is BLANK, and the target does not apply, where a subcategory has no
-  stock. Computer Setup & Service never has any, because services are not
-  stocked. At seed 42, Download Games and Speakers also have none in some
-  months: all of their products are then in ABC class C, and
-  `inventory.abc_filter` stocks A and B only.
+  stock. Computer Setup & Service and Download Games never have any, because
+  services and digital products are not stocked. Other subcategories can have
+  none in some months, when none of their products is stocked yet or all of them
+  are in ABC class C (`inventory.abc_filter` stocks A and B only).
 - Product, warehouse and date filters apply to both sides of the ratio because
   both come from `Inventory`.
 
@@ -628,9 +628,9 @@ VAR Months = DISTINCTCOUNT ( Inventory[SnapshotDate] )
 RETURN DIVIDE ( [Inventory COGS], [Average Inventory Value] ) * DIVIDE ( 12, Months )
 ```
 
-At seed 42 the median warehouse's financial turnover is 1.27 against a unit
-turnover of 1.26: the stock on hand and the units sold cost about the same per
-unit, on average.
+At seed 42 the median warehouse's financial turnover is 1.06 against a unit
+turnover of 1.32: in most warehouses the stock on
+hand costs a little more per unit than the units sold.
 `Products[UnitCost]` is the dimension's cost; use the month's posted
 `Sales[UnitCost]` if cost history matters.
 
