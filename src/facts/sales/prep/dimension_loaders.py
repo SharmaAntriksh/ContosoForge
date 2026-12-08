@@ -13,7 +13,11 @@ import numpy as np
 import pandas as pd
 import pyarrow.parquet as _pq
 
-from src.defaults import ORGANIZATION_INDUSTRY_CATEGORY_AFFINITY
+from src.defaults import (
+    DOWNLOAD_SHIPPING_CLASS,
+    HOME_DELIVERY_SHIPPING_CLASSES,
+    ORGANIZATION_INDUSTRY_CATEGORY_AFFINITY,
+)
 from src.exceptions import SalesError
 from src.utils.config_helpers import float_or as _float_or
 from src.utils.logging_utils import info, warn
@@ -29,6 +33,73 @@ from .sales_helpers import (
 )
 from .pools import CustomerPool, EmployeeBridge, ProductPool, PromoPool, StorePool
 from .scd2_grid import _build_scd2_customer_versions, _build_scd2_product_versions
+from .shopping import build_product_shopping
+
+
+def store_weights(stores: pd.DataFrame, weight_cfg) -> np.ndarray:
+    """Draw weight per store from its type and revenue class (1 when not configured)."""
+    w = np.ones(len(stores), dtype=np.float64)
+    for column, setting in (("StoreType", "by_type"), ("RevenueClass", "revenue_class")):
+        values = {str(k): float(v) for k, v in ((weight_cfg or {}).get(setting) or {}).items()}
+        if column in stores.columns and values:
+            w *= stores[column].astype(str).map(lambda v: values.get(v, 1.0)).to_numpy(dtype=np.float64)
+    w[~np.isfinite(w) | (w <= 0)] = 1.0  # guard against bad config values
+    return w
+
+
+def organization_scores(profile: pd.DataFrame):
+    """Size score [0, 1] of each company, and how often it orders [0, 1] (None = unknown)."""
+    def rank(column):
+        if column not in profile.columns:
+            return np.full(len(profile), 0.5)
+        values = pd.to_numeric(profile[column], errors="coerce")
+        return values.rank(method="average", pct=True).fillna(0.5).to_numpy(dtype=np.float64)
+
+    strategic = np.zeros(len(profile), dtype=np.float64)
+    if "IsStrategicAccount" in profile.columns:
+        strategic = profile["IsStrategicAccount"].fillna(False).astype(bool).to_numpy(dtype=np.float64)
+    scale = np.clip(
+        0.65 * rank("NumberOfEmployees") + 0.25 * rank("NumberOfLocations") + 0.10 * strategic,
+        0.0, 1.0,
+    ).astype(np.float32)
+    if "ProcurementCycle" not in profile.columns:
+        return scale, None
+    cycle = profile["ProcurementCycle"].fillna("").astype(str).str.casefold()
+    often = cycle.map({
+        "weekly": 1.0, "monthly": 0.85, "quarterly": 0.55,
+        "semi-annual": 0.30, "semiannual": 0.30, "annual": 0.10,
+    }).fillna(0.50)
+    return scale, often.to_numpy(dtype=np.float32)
+
+
+# Bits of customer_digital_access_by_key.
+_HAS_ACCOUNT, _HAS_APP = 1, 2
+
+
+def _digital_access(parquet_folder_p: Path, customer_keys: np.ndarray, size: int):
+    """Online account and app per CustomerKey, with the share of customers who have each.
+
+    Organizations have no row in customer_profile: they order through an account
+    and do not use the app.
+    """
+    access = np.full(size, _HAS_ACCOUNT, dtype=np.int8)
+    path = parquet_folder_p / "customer_profile.parquet"
+    if not path.exists():
+        return None, (1.0, 1.0)
+    cols = ["CustomerKey", "HasOnlineAccount", "AppInstalled"]
+    if not set(cols) <= set(_pq.read_schema(str(path)).names):
+        return None, (1.0, 1.0)
+    profile = load_parquet_df(path, cols)
+    keys = profile["CustomerKey"].to_numpy(dtype=np.int64)
+    known = keys < size
+    access[keys[known]] = (
+        profile["HasOnlineAccount"].to_numpy(dtype=bool)[known] * _HAS_ACCOUNT
+        + profile["AppInstalled"].to_numpy(dtype=bool)[known] * _HAS_APP
+    )
+    current = access[customer_keys]
+    return access, (
+        float(((current & _HAS_ACCOUNT) > 0).mean()), float(((current & _HAS_APP) > 0).mean()),
+    )
 
 
 def _load_customers(
@@ -125,6 +196,15 @@ def _load_customers(
             cust_df["Gender"].fillna("Unknown").astype(str).to_numpy(dtype=object)
         )
 
+    # 0 = neutral (organizations and unknown), 1 = male, 2 = female
+    customer_gender_code_by_key = np.zeros(_max_customer_key, dtype=np.int8)
+    if customer_gender_by_pool is not None:
+        for _code, _label in ((1, "Male"), (2, "Female")):
+            customer_gender_code_by_key[customer_keys[customer_gender_by_pool == _label]] = _code
+    customer_digital_access_by_key, digital_access_shares = _digital_access(
+        parquet_folder_p, customer_keys, _max_customer_key,
+    )
+
     # Segment lookups are dense by CustomerKey because the chunk builder works
     # with keys (including sparse SCD2 key spaces), not customer-pool positions.
     customer_income_score_by_key = np.zeros(_max_customer_key, dtype=np.float32)
@@ -194,51 +274,10 @@ def _load_customers(
                         _masks, dtype=np.uint32,
                     )
 
-                _employee_rank = np.full(len(_org_df), 0.5, dtype=np.float64)
-                if "NumberOfEmployees" in _org_df.columns:
-                    _employees = pd.to_numeric(
-                        _org_df["NumberOfEmployees"], errors="coerce",
-                    )
-                    if _employees.notna().any():
-                        _employee_rank = _employees.rank(
-                            method="average", pct=True,
-                        ).fillna(0.5).to_numpy(dtype=np.float64)
-
-                _location_rank = np.full(len(_org_df), 0.5, dtype=np.float64)
-                if "NumberOfLocations" in _org_df.columns:
-                    _locations = pd.to_numeric(
-                        _org_df["NumberOfLocations"], errors="coerce",
-                    )
-                    if _locations.notna().any():
-                        _location_rank = _locations.rank(
-                            method="average", pct=True,
-                        ).fillna(0.5).to_numpy(dtype=np.float64)
-
-                _strategic = np.zeros(len(_org_df), dtype=np.float64)
-                if "IsStrategicAccount" in _org_df.columns:
-                    _strategic = _org_df["IsStrategicAccount"].fillna(False).astype(
-                        bool,
-                    ).to_numpy(dtype=np.float64)
-                customer_org_scale_score_by_key[_org_keys] = np.clip(
-                    0.65 * _employee_rank + 0.25 * _location_rank + 0.10 * _strategic,
-                    0.0, 1.0,
-                ).astype(np.float32)
-
-                if "ProcurementCycle" in _org_df.columns:
-                    _procurement = (
-                        _org_df["ProcurementCycle"].fillna("").astype(str).str.casefold()
-                    )
-                    _procurement_score = _procurement.map({
-                        "weekly": 1.0,
-                        "monthly": 0.85,
-                        "quarterly": 0.55,
-                        "semi-annual": 0.30,
-                        "semiannual": 0.30,
-                        "annual": 0.10,
-                    }).fillna(0.50)
-                    customer_org_procurement_score_by_key[_org_keys] = (
-                        _procurement_score.to_numpy(dtype=np.float32)
-                    )
+                _scale, _procurement = organization_scores(_org_df)
+                customer_org_scale_score_by_key[_org_keys] = _scale
+                if _procurement is not None:
+                    customer_org_procurement_score_by_key[_org_keys] = _procurement
         except (KeyError, ValueError, TypeError, OSError) as exc:
             warn(
                 "Could not load organization profile segment attributes "
@@ -381,6 +420,9 @@ def _load_customers(
         customer_base_weight=customer_base_weight,
         customer_geo_key=customer_geo_key,
         customer_gender_by_pool=customer_gender_by_pool,
+        customer_gender_code_by_key=customer_gender_code_by_key,
+        customer_digital_access_by_key=customer_digital_access_by_key,
+        digital_access_shares=digital_access_shares,
         customer_first_eff_start_by_key=customer_first_eff_start_by_key,
         customer_last_eff_end_by_key=customer_last_eff_end_by_key,
         customer_loyalty_tier_by_key=customer_loyalty_tier_by_key,
@@ -412,27 +454,17 @@ def _load_products(
 
     Returns a ProductPool with all product-related arrays plus date_pool/date_prob.
     """
-    product_brand_key = None
-    brand_names = None
     product_brand_by_pool = None
     product_color_by_pool = None
     product_subcat_key = None
     products_path = parquet_folder_p / "products.parquet"
     assortment_cfg = (getattr(cfg, "stores", None) or {}).get("assortment") or {}
 
-    def _brand_codes_from_series(s: pd.Series) -> tuple[np.ndarray, np.ndarray]:
-        # Guarantee no NA => no -1 codes
-        s2 = s.fillna("Unknown").astype(str)
-        codes, uniques = pd.factorize(s2, sort=True)
-        return np.asarray(codes, dtype=np.int32), np.asarray(uniques, dtype=object)
-
     # Read schema once (metadata only) to discover available columns
     _prod_schema = set(_pq.read_schema(str(products_path)).names)
     _has_brand_col = "Brand" in _prod_schema
     _has_color_col = "Color" in _prod_schema
     _has_subcat_col = "SubcategoryKey" in _prod_schema
-    # Load SubcategoryKey whenever available: consumed by store assortment AND by
-    # the basket-theme correlation (which is independent of assortment).
     _need_subcat = _has_subcat_col
 
     # Determine SCD2 capability upfront so we include required columns in
@@ -479,9 +511,6 @@ def _load_products(
             _found = _sorted_keys[_pos] == active_keys
 
             if _has_brand_col:
-                codes, brand_names = _brand_codes_from_series(_prod_df_dedup["Brand"])
-                bk = np.full(len(active_keys), -1, dtype=np.int32)
-                bk[_found] = codes[_sort_idx][_pos[_found]]
                 _brand_values = (
                     _prod_df_dedup["Brand"].fillna("Unknown").astype(str).to_numpy()
                 )
@@ -489,10 +518,6 @@ def _load_products(
                     len(active_keys), "Unknown", dtype=object,
                 )
                 product_brand_by_pool[_found] = _brand_values[_sort_idx][_pos[_found]]
-                if np.any(bk < 0):
-                    info("Brand mapping missing/invalid for some ProductKeys; disabling brand_popularity for this run.")
-                else:
-                    product_brand_key = bk
 
             if _has_color_col:
                 _color_values = (
@@ -512,9 +537,10 @@ def _load_products(
             del _prod_df_dedup
 
         except (KeyError, ValueError, TypeError, OSError) as exc:
-            info(f"Could not load/derive Brand from products.parquet ({type(exc).__name__}: {exc}); "
-                 "disabling brand_popularity for this run.")
-            product_brand_key = None
+            raise SalesError(
+                f"Could not read product attributes from products.parquet "
+                f"({type(exc).__name__}: {exc})"
+            ) from exc
 
     else:
         # Full product path — single load with all needed columns
@@ -554,8 +580,6 @@ def _load_products(
         ])
 
         if _has_brand_col:
-            codes, brand_names = _brand_codes_from_series(prod_df["Brand"])
-            product_brand_key = codes if not np.any(codes < 0) else None
             product_brand_by_pool = (
                 prod_df["Brand"].fillna("Unknown").astype(str).to_numpy(dtype=object)
             )
@@ -569,13 +593,22 @@ def _load_products(
             product_subcat_key = prod_df["SubcategoryKey"].to_numpy(dtype=np.int32)
 
     product_category_key = None
+    _subcat_names: dict = {}
     if product_subcat_key is not None:
         _subcat_path = parquet_folder_p / "product_subcategory.parquet"
         if _subcat_path.exists():
             try:
+                _subcat_cols = ["SubcategoryKey", "CategoryKey"]
+                if "Subcategory" in _pq.read_schema(str(_subcat_path)).names:
+                    _subcat_cols.append("Subcategory")
                 _subcat_df = load_parquet_df(
-                    _subcat_path, ["SubcategoryKey", "CategoryKey"],
+                    _subcat_path, _subcat_cols,
                 ).drop_duplicates("SubcategoryKey", keep="first")
+                if "Subcategory" in _subcat_df.columns:
+                    _subcat_names = dict(zip(
+                        _subcat_df["SubcategoryKey"].astype(int).tolist(),
+                        _subcat_df["Subcategory"].astype(str).tolist(),
+                    ))
                 _category_by_subcat = pd.Series(
                     _subcat_df["CategoryKey"].to_numpy(dtype=np.int16),
                     index=_subcat_df["SubcategoryKey"].to_numpy(dtype=np.int32),
@@ -602,15 +635,25 @@ def _load_products(
     # PopularityScore + SeasonalityProfile from ProductProfile (for weighted sampling)
     product_popularity = None
     product_seasonality = None
+    product_target_gender = None
+    product_delivery_kind = None
     product_return_risk_by_key = None
     product_defect_risk_by_key = None
+
+    def _shopping():
+        return build_product_shopping(
+            product_subcat_key, product_category_key, _subcat_names,
+            product_popularity, product_np[:, 1], product_price_score,
+        )
+
+    shopping = None
     _profile_path = parquet_folder_p / "product_profile.parquet"
     if _profile_path.exists():
         try:
             _pp_schema = set(_pq.read_schema(str(_profile_path)).names)
             _pp_cols = ["ProductKey", "PopularityScore", "SeasonalityProfile"]
             _pp_cols += [
-                c for c in ("ReturnRateBase", "DefectRateBase")
+                c for c in ("ReturnRateBase", "DefectRateBase", "TargetGender", "ShippingClass")
                 if c in _pp_schema
             ]
             _pp_df = load_parquet_df(_profile_path, _pp_cols)
@@ -643,9 +686,23 @@ def _load_products(
                     f"Expected one of: {sorted(_SEASON_ENCODE)}."
                 )
 
+            _by_key = _pp_df.set_index("ProductKey")
+            if "TargetGender" in _by_key.columns:
+                product_target_gender = (
+                    _by_key["TargetGender"].reindex(active_keys).astype(str)
+                    .map({"Male": 1, "Female": 2}).fillna(0).to_numpy(dtype=np.int8)
+                )
+            if "ShippingClass" in _by_key.columns:
+                _ship = _by_key["ShippingClass"].reindex(active_keys)
+                product_delivery_kind = np.where(
+                    _ship.isin(HOME_DELIVERY_SHIPPING_CLASSES), 1,
+                    np.where(_ship.eq(DOWNLOAD_SHIPPING_CLASS), 2, 0),
+                ).astype(np.int8)
+            shopping = _shopping()
+
             # ProductProfile risk fields are meaningful as relative signals, not
             # absolute probabilities: config.yaml -> returns.return_rate remains
-            # the portfolio anchor. Normalize against the popularity-weighted
+            # the portfolio anchor. Normalize against the demand-weighted
             # active catalog so the expected multiplier is 1.0 and then publish
             # dense ProductKey lookups (including historical SCD2 keys when the
             # profile contains them).
@@ -653,9 +710,7 @@ def _load_products(
             _risk_on = bool(getattr(_risk_cfg, "enabled", True))
             _risk_clip = getattr(_risk_cfg, "multiplier_clip", [0.25, 4.0])
             _risk_lo, _risk_hi = float(_risk_clip[0]), float(_risk_clip[1])
-            _weights = np.maximum(product_popularity, 0.0)
-            if not np.isfinite(_weights).all() or float(_weights.sum()) <= 0.0:
-                _weights = np.ones(len(active_keys), dtype=np.float64)
+            _weights = shopping.product_base_weight
 
             def _dense_risk_lookup(column: str):
                 if not _risk_on or column not in _pp_df.columns:
@@ -692,6 +747,9 @@ def _load_products(
             info(f"Could not load product profile ({type(exc).__name__}: {exc}); using uniform product sampling.")
             product_popularity = None
             product_seasonality = None
+            shopping = None
+    if shopping is None:
+        shopping = _shopping()
 
     # Weighted date pool (deterministic) — needed by SCD2 grid builders below
     date_pool, date_prob = build_weighted_date_pool(start_date, end_date, seed)
@@ -759,16 +817,15 @@ def _load_products(
 
     return ProductPool(
         product_np=product_np,
-        product_brand_key=product_brand_key,
-        brand_names=brand_names,
         product_brand_by_pool=product_brand_by_pool,
         product_color_by_pool=product_color_by_pool,
-        product_subcat_key=product_subcat_key,
+        shopping=shopping,
+        product_target_gender=product_target_gender,
+        product_delivery_kind=product_delivery_kind,
         product_popularity=product_popularity,
         product_seasonality=product_seasonality,
         product_return_risk_by_key=product_return_risk_by_key,
         product_defect_risk_by_key=product_defect_risk_by_key,
-        product_price_score=product_price_score,
         product_category_key=product_category_key,
         date_pool=date_pool,
         date_prob=date_prob,
@@ -857,16 +914,7 @@ def _load_stores(parquet_folder_p, end_date, weight_cfg=None) -> StorePool:
     # (uniform).
     store_demand_weight = None
     if weight_cfg:
-        by_type = {str(k): float(v) for k, v in (weight_cfg.get("by_type") or {}).items()}
-        by_rc = {str(k): float(v) for k, v in (weight_cfg.get("revenue_class") or {}).items()}
-        n = len(store_df)
-        w = np.ones(n, dtype=np.float64)
-        if "StoreType" in store_df.columns and by_type:
-            w *= store_df["StoreType"].astype(str).map(lambda t: by_type.get(t, 1.0)).to_numpy(dtype=np.float64)
-        if "RevenueClass" in store_df.columns and by_rc:
-            w *= store_df["RevenueClass"].astype(str).map(lambda c: by_rc.get(c, 1.0)).to_numpy(dtype=np.float64)
-        w[~np.isfinite(w) | (w <= 0)] = 1.0  # guard against bad config values
-        store_demand_weight = w
+        store_demand_weight = store_weights(store_df, weight_cfg)
 
     # Geography + currency mapping
     geo_df = load_parquet_df(parquet_folder_p / "geography.parquet", ["GeographyKey", "ISOCode"])

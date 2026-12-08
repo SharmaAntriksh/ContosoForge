@@ -36,7 +36,20 @@ def _require_cfg(cfg: AppConfig) -> StoresConfig:
 # v17: closures with a cause, moves within a city, phone numbers and manager
 # names by country, unique store names, districts and regions that small
 # countries share.
-STORES_SCHEMA_VERSION = 17
+# v18: stores stand where the customers live.
+STORES_SCHEMA_VERSION = 18
+
+
+def _customer_shares(cfg: AppConfig) -> Optional[dict[str, float]]:
+    """Share of customers per region, or None when the settings give none."""
+    cust = getattr(cfg, "customers", None)
+    shares = {
+        region: float(getattr(cust, name, 0.0) or 0.0)
+        for region, name in (
+            ("US", "pct_us"), ("EU", "pct_eu"), ("IN", "pct_india"), ("AS", "pct_asia"),
+        )
+    }
+    return shares if sum(shares.values()) > 0 else None
 
 
 def run_stores(cfg: AppConfig, parquet_folder: Path) -> None:
@@ -128,6 +141,8 @@ def run_stores(cfg: AppConfig, parquet_folder: Path) -> None:
     version_cfg["schema_version"] = STORES_SCHEMA_VERSION
     version_cfg["_geography_sig"] = _geography_signature(geo_df)
     version_cfg["seed"] = int(seed)
+    customer_shares = None if region_weights else _customer_shares(cfg)
+    version_cfg["_customer_shares"] = customer_shares
     version_cfg["_warehouses"] = {
         "schema_version": WAREHOUSES_SCHEMA_VERSION,
         "seed": int(wh_seed),
@@ -178,6 +193,7 @@ def run_stores(cfg: AppConfig, parquet_folder: Path) -> None:
         country_by_geo=country_by_geo,
         ensure_iso_coverage=bool(store_cfg.ensure_iso_coverage),
         region_weights=region_weights,
+        customer_shares=customer_shares,
     )
 
     with stage("Generating Stores"):

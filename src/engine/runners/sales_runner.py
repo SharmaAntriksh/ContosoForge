@@ -412,7 +412,10 @@ def run_sales_pipeline(sales_cfg, fact_out, parquet_dims, cfg, *, force_regenera
 
         def _do_report():
             metric_started = time.perf_counter()
-            generate_quality_report(final_folder_result, cfg=ctx.cfg)
+            generate_quality_report(
+                final_folder_result, cfg=ctx.cfg,
+                models_cfg=getattr(State, "models_cfg", None),
+            )
             log_write_metric(
                 "quality_report",
                 elapsed_seconds=time.perf_counter() - metric_started,

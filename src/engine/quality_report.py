@@ -1388,13 +1388,22 @@ def _check_quantity_ceiling(
     report: QualityReport,
     sales: pd.DataFrame,
     *,
+    customers: Optional[pd.DataFrame] = None,
     max_qty: Optional[int] = None,
     terminal_share_limit: float = 0.20,
     dominance_ratio: float = 1.25,
 ) -> None:
-    """Flag a dominant terminal bucket characteristic of hard clipping."""
+    """Flag a dominant terminal bucket characteristic of hard clipping.
+
+    The limit applies to people. Companies can buy more at a time, so their lines
+    are left out when *customers* says who they are.
+    """
     if not _has_columns(sales, ["Quantity"]) or sales.empty:
         return
+    if _has_columns(sales, ["CustomerKey"]) and _has_columns(customers, ["CustomerKey", "CustomerType"]):
+        is_company = customers["CustomerType"].astype("string").str.casefold() == "organization"
+        companies = customers.loc[is_company.fillna(False), "CustomerKey"]
+        sales = sales.loc[~sales["CustomerKey"].isin(companies)]
     qty = pd.to_numeric(sales["Quantity"], errors="coerce").dropna()
     if qty.empty:
         return
@@ -2393,6 +2402,7 @@ def _check_analytical_integrity(
     facts_folder: Path,
     cache: _TableCache,
     cfg: Any = None,
+    models_cfg: Any = None,
 ) -> None:
     """Run cross-table semantic checks discovered by analytical review."""
     sales_path = _find_table(facts_folder, "sales")
@@ -2406,6 +2416,7 @@ def _check_analytical_integrity(
     sales = _load_available_columns(cache, sales_path, sales_columns)
     customers = _load_available_columns(cache, customers_path, [
         "CustomerKey", "CustomerStartDate", "CustomerEndDate", "LoyaltyTierKey",
+        "CustomerType",
     ])
     employees = _load_available_columns(
         cache,
@@ -2603,7 +2614,10 @@ def _check_analytical_integrity(
 
     if customers is not None:
         _check_customer_sales_lifecycle(report, sales, customers)
-    _check_quantity_ceiling(report, sales)
+    _check_quantity_ceiling(
+        report, sales, customers=customers,
+        max_qty=_config_value(models_cfg, "quantity", "max_qty"),
+    )
 
 
 def _check_distributions(
@@ -2921,8 +2935,11 @@ def _render_html(report: QualityReport) -> str:
 def generate_quality_report(
     final_folder: Path,
     cfg: Optional[Dict[str, Any]] = None,
+    models_cfg: Any = None,
 ) -> Path:
     """Run all quality checks on the output in *final_folder* and write an HTML report.
+
+    *models_cfg* holds the settings below ``models`` in models.yaml.
 
     Returns the path to the generated HTML file.
     """
@@ -2951,7 +2968,7 @@ def generate_quality_report(
 
         info("Running analytical integrity checks...")
         _check_analytical_integrity(
-            report, dims_folder, facts_folder, cache, cfg=cfg)
+            report, dims_folder, facts_folder, cache, cfg=cfg, models_cfg=models_cfg)
 
         info("Counting rows...")
         _collect_row_counts(report, dims_folder, facts_folder, cache)

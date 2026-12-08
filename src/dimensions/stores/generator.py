@@ -54,6 +54,7 @@ class GeoContext:
     country_by_geo: Optional[dict[int, str]] = None
     ensure_iso_coverage: bool = False
     region_weights: Optional[dict[str, float]] = None
+    customer_shares: Optional[dict[str, float]] = None
 
 
 def generate_store_table(
@@ -185,6 +186,7 @@ def generate_store_table(
         pop_by_geo=pop_by_geo,
         ensure_iso_coverage=bool(ensure_iso_coverage),
         region_weights=region_weights,
+        customer_shares=geo.customer_shares,
     )
 
     # Location strings

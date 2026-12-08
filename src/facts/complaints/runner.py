@@ -51,6 +51,9 @@ _DELIVERY_ANCHORED_TYPES = frozenset({
     "Missing Parts",
 })
 
+# Complaints about the transport, so only possible when there was one.
+_TRANSPORT_TYPES = ("Late Delivery", "Damaged In Transit")
+
 _COMPLAINT_DETAILS: Dict[str, list] = {
     "Product Defect": [
         "Item stopped working after a few uses",
@@ -145,6 +148,8 @@ def _build_flat_pools():
     )
 
 _ORDER_TYPES_FLAT, _ORDER_DETAILS_FLAT, _GENERAL_TYPES_FLAT, _GENERAL_DETAILS_FLAT = _build_flat_pools()
+# The order-linked pairs left for a product that was handed over in the store.
+_HANDED_OVER_PAIRS = np.flatnonzero(~np.isin(_ORDER_TYPES_FLAT, _TRANSPORT_TYPES))
 
 
 # ---------------------------------------------------------------------------
@@ -305,8 +310,6 @@ def _generate_rows_batch(
     general_td_idx = np.minimum(
         (type_detail_rolls * len(agt)).astype(np.int64), len(agt) - 1,
     )
-    out_type = np.where(is_order_linked, aot[order_td_idx], agt[general_td_idx])
-    out_detail = np.where(is_order_linked, aod[order_td_idx], agd[general_td_idx])
 
     # Order selection for order-linked rows
     out_so = np.full(total_rows, -1, dtype=np.int64)
@@ -327,6 +330,16 @@ def _generate_rows_batch(
         out_ln[ol_mask] = orders_ln_flat[safe_flat_idx[ol_mask]]
         out_order_ns[ol_mask] = orders_order_ns_flat[safe_flat_idx[ol_mask]]
         out_delivery_ns[ol_mask] = orders_delivery_ns_flat[safe_flat_idx[ol_mask]]
+
+    # A product received on the order date was not late or damaged in transit.
+    # The roll picks from the remaining complaints instead.
+    at_once = is_order_linked & (out_delivery_ns == out_order_ns)
+    handed_over_idx = _HANDED_OVER_PAIRS[np.minimum(
+        (type_detail_rolls * _HANDED_OVER_PAIRS.size).astype(np.int64), _HANDED_OVER_PAIRS.size - 1,
+    )]
+    order_td_idx = np.where(at_once, handed_over_idx, order_td_idx)
+    out_type = np.where(is_order_linked, aot[order_td_idx], agt[general_td_idx])
+    out_detail = np.where(is_order_linked, aod[order_td_idx], agd[general_td_idx])
 
     delivery_anchored = np.isin(out_type, tuple(_DELIVERY_ANCHORED_TYPES))
     linked_anchor_ns = np.where(

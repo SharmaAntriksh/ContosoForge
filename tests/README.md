@@ -29,7 +29,7 @@ All filenames in the table are under `tests/`. Pass the relevant files to
 | Sales sampling / determinism | `test_sales_determinism_workers.py`, `test_sales_determinism_chunksize.py`, `test_sales_snapshot.py` |
 | CPU-independent generation / tied ranks | `test_cpu_determinism.py` (fresh processes with native and baseline NumPy CPU dispatch) |
 | Temporal mix | `test_temporal_mix.py`, `test_customer_temporal_mix.py`, `test_product_temporal_mix.py`, `test_temporal_mix_calibration.py` |
-| Counter-based sampling | `test_product_sampling_counter.py`, `test_channel_time_counter.py`, `test_hashing.py` |
+| Counter-based sampling | `test_shopping.py`, `test_channel_time_counter.py`, `test_hashing.py` |
 | Sales output schemas / writers | `test_sales_schema_consistency.py`, `test_sales_writer.py`, `test_sales_writer_atomic.py`, `test_delta_writer_schema.py` |
 | Dates registry / calendars | `test_dates.py`, `test_dates_snapshot.py` |
 | Workforce / temporal coverage | `test_workforce_acceptance.py`, `test_workforce_verification.py`, `test_workforce_sql_examples.py`, `test_temporal_contracts.py`, `test_workforce_published_contract.py`, `test_store_warehouse_causality.py`, `test_store_workforce_realism.py`, `test_coverage_preflight.py` |

@@ -40,6 +40,14 @@ def _delivery_dates(n):
     return pa.array(np.full(n, np.datetime64("2024-03-15", "D")), type=pa.date32())
 
 
+def _order_dates(n: int):
+    """Three days before delivery, so the lines were shipped."""
+    return pa.array(
+        np.asarray(_delivery_dates(n)).astype("datetime64[D]") - np.timedelta64(3, "D"),
+        type=pa.date32(),
+    )
+
+
 def _make_detail(n: int = 100) -> pa.Table:
     rng = _rng()
     return pa.table({
@@ -48,6 +56,7 @@ def _make_detail(n: int = 100) -> pa.Table:
         "DeliveryDate": _delivery_dates(n),
         "Quantity": pa.array(rng.integers(2, 10, size=n, dtype=np.int32)),
         "NetPrice": pa.array(rng.uniform(20.0, 200.0, size=n)),
+        "OrderDate": _order_dates(n),
         "DueDate": _delivery_dates(n),
         **dim_keys(n),
     })
@@ -64,6 +73,7 @@ def _ugly_detail(n: int = 60) -> pa.Table:
         # Per-unit value deliberately has a repeating decimal so independently
         # rounded split events can drift by a cent without reconciliation.
         "NetPrice": pa.array(np.full(n, 100.0 / 3.0)),
+        "OrderDate": _order_dates(n),
         "DueDate": _delivery_dates(n),
         **dim_keys(n),
     })
@@ -375,6 +385,7 @@ class TestReasonEligibility:
         return pa.table({
             "OrderNumber": pa.array([2**31 + 1] * 3, type=pa.int64()),
             "OrderLineNumber": pa.array([1, 2, 3], type=pa.int32()),
+            "OrderDate": _order_dates(3),
             "DueDate": _delivery_dates(3),
             "DeliveryDate": pa.array(
                 np.array(["2024-03-15", "2024-03-16", "2024-03-14"], dtype="datetime64[D]"),
@@ -442,6 +453,7 @@ class TestEdgeCases:
             "DeliveryDate": _delivery_dates(n),
             "Quantity": np.ones(n, dtype=np.int32),
             "NetPrice": np.full(n, 25.0),
+            "OrderDate": _order_dates(n),
             "DueDate": _delivery_dates(n),
             **dim_keys(n),
         })
@@ -473,6 +485,7 @@ class TestFrictionCoupling:
                 _delivery_dates(n), type=pa.date32()),
             "Quantity": pa.array(np.full(n, 4, dtype=np.int32)),
             "NetPrice": pa.array(np.full(n, 100.0)),
+            "OrderDate": _order_dates(n),
             "DueDate": _delivery_dates(n),
             **dim_keys(n),
         })
@@ -524,6 +537,7 @@ class TestProductRiskCoupling:
                 _delivery_dates(n), type=pa.date32()),
             "Quantity": pa.array(np.full(n, 2, dtype=np.int32)),
             "NetPrice": pa.array(np.full(n, 100.0)),
+            "OrderDate": _order_dates(n),
             "DueDate": _delivery_dates(n),
             "CustomerKey": pa.array(np.ones(n, dtype=np.int32)),
             "ProductKey": pa.array(product),

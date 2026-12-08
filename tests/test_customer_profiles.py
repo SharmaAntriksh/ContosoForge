@@ -10,6 +10,7 @@ import pytest
 
 from src.engine.config.config_schema import ModelsInnerConfig
 from src.exceptions import ConfigError
+from src.facts.sales.sales_models.pricing_pipeline import _price_change_factor
 from src.utils.config_merge import deep_merge
 from src.utils.trend_presets import (
     VALID_TRENDS,
@@ -158,6 +159,16 @@ class TestResolveTrendPreset:
         assert cfg.customers.lifecycle["enable_churn"] is False
         assert cfg.customers.lifecycle["base_monthly_churn"] == 0.0
 
+    @staticmethod
+    def _yearly_price(rate, clip, years):
+        """Average price level per year of the prices that sales really post."""
+        products = 2_000
+        months = np.tile(np.arange(years * 12), products)
+        factor = _price_change_factor(
+            np.repeat(np.arange(products), years * 12), months, rate, 0.0, *clip, 123,
+        )
+        return factor.reshape(products, years, 12).mean(axis=(0, 2))
+
     @pytest.mark.parametrize("rate", [-0.03, 0.0, 0.02, 0.10])
     @pytest.mark.parametrize("trend, year_5, year_14", [
         ("stagnation", 1.0, 1.0), ("slow-decline", 0.66, 0.25), ("plateau", 1.95, 1.95), ("seasonal-dominant", 0.96, 1.12),
@@ -170,7 +181,7 @@ class TestResolveTrendPreset:
         resolve_trend_preset(models)
 
         macro = models.macro_demand
-        price = np.clip((1 + rate) ** (np.arange(14 * 12) / 12), 0.5, 1.5).reshape(14, 12).mean(axis=1)
+        price = self._yearly_price(rate, (0.5, 1.5), 14)
         revenue = np.asarray(macro.year_level_factors.factor_values)[:14] * price
         assert macro.row_share_of_growth == 1.0
         assert revenue[4] / revenue[0] == pytest.approx(year_5, abs=0.01)
@@ -217,7 +228,8 @@ class TestResolveTrendPreset:
         resolve_trend_preset(models, cfg=cfg)
         factors = np.asarray(models.macro_demand.year_level_factors.factor_values)
         assert len(factors) == 40
-        assert factors * 1.05 ** np.arange(40) == pytest.approx(1.0)
+        price = self._yearly_price(0.05, (1.0, 10.0), 40)
+        assert factors * price / price[0] == pytest.approx(1.0, abs=0.01)
 
     @pytest.mark.parametrize("clip", [[1.5], [1.0, 1.2, 1.5], [0.0, 0.0], [-1.0, 1.5], [1.0, float("nan")]])
     def test_unusable_inflation_limits_are_rejected(self, clip):

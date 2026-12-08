@@ -21,17 +21,22 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from src.defaults import SEASONS_BY_HEMISPHERE
 from src.facts.inventory.demand_driven import (
     BASE_COLUMNS,
     POLICY_COLUMNS,
+    _SEASON_CODES,
+    _expected_units,
+    _range_factor,
+    _season_table,
     DemandDrivenParams,
     aggregate_quarterly,
     build_inputs,
-    expected_units_per_line,
     nb_ppf,
     simulate,
     subset_inputs,
 )
+from src.facts.sales.sales_models.quantity_model import mean_units
 import pyarrow.parquet as pq
 
 from tests import sales_gen
@@ -404,13 +409,113 @@ def test_nb_ppf_matches_reference_quantiles(q):
     np.testing.assert_array_equal(got, expected)
 
 
-def test_expected_units_per_line():
-    assert expected_units_per_line(0.0, 1, 8) == pytest.approx(1.0)
-    lam = 1.6
-    k = np.arange(0, 60)
+def _expected_world(path, products, *, stores=None, customers=None, organizations=None):
+    subcats = pd.DataFrame({"SubcategoryKey": [1, 2], "Subcategory": ["Beverages", "Home Décor"]})
+    tables = {
+        "products": products, "product_subcategory": subcats, "stores": stores,
+        "customers": customers, "organization_profile": organizations,
+    }
+    for name, frame in tables.items():
+        if frame is not None:
+            frame.to_parquet(path / f"{name}.parquet")
+
+
+@pytest.fixture
+def _quantity_settings():
+    """Run with given models settings, and put the old ones back."""
+    from src.engine.config.config_schema import ModelsConfig
+    from src.facts.sales.sales_logic.globals import State
+
+    saved = getattr(State, "models_cfg", None)
+
+    def use(**sections):
+        State.models_cfg = ModelsConfig.from_raw_dict({"models": sections}).models
+    yield use
+    State.models_cfg = saved
+
+
+def _expect(path, products, family, rows=1000):
+    prof = pd.DataFrame({"PopularityScore": 50.0}, index=products["ProductKey"])
+    cfg = SimpleNamespace(sales=SimpleNamespace(total_rows=rows, store_demand_weight=None), stores=None)
+    return _expected_units(cfg, path, prof, pd.Series(family, index=prof.index), 1)
+
+
+def test_expected_demand_counts_each_product_once(tmp_path, _quantity_settings):
+    """Product 2 has three versions; it sells as much as product 1, not three times as much."""
+    _quantity_settings()
+    products = pd.DataFrame({
+        "ProductKey": [1, 2, 3, 4], "SubcategoryKey": 1, "ListPrice": 10.0, "IsCurrent": [1, 0, 0, 1],
+    })
+    _expected_world(tmp_path, products)
+    got = _expect(tmp_path, products, [1, 2, 2, 2])
+    assert got.index.tolist() == [1, 2]
+    assert got[1] == pytest.approx(got[2])
+
+
+def test_expected_demand_follows_min_qty_and_companies(tmp_path, _quantity_settings):
+    products = pd.DataFrame({"ProductKey": [1, 2], "SubcategoryKey": 1, "ListPrice": 10.0})
+    _expected_world(tmp_path, products)
+    _quantity_settings(quantity={"min_qty": 1, "max_qty": 8})
+    usual = _expect(tmp_path, products, [1, 2]).sum()
+    _quantity_settings(quantity={"min_qty": 5, "max_qty": 8})
+    assert _expect(tmp_path, products, [1, 2]).sum() >= 5 * 1000 > usual
+
+    _quantity_settings(quantity={"min_qty": 1, "max_qty": 8})
+    _expected_world(
+        tmp_path, products,
+        customers=pd.DataFrame({
+            "CustomerID": [1, 2], "CustomerKey": [1, 2], "CustomerType": ["Individual", "Organization"]}),
+        organizations=pd.DataFrame({
+            "CustomerKey": [2], "NumberOfEmployees": [5000], "NumberOfLocations": [20],
+            "ProcurementCycle": ["Annual"], "IsStrategicAccount": [1]}),
+    )
+    assert _expect(tmp_path, products, [1, 2]).sum() > 1.3 * usual
+
+
+def test_store_ranges_move_expected_demand_to_what_stores_carry(tmp_path, monkeypatch):
+    import src.facts.sales.prep.shopping as shopping_module
+
+    stores = pd.DataFrame({
+        "StoreKey": [1, 2], "StoreType": ["Hypermarket", "Convenience"], "RevenueClass": ["B", "B"]})
+    _expected_world(tmp_path, pd.DataFrame({"ProductKey": [1]}), stores=stores)
+    carries = np.array([[False] * 3, [True] * 3, [True, False, False]])
+    monkeypatch.setattr(shopping_module, "build_store_ranges", lambda *args: carries)
+    shopping = SimpleNamespace(
+        subcat_keys=np.array([1, 2, 3]), product_subcat_pos=np.array([0, 1, 2]),
+        product_base_weight=np.ones(3), subcat_cycle_months=np.array([0, 0, 60]))
+
+    def factor(hypermarket):
+        weights = {"by_type": {"Hypermarket": hypermarket, "Convenience": 1.0}}
+        return _range_factor(SimpleNamespace(
+            stores=SimpleNamespace(assortment=SimpleNamespace(enabled=True, coverage={}, seed=1)),
+            sales=SimpleNamespace(store_demand_weight=weights)), tmp_path, shopping)
+
+    np.testing.assert_allclose(factor(1.0), [1.5, 0.5, 1.0])     # the replacement item keeps its share
+    np.testing.assert_allclose(factor(3.0), [1.25, 0.75, 1.0])   # the small store counts less
+
+
+def test_mean_units():
+    """One unit plus Poisson extra ones, redrawn until the line is at most max_qty."""
     from math import factorial
-    pmf = np.array([np.exp(-lam) * lam ** i / factorial(i) for i in k])
-    assert expected_units_per_line(lam, 1, 8) == pytest.approx(float((np.clip(k, 1, 8) * pmf).sum()), rel=1e-9)
+
+    lam = np.array([0.0, 0.3, 1.6])
+    k = np.arange(8)
+    pmf = np.array([[np.exp(-x) * x ** i / factorial(i) for i in k] for x in lam])
+    expected = (pmf * (k + 1)).sum(axis=1) / pmf.sum(axis=1)
+    np.testing.assert_allclose(mean_units(lam, 1, 8), expected, rtol=1e-9)
+    assert mean_units(lam, 1, 8)[0] == 1.0
+    np.testing.assert_allclose(mean_units(lam, 8, 8), 8.0)
+
+
+def test_seasons_are_reversed_for_southern_warehouses():
+    table = _season_table(True)
+    half = table.shape[0] // 2
+    np.testing.assert_allclose(table[:, 1:].mean(axis=1), 1.0)
+    for name, code in _SEASON_CODES.items():
+        north, south = table[code, 1:], table[half + code, 1:]
+        shift = 6 if name in SEASONS_BY_HEMISPHERE else 0
+        np.testing.assert_allclose(south, np.roll(north, shift))
+    np.testing.assert_array_equal(_season_table(False), 1.0)
 
 
 @pytest.mark.parametrize("bad", [{"order_outcomes": {"on_time": 0.9, "late": 0.2}},

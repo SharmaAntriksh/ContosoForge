@@ -132,16 +132,16 @@ def get_models_form():
             ylf.get("factor_values", None) or ylf.get("values", [])
         ),
         # Quantity
-        "qtyLambda": float(qty.get("base_poisson_lambda", 1.7)),
+        "qtyLambda": float(qty.get("base_poisson_lambda", 1.6)),
         "qtyMin": int(qty.get("min_qty", 1)),
         "qtyMax": int(qty.get("max_qty", 8)),
         "qtyMonthly": list(qty.get("monthly_factors", [1.0] * 12)),
         "qtyNoise": float(qty.get("noise_sigma", 0.12)),
         # Pricing -- inflation
-        "inflationRate": float(inf.get("annual_rate", 0.05)),
-        "inflationVolatility": float(inf.get("month_volatility_sigma", 0.012)),
-        "inflationClipMin": float((inf.get("factor_clip") or [1.0, 1.3])[0]),
-        "inflationClipMax": float((inf.get("factor_clip") or [1.0, 1.3])[1]),
+        "inflationRate": float(inf.get("annual_rate", 0.03)),
+        "inflationVolatility": float(inf.get("month_volatility_sigma", 0.008)),
+        "inflationClipMin": float((inf.get("factor_clip") or [1.0, 3.0])[0]),
+        "inflationClipMax": float((inf.get("factor_clip") or [1.0, 3.0])[1]),
         # Pricing -- markdown
         "markdownEnabled": bool(mkd.get("enabled", True)),
         "markdownMaxPct": float(mkd.get("max_pct_of_price", 0.50)),
@@ -230,7 +230,7 @@ def update_models_form(body: ConfigUpdate):
             if "inflationRate" in v: m["pricing"]["inflation"]["annual_rate"] = _form_number(v, "inflationRate", float)
             if "inflationVolatility" in v: m["pricing"]["inflation"]["month_volatility_sigma"] = _form_number(v, "inflationVolatility", float)
             if "inflationClipMin" in v or "inflationClipMax" in v:
-                clip = m["pricing"]["inflation"].get("factor_clip", [1.0, 1.3])
+                clip = m["pricing"]["inflation"].get("factor_clip", [1.0, 3.0])
                 if "inflationClipMin" in v: clip[0] = _form_number(v, "inflationClipMin", float)
                 if "inflationClipMax" in v: clip[1] = _form_number(v, "inflationClipMax", float)
                 m["pricing"]["inflation"]["factor_clip"] = clip

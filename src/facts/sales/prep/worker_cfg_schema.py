@@ -13,7 +13,7 @@ converts them back.  Types here reflect the *logical* contract
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import Any, Dict, List, Optional, Required, TypedDict, Union
+from typing import Any, Dict, List, Optional, Required, Tuple, TypedDict, Union
 
 import numpy as np
 
@@ -29,8 +29,6 @@ class SalesWorkerCfg(TypedDict, total=False):
 
     # -- Product dimension ---------------------------------------------------
     product_np: Required[np.ndarray]
-    product_brand_key: Optional[np.ndarray]
-    brand_names: Optional[np.ndarray]
     product_category_id_by_pool: Optional[np.ndarray]
     product_brand_id_by_pool: Optional[np.ndarray]
     product_color_id_by_pool: Optional[np.ndarray]
@@ -41,10 +39,21 @@ class SalesWorkerCfg(TypedDict, total=False):
     product_seasonality: Optional[np.ndarray]
     product_return_risk_by_key: Optional[np.ndarray]
     product_defect_risk_by_key: Optional[np.ndarray]
-    product_price_score: Optional[np.ndarray]
+    product_target_gender: Optional[np.ndarray]
+    product_delivery_kind: Optional[np.ndarray]
+    product_subcat_pos: np.ndarray
+    product_base_weight: np.ndarray
+    product_extra_units: np.ndarray
+    product_price_rank: np.ndarray
     product_category_key: Optional[np.ndarray]
-    product_subcat_key: Optional[np.ndarray]
     product_channel_eligible: Optional[np.ndarray]
+
+    # -- Subcategories (aligned with product_subcat_pos) ----------------------
+    subcat_cycle_months: np.ndarray
+    subcat_repeat: np.ndarray
+    subcat_price_level: np.ndarray
+    subcat_category: np.ndarray
+    subcat_companions: np.ndarray
 
     # -- Store dimension -----------------------------------------------------
     store_keys: Required[np.ndarray]
@@ -56,7 +65,12 @@ class SalesWorkerCfg(TypedDict, total=False):
     store_reno_end_day: Optional[np.ndarray]
     store_demand_weight: Optional[np.ndarray]
     store_to_geo: Optional[Dict[int, int]]
-    store_type_map: Optional[Dict[int, str]]
+    store_home_weight: np.ndarray      # [GeographyKey, store]: stores people use at home
+    store_backup_weight: np.ndarray    # [GeographyKey, store]: when none of those is open
+    geo_is_south: np.ndarray
+    store_is_south: np.ndarray
+    store_is_online: np.ndarray
+    store_carries_subcat: Any          # bool [StoreKey, subcategory], SHM descriptor; absent = all
 
     # -- Promotion dimension -------------------------------------------------
     promo_keys_all: Required[np.ndarray]
@@ -90,6 +104,9 @@ class SalesWorkerCfg(TypedDict, total=False):
     customer_first_eff_start_by_key: Optional[np.ndarray]
     customer_last_eff_end_by_key: Optional[np.ndarray]
     customer_loyalty_tier_by_key: Optional[np.ndarray]
+    customer_gender_code_by_key: np.ndarray
+    customer_digital_access_by_key: Optional[np.ndarray]
+    digital_access_shares: Tuple[float, float]
     customer_income_score_by_key: Optional[np.ndarray]
     customer_is_organization_by_key: Optional[np.ndarray]
     customer_org_scale_score_by_key: Optional[np.ndarray]
@@ -107,7 +124,6 @@ class SalesWorkerCfg(TypedDict, total=False):
     geo_to_currency: Optional[Dict[int, int]]
     geo_to_country_id: Optional[np.ndarray]
     store_to_country_id: Optional[np.ndarray]
-    country_to_store_keys: Optional[List[np.ndarray]]
 
     # -- Date / time ---------------------------------------------------------
     date_pool: Required[np.ndarray]
@@ -180,11 +196,6 @@ class SalesWorkerCfg(TypedDict, total=False):
     customer_scd2_geography: Optional[np.ndarray]
     cust_key_to_pool_idx: Optional[np.ndarray]
 
-    # -- Assortment (post-construction) --------------------------------------
-    assortment: Optional[dict]
-    _assortment_subcat_matrix: Any   # ndarray or SHM descriptor
-    _assortment_unique_subcats: Any  # ndarray or SHM descriptor
-
     # -- Budget (post-construction) ------------------------------------------
     budget_enabled: bool
     budget_store_to_country: Optional[np.ndarray]
@@ -201,11 +212,8 @@ class SalesWorkerCfg(TypedDict, total=False):
     complaints_enabled: bool
 
     # -- Pre-built derived structures (post-construction, SHM descriptors) ---
-    _brand_flat_idx: Any
-    _brand_flat_offsets: Any
     _prebuilt_salesperson_effective_by_store: Optional[dict]
     _prebuilt_salesperson_global_pool: Optional[np.ndarray]
-    _prebuilt_brand_prob_by_month: Any
 
 
 # Fields the coordinator moves into OS shared memory before spawning the pool
@@ -215,11 +223,10 @@ class SalesWorkerCfg(TypedDict, total=False):
 # for "which worker_cfg fields are broadcast" rather than a list hand-maintained
 # in generate_sales_fact. Small arrays / None pass through untouched, and key
 # order is irrelevant (each field maps to its own uniquely-named block). This is
-# the BASE broadcast only; the derived prebuilds (_brand_flat_*, _assortment_*,
+# the BASE broadcast only; the derived prebuilds (store_carries_subcat,
 # _prebuilt_*) publish their own blocks inside _prebuild_shared_structures.
 SHARED_FIELDS: List[str] = [
     "product_np",
-    "product_brand_key",
     "product_category_id_by_pool",
     "product_brand_id_by_pool",
     "product_color_id_by_pool",
@@ -245,11 +252,19 @@ SHARED_FIELDS: List[str] = [
     "customer_org_scale_score_by_key",
     "customer_org_procurement_score_by_key",
     "customer_org_preferred_category_mask_by_key",
-    "product_subcat_key",
     "product_popularity",
     "product_return_risk_by_key",
     "product_defect_risk_by_key",
-    "product_price_score",
+    "customer_gender_code_by_key",
+    "customer_digital_access_by_key",
+    "product_target_gender",
+    "product_delivery_kind",
+    "product_subcat_pos",
+    "product_base_weight",
+    "product_extra_units",
+    "product_price_rank",
+    "store_home_weight",
+    "store_backup_weight",
     "product_category_key",
     "date_pool",
     "date_prob",

@@ -125,7 +125,7 @@ def test_tier5_distributions_recorded(expectation):
 @pytest.mark.parametrize("index", range(6))
 def test_tier5_acceptance(expectation, index):
     """3b: coverage and stockout spreads no wider than the retired legacy model.
-    4b: discount-rate spread at least half of legacy while the within-run year
+    4b: relative discount-rate spread at least half of legacy while the within-run year
     range falls."""
     check = tier5_checks(expectation)[index]
     assert check["ok"], f"{check['check']}: {check['value']:.4g}, legacy {check['legacy']:.4g}"

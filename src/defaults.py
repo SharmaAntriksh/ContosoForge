@@ -10,7 +10,7 @@ inline — changing a value here changes generation output.
 from __future__ import annotations
 
 from datetime import date
-from typing import Dict, List, NamedTuple, Tuple
+from typing import Any, Dict, List, NamedTuple, Tuple
 
 import numpy as np
 import pandas as pd
@@ -1096,16 +1096,268 @@ CURRENCY_DECIMAL_PLACES_DEFAULT = 2
 # Below this pair count, run single-process (overhead of spawning isn't worth it)
 INVENTORY_PARALLEL_THRESHOLD = 50_000
 
-# Seasonality boost by SeasonalityProfile: calendar month -> additive lift on a
-# base of 1. Sales weights product picks with it; the demand-driven inventory
-# model normalizes it to a yearly mean of 1 and applies it to its forecasts.
-SEASONALITY_SALES_BOOST: Dict[str, Dict[int, float]] = {
-    "Holiday":      {11: 0.8, 12: 1.0, 1: 0.3, 10: 0.4},
-    "Winter":       {11: 0.5, 12: 0.5, 1: 0.5, 2: 0.4},
-    "Summer":       {6: 0.5, 7: 0.5, 8: 0.4, 5: 0.3},
-    "BackToSchool": {7: 0.4, 8: 0.7, 9: 0.4},
-    "Spring":       {3: 0.4, 4: 0.5, 5: 0.4},
+# Demand by SeasonalityProfile: January to December, relative to a normal month.
+# Sales weights product picks with it, and the demand-driven inventory model
+# applies it to its forecasts.
+SEASONALITY_MONTH_FACTORS: Dict[str, List[float]] = {
+    "Holiday":      [0.70, 0.75, 0.75, 0.75, 0.75, 0.75, 0.75, 0.75, 0.85, 1.10, 2.00, 2.60],
+    "Winter":       [1.75, 1.35, 0.85, 0.50, 0.35, 0.30, 0.30, 0.45, 0.95, 1.50, 1.90, 1.90],
+    "Summer":       [0.30, 0.40, 0.70, 1.15, 1.60, 1.95, 2.00, 1.55, 0.80, 0.45, 0.30, 0.35],
+    "BackToSchool": [0.95, 0.75, 0.70, 0.70, 0.70, 0.80, 1.60, 2.60, 1.70, 0.80, 0.65, 0.65],
+    "Spring":       [0.65, 1.10, 1.70, 1.90, 1.60, 0.90, 0.70, 0.65, 0.75, 0.70, 0.65, 0.65],
 }
+# Seasons that follow the weather or the school year: six months later in the
+# southern hemisphere. Holiday follows the calendar everywhere.
+SEASONS_BY_HEMISPHERE: Tuple[str, ...] = ("Winter", "Summer", "BackToSchool", "Spring")
+
+
+# =================================================================
+#  SHOPPING BEHAVIOR (how people buy each kind of product)
+# =================================================================
+
+# Kind of product -> how it is bought:
+#   extra_units: units on top of the first one on a line, on average
+#   repeat: how often someone who buys this kind again takes one of their usual products
+#   range: how early each store type lists it. A store carries the subcategories
+#     with the highest values, up to its share in stores.assortment.coverage.
+SHOPPING_KINDS: Dict[str, Dict[str, Any]] = {
+    "staple":     {"extra_units": 1.60, "repeat": 0.55,
+                   "range": {"Convenience": 1.00, "Supermarket": 1.00, "Hypermarket": 1.00}},
+    "consumable": {"extra_units": 0.80, "repeat": 0.45,
+                   "range": {"Convenience": 0.85, "Supermarket": 0.95, "Hypermarket": 1.00}},
+    "small":      {"extra_units": 0.40, "repeat": 0.0,
+                   "range": {"Convenience": 0.40, "Supermarket": 0.70, "Hypermarket": 0.90}},
+    "apparel":    {"extra_units": 0.30, "repeat": 0.0,
+                   "range": {"Convenience": 0.00, "Supermarket": 0.65, "Hypermarket": 0.95}},
+    "device":     {"extra_units": 0.05, "repeat": 0.0,
+                   "range": {"Convenience": 0.10, "Supermarket": 0.35, "Hypermarket": 0.75}},
+    "download":   {"extra_units": 0.05, "repeat": 0.0,      # only sold through online channels
+                   "range": {"Convenience": 0.30, "Supermarket": 0.80, "Hypermarket": 0.90}},
+    "large":      {"extra_units": 0.02, "repeat": 0.0,
+                   "range": {"Convenience": -1.0, "Supermarket": 0.00, "Hypermarket": 0.65}},
+}
+SHOPPING_KIND_DEFAULT = "small"
+# models.quantity.base_poisson_lambda sets the extra units of everyday goods; the
+# other kinds keep their proportion to them.
+EVERYDAY_EXTRA_UNITS: float = SHOPPING_KINDS["staple"]["extra_units"]
+
+# Share of all subcategories that a store of each type carries.
+ASSORTMENT_COVERAGE: Dict[str, float] = {
+    "Online": 1.0,
+    "Hypermarket": 0.85,
+    "Supermarket": 0.50,
+    "Convenience": 0.25,
+}
+
+# Subcategory -> (kind, share of order lines in percent, months until a person
+# replaces it; 0 = bought whenever needed). Shares are relative, so a smaller
+# catalog keeps the proportions between the subcategories it has.
+SUBCATEGORY_SHOPPING: Dict[str, Tuple[str, float, int]] = {
+    # Audio
+    "MP4&MP3": ("device", 0.4, 36),
+    "Recorder": ("device", 0.2, 60),
+    "Radio": ("device", 0.3, 60),
+    "Recording Pen": ("device", 0.2, 48),
+    "Headphones": ("device", 0.7, 24),
+    "Bluetooth Headphones": ("device", 1.2, 24),
+    "Speakers": ("device", 0.6, 48),
+    "Audio Accessories": ("small", 0.9, 0),
+    # TV and Video
+    "Televisions": ("large", 0.9, 60),
+    "VCD & DVD": ("device", 0.3, 60),
+    "Home Theater System": ("large", 0.5, 72),
+    "Car Video": ("device", 0.3, 60),
+    "TV & Video Accessories": ("small", 1.0, 0),
+    # Computers
+    "Laptops": ("device", 1.2, 36),
+    "Netbooks": ("device", 0.3, 36),
+    "Desktops": ("device", 0.4, 48),
+    "Monitors": ("device", 0.7, 48),
+    "Projectors & Screens": ("device", 0.2, 72),
+    "Printers, Scanners & Fax": ("device", 0.6, 48),
+    "Computer Setup & Service": ("device", 0.4, 12),
+    "Computers Accessories": ("small", 3.0, 0),
+    # Cameras and camcorders
+    "Digital Cameras": ("device", 0.5, 48),
+    "Digital SLR Cameras": ("device", 0.3, 60),
+    "Film Cameras": ("device", 0.2, 60),
+    "Camcorders": ("device", 0.3, 60),
+    "Cameras & Camcorders Accessories": ("small", 0.7, 0),
+    # Cell phones
+    "Home & Office Phones": ("device", 0.4, 48),
+    "Touch Screen Phones": ("device", 0.9, 24),
+    "Smart phones & PDAs": ("device", 1.2, 24),
+    "Cell phones Accessories": ("small", 1.6, 0),
+    # Music, Movies and Audio Books
+    "Music CD": ("small", 1.0, 0),
+    "Movie DVD": ("small", 1.4, 0),
+    "Audio Books": ("small", 0.7, 0),
+    # Games and Toys
+    "Boxed Games": ("small", 1.5, 0),
+    "Download Games": ("download", 1.6, 0),
+    "Games Accessories": ("small", 1.4, 0),
+    # Home Appliances
+    "Washers & Dryers": ("large", 0.35, 96),
+    "Refrigerators": ("large", 0.4, 96),
+    "Microwaves": ("large", 0.5, 72),
+    "Water Heaters": ("large", 0.15, 120),
+    "Coffee Machines": ("device", 0.6, 48),
+    "Lamps": ("small", 1.0, 0),
+    "Air Conditioners": ("large", 0.3, 96),
+    "Fans": ("device", 0.7, 36),
+    # Clothing & Apparel
+    "T-Shirts & Tops": ("apparel", 4.5, 0),
+    "Pants & Jeans": ("apparel", 3.0, 0),
+    "Jackets & Coats": ("apparel", 1.8, 0),
+    "Dresses & Skirts": ("apparel", 2.0, 0),
+    "Activewear": ("apparel", 2.5, 0),
+    "Footwear": ("apparel", 2.8, 0),
+    "Fashion Accessories": ("apparel", 2.4, 0),
+    # Food & Beverage
+    "Snacks & Confectionery": ("staple", 3.4, 0),
+    "Beverages": ("staple", 3.6, 0),
+    "Coffee & Tea": ("staple", 2.6, 0),
+    "Canned & Packaged Goods": ("staple", 3.0, 0),
+    "Condiments & Sauces": ("staple", 1.9, 0),
+    "Frozen Foods": ("staple", 2.5, 0),
+    # Health & Beauty
+    "Skincare": ("consumable", 2.3, 0),
+    "Haircare": ("consumable", 2.4, 0),
+    "Vitamins & Supplements": ("consumable", 1.8, 0),
+    "Fragrances": ("consumable", 0.9, 0),
+    "Oral Care": ("consumable", 2.1, 0),
+    # Home & Furniture
+    "Living Room Furniture": ("large", 0.5, 84),
+    "Bedroom Furniture": ("large", 0.4, 96),
+    "Office Furniture": ("large", 0.4, 84),
+    "Rugs & Carpets": ("large", 0.5, 60),
+    "Home Décor": ("small", 1.9, 0),
+    # Sports & Outdoors
+    "Fitness Equipment": ("large", 0.6, 60),
+    "Camping & Hiking": ("small", 1.0, 0),
+    "Cycling": ("small", 0.9, 0),
+    "Water Sports": ("small", 0.8, 0),
+    "Team Sports": ("small", 1.2, 0),
+    # Office & Stationery
+    "Paper & Notebooks": ("consumable", 2.6, 0),
+    "Writing Instruments": ("consumable", 2.2, 0),
+    "Desk Organizers": ("small", 0.8, 0),
+    "Bags & Cases": ("apparel", 1.3, 0),
+    # Garden & Outdoor Living
+    "Power Tools": ("device", 0.7, 48),
+    "Hand Tools": ("small", 1.1, 0),
+    "Outdoor Furniture": ("large", 0.35, 72),
+    "Grills & BBQ": ("large", 0.3, 60),
+    "Garden Care": ("small", 1.4, 0),
+    # Automotive
+    "Car Care & Cleaning": ("consumable", 1.2, 0),
+    "Interior Accessories": ("small", 0.8, 0),
+    "Car Electronics": ("device", 0.4, 48),
+    "Tires & Parts": ("small", 0.9, 0),
+}
+
+# Subcategories that people buy together. The first product of an order decides
+# which groups the next ones come from.
+BASKET_GROUPS: Dict[str, Tuple[str, ...]] = {
+    "computer": (
+        "Laptops", "Netbooks", "Desktops", "Monitors", "Printers, Scanners & Fax",
+        "Computer Setup & Service", "Computers Accessories",
+    ),
+    "home office": (
+        "Office Furniture", "Desk Organizers", "Paper & Notebooks", "Writing Instruments",
+        "Printers, Scanners & Fax", "Monitors", "Projectors & Screens", "Home & Office Phones",
+    ),
+    "school": ("Paper & Notebooks", "Writing Instruments", "Desk Organizers", "Bags & Cases"),
+    "phone": (
+        "Touch Screen Phones", "Smart phones & PDAs", "Cell phones Accessories",
+        "Bluetooth Headphones",
+    ),
+    "music": (
+        "MP4&MP3", "Recorder", "Radio", "Recording Pen", "Headphones", "Bluetooth Headphones",
+        "Speakers", "Audio Accessories", "Music CD", "Audio Books",
+    ),
+    "home cinema": (
+        "Televisions", "VCD & DVD", "Home Theater System", "TV & Video Accessories",
+        "Movie DVD", "Projectors & Screens", "Speakers",
+    ),
+    "photo": (
+        "Digital Cameras", "Digital SLR Cameras", "Film Cameras", "Camcorders",
+        "Cameras & Camcorders Accessories",
+    ),
+    "gaming": ("Boxed Games", "Download Games", "Games Accessories"),
+    "evening in": ("Music CD", "Movie DVD", "Audio Books", "Boxed Games", "Snacks & Confectionery"),
+    "kitchen": ("Refrigerators", "Microwaves", "Coffee Machines"),
+    "coffee": ("Coffee Machines", "Coffee & Tea", "Snacks & Confectionery"),
+    "laundry and water": ("Washers & Dryers", "Water Heaters"),
+    "cooling": ("Air Conditioners", "Fans"),
+    "groceries": (
+        "Snacks & Confectionery", "Beverages", "Coffee & Tea", "Canned & Packaged Goods",
+        "Condiments & Sauces", "Frozen Foods",
+    ),
+    "body care": (
+        "Skincare", "Haircare", "Vitamins & Supplements", "Fragrances", "Oral Care",
+    ),
+    "clothes": (
+        "T-Shirts & Tops", "Pants & Jeans", "Jackets & Coats", "Dresses & Skirts",
+        "Activewear", "Footwear", "Fashion Accessories",
+    ),
+    "sport": (
+        "Fitness Equipment", "Activewear", "Footwear", "Team Sports", "Cycling",
+    ),
+    "outdoors": ("Camping & Hiking", "Water Sports", "Cycling", "Jackets & Coats"),
+    "furnishing": (
+        "Living Room Furniture", "Bedroom Furniture", "Rugs & Carpets", "Home Décor", "Lamps",
+    ),
+    "garden": ("Outdoor Furniture", "Grills & BBQ", "Garden Care", "Hand Tools"),
+    "tools": ("Power Tools", "Hand Tools", "Garden Care"),
+    "car": (
+        "Car Care & Cleaning", "Interior Accessories", "Car Electronics", "Tires & Parts",
+        "Car Video",
+    ),
+}
+
+# How much steeper sales are than PopularityScore: a product with twice the
+# score of another one sells 2 ** exponent times as much.
+POPULARITY_SALES_EXPONENT: float = 2.5
+
+# Preference for products made for a gender (ProductProfile.TargetGender). Both
+# genders still buy across, for family and as gifts.
+GENDER_PREFERENCE: Dict[str, float] = {"own": 1.7, "other": 0.3}
+
+# Months between two price changes of a product -> share of products.
+PRICE_CHANGE_INTERVALS: Dict[int, float] = {12: 0.65, 6: 0.35}
+
+# Shipping classes that are delivered to the home, also when bought in a store.
+HOME_DELIVERY_SHIPPING_CLASSES: Tuple[str, ...] = ("Freight", "Oversize")
+
+# Shipping class of downloads: delivered at once, through every channel.
+DOWNLOAD_SHIPPING_CLASS = "Digital"
+
+# Channels where the customer takes the purchase along at once.
+TAKE_AWAY_CHANNELS: Tuple[int, ...] = (1, 10)
+
+# Channel of purchases in a store.
+STORE_CHANNEL: int = 1
+
+# Channels that need an online account (Online, Web, MobileApp), and the one
+# that also needs the app.
+ACCOUNT_CHANNELS: Tuple[int, ...] = (2, 6, 7)
+APP_CHANNEL: int = 7
+
+# How often a customer goes to the first, second and third usual store. The
+# rest of the visits goes to any store within reach.
+USUAL_STORE_SHARES: Tuple[float, ...] = (0.66, 0.20, 0.09)
+
+# Share of shopping days that a person spends abroad.
+TRIP_SHARE: float = 0.015
+
+# Share of a seasonal subcategory that follows its season. The rest sells all year.
+SEASONAL_PRODUCT_SHARES: Dict[str, float] = {
+    "Winter": 0.85, "Summer": 0.85, "BackToSchool": 0.60, "Holiday": 0.60,
+}
+
+# Share of the other products that people mostly buy as gifts at the end of the year.
+GIFT_PRODUCT_SHARE: float = 0.12
 
 # Below this customer count, customer generation stays single-process
 CUSTOMER_PARALLEL_THRESHOLD = 200_000
@@ -1366,12 +1618,13 @@ NS_PER_DAY: int = 86_400_000_000_000
 #  (key, label, category, default_weight)
 # =================================================================
 
+RETURN_REASON_SHIPPING_DAMAGE_KEY = 2
 RETURN_REASON_LATE_DELIVERY_KEY = 6
 RETURN_REASON_OTHER_KEY = 8
 
 RETURN_REASONS: tuple[tuple[int, str, str, float], ...] = (
     (1, "Defective",            "Quality",     0.20),
-    (2, "Damaged in shipping",  "Logistics",   0.12),
+    (RETURN_REASON_SHIPPING_DAMAGE_KEY, "Damaged in shipping", "Logistics", 0.12),
     (3, "Wrong item",           "Fulfillment", 0.14),
     (4, "Not as described",     "Customer",    0.10),
     (5, "No longer needed",     "Customer",    0.14),

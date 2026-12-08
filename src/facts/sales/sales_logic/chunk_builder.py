@@ -9,10 +9,12 @@ Adding columns:
 
 from __future__ import annotations
 
+from dataclasses import replace
+from functools import partial
+
 import numpy as np
 import pyarrow as pa
 
-from src.defaults import SEASONALITY_SALES_BOOST
 from src.exceptions import SalesError
 from src.utils.hashing import hash_u01
 from src.utils.logging_utils import warn
@@ -28,11 +30,18 @@ from .core import (
     compute_dates,
     compute_prices,
 )
-from .core.basket import apply_basket_theme, reset_basket_cache
-from .columns import build_extra_columns, SALES_CHANNEL_CORE_KEYS, _CHANNEL_SALT
+from .core.product_choice import (
+    Buyers,
+    ProductTables,
+    choose_needs,
+    choose_products,
+    season_factors,
+)
+from .core.delivery import handed_over_at_once
+from .core.store_choice import choose_channels, choose_stores, geography_on_date
+from .columns import build_extra_columns, _CHANNEL_SALT
 from .eligibility import EligibilityWindow
 from .plan_math import chunk_month_band, month_offsets_int
-from .weights import cdf_from_probs, normalize_prob, pick_from_cdf, weighted_pick_indices
 
 
 def _drop_orphan_employee_key_rows(cols: dict, n_rows: int, m_offset: int) -> int:
@@ -168,45 +177,37 @@ class _WorkerCaches:
     """Worker-lifetime scratch for the chunk builder, grouped under one lifecycle.
 
     Every entry is a deterministic function of worker-bound constants (the
-    lifecycle arrays, store assortment, brand buckets, product weights, run seed),
+    lifecycle arrays, product weights, run seed),
     so a worker builds each at most once and reuses it across all the chunks it
     processes. ``reset()`` clears every field and runs once per worker init — now
-    including ``brand_flat`` and ``delta_pcols``, which previously had no reset
+    including ``delta_pcols``, which previously had no reset
     path and could serve stale state to a reused (in-process / web-server) worker.
 
     Fields:
-    - ``cdf``: weighted product-sampling CDFs, keyed by (pool, brand_or_merged,
-      month). Intersections + CDFs depend only on store assortment / brand
-      buckets / product weights.
+    - ``products``: the product-choice tables. They hold the product weights and
+      contexts of one month (January differs between years) and are rebuilt when
+      the month changes.
     - ``eligible``: per-month eligible customer row indices, keyed by month count
       ``T``. The eligibility predicate depends only on the (worker-invariant)
       lifecycle arrays; the discovery schedule does NOT enter it, so caching by
       ``T`` alone is safe.
-    - ``prodweight``: per-relative-month product weights. Temporal category,
-      brand, and color factors make calendar month alone an incomplete key.
     - ``month_pool``: per-month distinct-customer ``(pool, cdf)``, keyed by month
       offset alone (per CLAUDE.md gotcha #27, ``m`` fully determines the value
       given the worker-constant inputs).
-    - ``brand_flat_ref`` / ``brand_flat_data``: flat brand-index + offsets, guarded
-      by an identity check against the source ``brand_to_rows``.
     - ``delta_pcols``: the Delta partition-column set read once from State.
     """
 
     __slots__ = (
-        "cdf", "eligible", "prodweight", "month_pool",
-        "brand_flat_ref", "brand_flat_data", "delta_pcols",
+        "products", "eligible", "month_pool", "delta_pcols",
     )
 
     def __init__(self) -> None:
         self.reset()
 
     def reset(self) -> None:
-        self.cdf: dict = {}
+        self.products: ProductTables | None = None
         self.eligible: dict = {}
-        self.prodweight: dict = {}
         self.month_pool: dict = {}
-        self.brand_flat_ref = None
-        self.brand_flat_data = None
         self.delta_pcols = None
 
 
@@ -216,7 +217,6 @@ _CACHES = _WorkerCaches()
 def reset_worker_caches() -> None:
     """Clear every worker-lifetime chunk-builder cache (called once per worker init)."""
     _CACHES.reset()
-    reset_basket_cache()
 
 
 # Backwards-compatible alias for the previous (narrower) name.
@@ -298,80 +298,8 @@ def _get_month_pool(
     return pool, cdf
 
 
-def _get_brand_flat_cache(brand_to_rows: list, B: int) -> tuple:
-    """Return (flat_idx, offsets) for brand_to_rows, caching across calls."""
-    if _CACHES.brand_flat_ref is brand_to_rows and _CACHES.brand_flat_data is not None:
-        return _CACHES.brand_flat_data
-
-    flat_parts = []
-    lengths = np.zeros(B, dtype=np.int64)
-    for b, bucket in enumerate(brand_to_rows):
-        if bucket is not None and len(bucket) > 0:
-            flat_parts.append(np.asarray(bucket, dtype=np.int32))
-            lengths[b] = len(bucket)
-    offsets = np.zeros(B + 1, dtype="int64")
-    np.cumsum(lengths, out=offsets[1:])
-    flat_idx = np.concatenate(flat_parts) if flat_parts else np.empty(0, dtype=np.int32)
-    _CACHES.brand_flat_ref = brand_to_rows
-    _CACHES.brand_flat_data = (flat_idx, offsets)
-    return flat_idx, offsets
-
-
-def _get_brand_probs(m_offset: int, B: int) -> np.ndarray | None:
-    """Return normalized brand probability vector for month *m_offset*, or None."""
-    bp = getattr(State, "brand_prob_by_month", None)
-    if bp is not None:
-        bp = np.asarray(bp, dtype="float64")
-        cand = bp[int(m_offset) % bp.shape[0]] if bp.ndim > 1 else bp
-        probs = normalize_prob(cand, on_zero="none")
-        if probs is not None and int(probs.size) == B:
-            return probs
-    return None
-
-
-# Counter-based product-sampling salts. Each per-line product draw is a pure
-# hash of the line's (OrderNumber, OrderLineNumber) entity key instead of a
-# sequential chunk-RNG draw, so a line's sampled product is a function of its
-# identity alone -- independent of chunk_size, worker count, group-iteration
-# order, or any other stage's draw count. Three distinct salts give the brand
-# choice, the within-brand / within-pool product pick, and the uniform-catalog
-# fallback three independent uniforms off the same key.
-_PRODUCT_BRAND_SALT = np.uint64(0x9D0DC0DE00000001)
-_PRODUCT_PICK_SALT = np.uint64(0x9D0DC0DE00000002)
-_PRODUCT_FALLBACK_SALT = np.uint64(0x9D0DC0DE00000003)
 _SEGMENT_CHANNEL_ROUTE_SALT = np.uint64(0x5E6D3E1700000001)
 _SEGMENT_CHANNEL_SPLIT_SALT = np.uint64(0x5E6D3E1700000002)
-_SEGMENT_PRODUCT_CANDIDATE_SALT = np.uint64(0x5E6D3E1700000003)
-_SEGMENT_PRODUCT_SWITCH_SALT = np.uint64(0x5E6D3E1700000004)
-_PRODUCT_ELIGIBILITY_SALT = np.uint64(0x5E6D3E1700000100)
-
-
-def _line_uniform(rng, salt, order_numbers, line_numbers, count, idx=None):
-    """Per-line uniform in ``[0, 1)`` for one product-sampling draw.
-
-    Counter-based off the line entity key ``(OrderNumber, OrderLineNumber)`` when
-    order identifiers exist, so the value is a pure function of the line's
-    identity (independent of chunk_size, worker count, and group-iteration
-    order). Without a line key (direct helper calls) it falls back to a
-    sequential chunk-RNG draw. ``idx`` selects a subset of the line
-    positions (for group-wise sampling); ``count`` is the number of draws and
-    must equal ``len(idx)`` when ``idx`` is given.
-    """
-    if order_numbers is not None and line_numbers is not None:
-        if idx is None:
-            return hash_u01(salt, order_numbers, line_numbers)
-        return hash_u01(salt, order_numbers[idx], line_numbers[idx])
-    return rng.random(count)
-
-
-def _uniform_index(u, k):
-    """Map uniforms ``u`` in ``[0, 1)`` to integer indices in ``[0, k)``.
-
-    The counter-based counterpart of ``rng.integers(0, k)``. ``k`` may be a
-    scalar (uniform over a fixed range) or a per-element array of bucket sizes.
-    """
-    idx = (np.asarray(u, dtype=np.float64) * k).astype(np.int64)
-    return np.minimum(idx, np.asarray(k, dtype=np.int64) - 1)
 
 
 def _dense_lookup(lut, keys, default=0.0):
@@ -445,109 +373,11 @@ def _apply_organization_channel_routing(
     return _channel
 
 
-def _apply_segment_product_preferences(
-    rng,
-    prod_idx,
-    customer_keys,
-    product_weight,
-    *,
-    order_numbers,
-    line_numbers,
-    income_strength,
-    organization_category_strength,
-):
-    """Use a deterministic candidate tournament for segment preferences.
-
-    Income pulls individuals modestly toward similarly ranked catalog prices.
-    Organization industries use explicit, interpretable product-category
-    affinities. Only a better candidate can replace the baseline choice, and the
-    switch probability rises smoothly with score advantage, preserving
-    substantial segment overlap.
-    """
-    _price_score = getattr(State, "product_price_score", None)
-    if _price_score is None or len(prod_idx) == 0:
-        return prod_idx
-    _income_lut = getattr(State, "customer_income_score_by_key", None)
-    _org_lut = getattr(State, "customer_is_organization_by_key", None)
-    _category_mask_lut = getattr(
-        State, "customer_org_preferred_category_mask_by_key", None,
-    )
-    _product_category = getattr(State, "product_category_key", None)
-    if income_strength <= 0.0 and (
-        organization_category_strength <= 0.0 or _product_category is None
-    ):
-        return prod_idx
-
-    _n = len(prod_idx)
-    if product_weight is not None and float(np.asarray(product_weight).sum()) > 1e-12:
-        _candidate_cdf = cdf_from_probs(
-            np.asarray(product_weight, dtype=np.float64)
-            / float(np.asarray(product_weight, dtype=np.float64).sum())
-        )
-        _candidate_u = _line_uniform(
-            rng, _SEGMENT_PRODUCT_CANDIDATE_SALT,
-            order_numbers, line_numbers, _n,
-        )
-        _candidate = pick_from_cdf(_candidate_cdf, _candidate_u).astype(np.int32)
-    else:
-        _candidate_u = _line_uniform(
-            rng, _SEGMENT_PRODUCT_CANDIDATE_SALT,
-            order_numbers, line_numbers, _n,
-        )
-        _candidate = _uniform_index(_candidate_u, len(_price_score)).astype(np.int32)
-
-    _cust = np.asarray(customer_keys, dtype=np.int32)
-    _income = _dense_lookup(_income_lut, _cust, 0.0).astype(np.float64)
-    _is_org = _dense_lookup(_org_lut, _cust, 0).astype(bool)
-    _price_score = np.asarray(_price_score, dtype=np.float64)
-    _current_score = float(income_strength) * _income * _price_score[prod_idx]
-    _candidate_score = float(income_strength) * _income * _price_score[_candidate]
-
-    if (
-        organization_category_strength > 0.0
-        and _product_category is not None
-        and _category_mask_lut is not None
-    ):
-        _preferred_mask = _dense_lookup(
-            _category_mask_lut, _cust, 0,
-        ).astype(np.uint32)
-        _has_preference = _is_org & (_preferred_mask != 0)
-        _product_category = np.asarray(_product_category, dtype=np.int64)
-
-        def _category_matches(_row_idx):
-            _category = _product_category[_row_idx]
-            _valid = (_category >= 1) & (_category <= 32)
-            _bit = np.zeros(len(_category), dtype=np.uint32)
-            _bit[_valid] = np.left_shift(
-                np.uint32(1), (_category[_valid] - 1).astype(np.uint32),
-            )
-            return (_preferred_mask & _bit) != 0
-
-        _current_match = _category_matches(prod_idx)
-        _candidate_match = _category_matches(_candidate)
-        _current_score += (
-            float(organization_category_strength) * _has_preference * _current_match
-        )
-        _candidate_score += (
-            float(organization_category_strength) * _has_preference * _candidate_match
-        )
-
-    _advantage = np.maximum(_candidate_score - _current_score, 0.0)
-    _switch_p = np.tanh(_advantage)
-    _switch_u = _line_uniform(
-        rng, _SEGMENT_PRODUCT_SWITCH_SALT,
-        order_numbers, line_numbers, _n,
-    )
-    _switch = _switch_u < _switch_p
-    if _switch.any():
-        _out = np.asarray(prod_idx, dtype=np.int32).copy()
-        _out[_switch] = _candidate[_switch]
-        return _out
-    return prod_idx
-
-
 def _organization_quantity_multiplier(customer_keys, organization_cfg):
-    """Build a deterministic per-line organization quantity multiplier."""
+    """How many times the units of a person each line holds: 1 for people, more for
+    companies, growing with their size."""
+    from ..sales_models.quantity_model import organization_times
+
     _out = np.ones(len(customer_keys), dtype=np.float64)
     if not organization_cfg or not organization_cfg.get("enabled", False):
         return _out
@@ -563,391 +393,33 @@ def _organization_quantity_multiplier(customer_keys, organization_cfg):
     _proc = _dense_lookup(
         getattr(State, "customer_org_procurement_score_by_key", None), _cust, 0.5,
     ).astype(np.float64)
-    _mult = np.full(
-        len(_cust), float(organization_cfg.get("quantity_multiplier", 1.0)),
-        dtype=np.float64,
-    )
-    _mult *= 1.0 + float(organization_cfg.get("company_scale_strength", 0.0)) * (_scale - 0.5)
-    _mult *= 1.0 + float(organization_cfg.get("procurement_strength", 0.0)) * (_proc - 0.5)
-    _out[_is_org] = np.clip(_mult[_is_org], 1.0, 4.0)
+    _out[_is_org] = organization_times(_scale[_is_org], _proc[_is_org], organization_cfg)
     return _out
 
 
-def _sample_product_row_indices(
-    rng: np.random.Generator,
-    n: int,
-    product_np: np.ndarray,
-    *,
-    m_offset: int,
-    enabled: bool,
-    product_weight: np.ndarray | None = None,
-    order_numbers: np.ndarray | None = None,
-    line_numbers: np.ndarray | None = None,
-) -> np.ndarray:
-    """
-    Return row indices into `product_np` for n orders.
-
-    Brand-first sampling is used iff:
-      - enabled == True (controlled by models_cfg.brand_popularity presence), AND
-      - State provides brand buckets and optionally per-month brand probabilities.
-
-    When product_weight is provided, within-brand selection is weighted by
-    popularity+seasonality instead of uniform.  If brand sampling is disabled,
-    product_weight is used directly for weighted global sampling.
-
-    Draws are counter-based: each line's brand choice, within-brand pick, and
-    uniform fallback are hashed on its ``(OrderNumber, OrderLineNumber)`` entity
-    key (``order_numbers``/``line_numbers``), so the sampled product is a pure
-    function of the line's identity. Without those keys (direct helper calls)
-    the draws fall back to the chunk RNG.
-
-    Safe fallback:
-      - If anything is missing/invalid -> uniform sampling over product_np.
-    """
-    n_int = int(n)
-    n_products = len(product_np)
-
-    if not enabled:
-        if product_weight is not None:
-            ws = float(product_weight.sum())
-            if ws > 1e-12:
-                u = _line_uniform(rng, _PRODUCT_PICK_SALT, order_numbers, line_numbers, n_int)
-                return pick_from_cdf(cdf_from_probs(product_weight / ws), u).astype("int32", copy=False)
-        u = _line_uniform(rng, _PRODUCT_PICK_SALT, order_numbers, line_numbers, n_int)
-        return _uniform_index(u, n_products).astype("int32", copy=False)
-
-    # Prefer "active" buckets if we're using active_product_np upstream.
-    if getattr(State, "active_product_np", None) is not None and product_np is State.active_product_np:
-        brand_to_rows = getattr(State, "active_brand_to_row_idx", None)
-        if brand_to_rows is None:
-            brand_to_rows = getattr(State, "brand_to_row_idx", None)
-    else:
-        brand_to_rows = getattr(State, "brand_to_row_idx", None)
-
-    if brand_to_rows is not None:
-        mx = -1
-        for b in brand_to_rows:
-            if b is not None and len(b) > 0:
-                mx = max(mx, int(np.max(b)))
-        if mx >= n_products:
-            import logging
-            logging.getLogger(__name__).warning(
-                "brand_to_row_idx max index (%d) >= n_products (%d); "
-                "falling back to uniform product sampling", mx, n_products,
-            )
-            brand_to_rows = None  # force uniform fallback
-
-    if brand_to_rows is None or len(brand_to_rows) == 0:
-        u = _line_uniform(rng, _PRODUCT_PICK_SALT, order_numbers, line_numbers, n_int)
-        return _uniform_index(u, n_products).astype("int32", copy=False)
-
-    B = int(len(brand_to_rows))
-    p = _get_brand_probs(m_offset, B)
-
-    # Fallback: equal probability across brands with at least 1 SKU
-    if p is None:
-        avail = np.asarray([len(x) > 0 for x in brand_to_rows], dtype="float64")
-        if float(avail.sum()) <= 0:
-            u = _line_uniform(rng, _PRODUCT_PICK_SALT, order_numbers, line_numbers, n_int)
-            return _uniform_index(u, n_products).astype("int32", copy=False)
-        p = avail / float(avail.sum())
-
-    u_brand = _line_uniform(rng, _PRODUCT_BRAND_SALT, order_numbers, line_numbers, n_int)
-    brand_ids = pick_from_cdf(cdf_from_probs(p), u_brand)
-
-    # Build flat index array + offsets once and cache at module level (deterministic
-    # per worker).  Avoids rebuilding from brand_to_rows (up to 300K brands) per call.
-    flat_idx, offsets = _get_brand_flat_cache(brand_to_rows, B)
-
-    if offsets[-1] == 0:
-        u = _line_uniform(rng, _PRODUCT_PICK_SALT, order_numbers, line_numbers, n_int)
-        return _uniform_index(u, n_products).astype("int32", copy=False)
-
-    # Vectorized sampling: for each order, pick a random offset within its brand's bucket
-    bucket_sizes = offsets[1:] - offsets[:-1]
-    sizes_per_order = bucket_sizes[brand_ids]
-
-    # Handle empty buckets (shouldn't happen given avail filter, but be safe)
-    empty_mask = sizes_per_order == 0
-    sizes_per_order[empty_mask] = 1  # temporary to avoid division by zero
-
-    # Within-brand weighted sampling when product_weight is available
-    if product_weight is not None:
-        out = np.empty(n_int, dtype=np.int32)
-        # Group orders by brand via argsort (avoids O(B×n) per-brand mask scans)
-        _brand_order = np.argsort(brand_ids, kind="stable")
-        _brand_counts = np.bincount(brand_ids, minlength=B)
-        _brand_starts = np.zeros(B + 1, dtype=np.int64)
-        np.cumsum(_brand_counts, out=_brand_starts[1:])
-
-        for b in range(B):
-            s, e = int(_brand_starts[b]), int(_brand_starts[b + 1])
-            cnt = e - s
-            if cnt == 0:
-                continue
-            orig_idx = _brand_order[s:e]
-            start, end = int(offsets[b]), int(offsets[b + 1])
-            if start == end:
-                u = _line_uniform(rng, _PRODUCT_FALLBACK_SALT, order_numbers, line_numbers, cnt, idx=orig_idx)
-                out[orig_idx] = _uniform_index(u, n_products).astype("int32", copy=False)
-                continue
-            rows = flat_idx[start:end]
-            w = product_weight[rows]
-            ws = float(w.sum())
-            u = _line_uniform(rng, _PRODUCT_PICK_SALT, order_numbers, line_numbers, cnt, idx=orig_idx)
-            if ws > 1e-12:
-                picks = pick_from_cdf(cdf_from_probs(w / ws), u)
-            else:
-                picks = _uniform_index(u, len(rows))
-            out[orig_idx] = rows[picks]
-        return out
-
-    u_within = _line_uniform(rng, _PRODUCT_PICK_SALT, order_numbers, line_numbers, n_int)
-    rand_within = _uniform_index(u_within, sizes_per_order)
-
-    abs_idx = offsets[brand_ids] + rand_within
-    out = flat_idx[abs_idx]
-
-    # Fix up any rows that landed on empty buckets with uniform fallback
-    if empty_mask.any():
-        _em_idx = np.flatnonzero(empty_mask)
-        u = _line_uniform(rng, _PRODUCT_FALLBACK_SALT, order_numbers, line_numbers, _em_idx.size, idx=_em_idx)
-        out[empty_mask] = _uniform_index(u, n_products).astype("int32", copy=False)
-
-    return out
-
-
-def _sample_products_per_store(
-    rng: np.random.Generator,
-    store_key_arr: np.ndarray,
-    store_to_product_rows: list,
-    product_np: np.ndarray,
-    *,
-    product_weight: np.ndarray | None = None,
-    _cdf_cache: dict | None = None,
-    _cal_month: int = 0,
-    m_offset: int = 0,
-    use_brand_popularity: bool = False,
-    order_numbers: np.ndarray | None = None,
-    line_numbers: np.ndarray | None = None,
-) -> np.ndarray:
-    """
-    Sample product row indices from each store's assortment pool.
-
-    When brand popularity is enabled, orders first pick a brand via
-    ``brand_prob_by_month``, then sample within the intersection of
-    store pool and brand bucket.  Otherwise sampling is weighted by
-    ``product_weight`` (popularity) within each store's full pool.
-
-    Performance: per-store CDFs are cached by relative month because temporal
-    factors differ across absolute months. The store key is semantic (the
-    assortment pool is worker-constant), avoiding ``id(pool)`` reuse hazards.
-
-    The per-line product pick is counter-based, hashed on the line entity key
-    ``(order_numbers, line_numbers)``; the store grouping only reorders which
-    lines a pick is computed for, never the value. Without the keys (direct
-    helper calls) the draws fall back to the chunk RNG.
-    """
-    n = len(store_key_arr)
-    n_products = len(product_np)
-    max_sk = len(store_to_product_rows)
-    out = np.empty(n, dtype=np.int32)
-
-    # Brand popularity state
-    brand_to_rows = None
-    brand_probs = None
-    B = 0
-    if use_brand_popularity:
-        brand_to_rows = getattr(State, "brand_to_row_idx", None)
-        if brand_to_rows is not None and len(brand_to_rows) > 0:
-            B = len(brand_to_rows)
-            brand_probs = _get_brand_probs(m_offset, B)
-        if brand_probs is None:
-            brand_to_rows = None  # disable brand path
-
-    # Pre-compute normalized global weights once (used by fallback path)
-    _global_p = None
-    if product_weight is not None:
-        ws = float(product_weight.sum())
-        if ws > 1e-12:
-            _global_p = product_weight / ws
-
-    # Group lines by store via argsort (avoids O(stores×n) per-store mask scans)
-    unique_stores, inverse = np.unique(store_key_arr, return_inverse=True)
-    _store_order = np.argsort(inverse, kind="stable")
-    _store_counts = np.bincount(inverse, minlength=len(unique_stores))
-    _store_starts = np.zeros(len(unique_stores) + 1, dtype=np.int64)
-    np.cumsum(_store_counts, out=_store_starts[1:])
-
-    n_stores = len(unique_stores)
-    _sk_list = unique_stores.tolist()
-    _pools = [
-        pool if pool is not None and pool.size > 0 else None
-        for pool in (
-            store_to_product_rows[sk] if sk < max_sk and store_to_product_rows[sk] is not None else None
-            for sk in _sk_list
-        )
-    ]
-    _has_brand = brand_to_rows is not None
-    _has_weight = product_weight is not None
-    _cache_get = _cdf_cache.get if _cdf_cache is not None else None
-
-    for i in range(n_stores):
-        s = int(_store_starts[i])
-        e = int(_store_starts[i + 1])
-        count = e - s
-        orig_idx = _store_order[s:e]
-        pool = _pools[i]
-
-        if pool is not None:
-            pool_sz = pool.size
-
-            if _has_brand:
-                _sample_brand_aware(
-                    rng, out, orig_idx, count, pool,
-                    brand_probs, B, product_weight, _cdf_cache, m_offset,
-                    int(_sk_list[i]),
-                    order_numbers, line_numbers,
-                )
-            elif _has_weight and pool_sz > 1:
-                cache_key = (int(_sk_list[i]), -1, int(m_offset))
-                cached = _cache_get(cache_key) if _cache_get is not None else None
-                if cached is not None:
-                    _, cdf = cached
-                else:
-                    w = product_weight[pool]
-                    cdf = _normalize_cdf(w)
-                    if _cache_get is not None:
-                        _cdf_cache[cache_key] = (pool, cdf)
-
-                total = float(cdf[-1]) if cdf.size > 0 else 0.0
-                u = _line_uniform(rng, _PRODUCT_PICK_SALT, order_numbers, line_numbers, count, idx=orig_idx)
-                if total > 1e-12:
-                    out[orig_idx] = pool[pick_from_cdf(cdf, u)]
-                else:
-                    out[orig_idx] = pool[_uniform_index(u, pool_sz)]
-            else:
-                u = _line_uniform(rng, _PRODUCT_PICK_SALT, order_numbers, line_numbers, count, idx=orig_idx)
-                out[orig_idx] = pool[_uniform_index(u, pool_sz)]
-        else:
-            u = _line_uniform(rng, _PRODUCT_FALLBACK_SALT, order_numbers, line_numbers, count, idx=orig_idx)
-            if _global_p is not None:
-                out[orig_idx] = pick_from_cdf(cdf_from_probs(_global_p), u)
-            else:
-                out[orig_idx] = _uniform_index(u, n_products)
-
-    return out
-
-
-def _sample_brand_aware(
-    rng, out, orig_idx, count, pool, brand_probs, B,
-    product_weight, _cdf_cache, m_offset, store_key,
-    order_numbers=None, line_numbers=None,
-):
-    """Sample products using merged brand × popularity CDF (no brand loop).
-
-    Builds a single per-store CDF where each product's weight incorporates
-    its brand probability: w(p) = brand_prob[brand_of_p] * product_weight[p].
-    One vectorized inverse-CDF pick per store instead of looping over ~200
-    brands.  Produces the same marginal distribution as the two-stage
-    "pick brand, then pick within brand" approach.
-
-    The pick is counter-based, hashed on the line entity key
-    ``(order_numbers, line_numbers)`` (``None`` in direct helper calls -> chunk
-    RNG); grouping lines by store never changes a line's value.
-
-    The merged CDF depends on ``brand_probs``, which is the *absolute*-month
-    brand mix (``brand_prob_by_month[m_offset]``), so the worker-lifetime cache
-    MUST be keyed by ``m_offset`` — not the calendar month. Keying by calendar
-    month lets the first chunk a worker happens to run fix the CDF for every
-    later same-calendar-month absolute month (e.g. Jan-2023 reusing Jan-2022's
-    brand mix), which made product sampling depend on chunk→worker scheduling.
-    """
-    # Semantic key: the store's assortment pool is worker-constant, so keying by
-    # store_key (not id(pool)) is stable and cannot collide on a reused address.
-    merged_key = (int(store_key), "_merged_", int(m_offset))
-
-    if _cdf_cache is not None and merged_key in _cdf_cache:
-        merged_pool, merged_cdf = _cdf_cache[merged_key]
-    else:
-        # Build combined weight: brand_prob[brand] * product_weight[product]
-        product_brand_key = getattr(State, "product_brand_key", None)
-        w = np.ones(len(pool), dtype=np.float64)
-        if product_weight is not None:
-            w *= product_weight[pool]
-        if product_brand_key is not None:
-            pool_brands = product_brand_key[pool].astype(np.intp)
-            valid = (pool_brands >= 0) & (pool_brands < B)
-            w[valid] *= brand_probs[pool_brands[valid]]
-            w[~valid] *= 1e-6
-        merged_cdf = _normalize_cdf(w)
-        merged_pool = pool
-        if _cdf_cache is not None:
-            _cdf_cache[merged_key] = (merged_pool, merged_cdf)
-
-    if merged_cdf is not None and merged_cdf.size > 0 and float(merged_cdf[-1]) > 1e-12:
-        u = _line_uniform(rng, _PRODUCT_PICK_SALT, order_numbers, line_numbers, count, idx=orig_idx)
-        out[orig_idx] = merged_pool[pick_from_cdf(merged_cdf, u)]
-    else:
-        u = _line_uniform(rng, _PRODUCT_FALLBACK_SALT, order_numbers, line_numbers, count, idx=orig_idx)
-        out[orig_idx] = pool[_uniform_index(u, len(pool))]
-
-
-
-
-# Seasonality boost: which calendar months each profile peaks in (shared with
-# the demand-driven inventory model).
-_SEASON_SALES_BOOST = SEASONALITY_SALES_BOOST
-# Numeric encoding matching sales.py _SEASON_ENCODE
-_SEASON_CODE = {"Holiday": 1, "Winter": 2, "Summer": 3, "BackToSchool": 4, "Spring": 5}
-
-
 def _build_product_weight_for_month(
-    month_date_pool: np.ndarray,
-    m_offset: int,
-    cal_month: int = 0,
-) -> np.ndarray | None:
-    """Build popularity, seasonality, and hierarchical temporal weights.
+    m_offset: int, cal_month: int, south: bool = False,
+) -> np.ndarray:
+    """Sales weight per product: normal demand, season and temporal mix.
 
-    Category is the top-level layer; category-qualified brand and color are
-    residual layers centered within category by the coordinator. The combined
-    temporal factor is centered again over this month's base catalog weight.
+    Category is the top-level temporal layer; category-qualified brand and color
+    are residual layers centered within category by the coordinator. The combined
+    temporal factor is centered again over this month's catalog weight.
     """
-    pop = getattr(State, "product_popularity", None)
-    sea = getattr(State, "product_seasonality", None)
     category_ids = np.asarray(State.product_category_id_by_pool, dtype=np.int32)
     brand_ids = np.asarray(State.product_brand_id_by_pool, dtype=np.int32)
     color_ids = np.asarray(State.product_color_id_by_pool, dtype=np.int32)
+
+    base = State.product_base_weight
+    w = np.ones(category_ids.size) if base is None else np.array(base, dtype=np.float64)
+    if State.product_seasonality is not None and cal_month > 0:
+        w *= season_factors(np.asarray(State.product_seasonality), int(cal_month), bool(south))
+
     month = int(m_offset)
-
-    # Every dependency other than relative month is immutable worker State, so
-    # m_offset is the complete cache key. January in different years must not
-    # share a product vector.
-    cached = _CACHES.prodweight.get(month)
-    if cached is not None:
-        return cached
-
-    if pop is None:
-        w = np.ones(category_ids.size, dtype=np.float64)
-    else:
-        w = np.maximum(np.asarray(pop, dtype=np.float64), 1.0)
-
-    # Seasonal boost for this calendar month
-    if sea is not None and cal_month > 0:
-        for season, boosts in _SEASON_SALES_BOOST.items():
-            if cal_month in boosts:
-                code = _SEASON_CODE[season]
-                mask = sea == code
-                if mask.any():
-                    w[mask] *= 1.0 + boosts[cal_month]
-
-    category_factors = np.asarray(State.product_category_factors, dtype=np.float64)
-    brand_factors = np.asarray(State.product_brand_factors, dtype=np.float64)
-    color_factors = np.asarray(State.product_color_factors, dtype=np.float64)
     combined = (
-        category_factors[month, category_ids]
-        * brand_factors[month, brand_ids]
-        * color_factors[month, color_ids]
+        np.asarray(State.product_category_factors, dtype=np.float64)[month, category_ids]
+        * np.asarray(State.product_brand_factors, dtype=np.float64)[month, brand_ids]
+        * np.asarray(State.product_color_factors, dtype=np.float64)[month, color_ids]
     )
     weighted_mean = float(np.dot(w, combined) / w.sum())
     if not np.isfinite(weighted_mean) or weighted_mean <= 0.0:
@@ -956,7 +428,6 @@ def _build_product_weight_for_month(
     if not np.all(np.isfinite(w)) or np.any(w <= 0.0):
         raise SalesError("Effective product weights must be finite and positive")
 
-    _CACHES.prodweight[month] = w
     return w
 
 
@@ -1240,242 +711,6 @@ def _empty_table(schema: pa.Schema) -> pa.Table:
 # Correlation helpers
 # ------------------------------------------------------------
 
-def _weighted_pick(rng, pool, store_weight, k):
-    """Pick *k* stores from *pool* with probability ∝ store_weight[StoreKey]."""
-    if k <= 0:
-        return np.empty(0, dtype=np.int32)
-    pool = np.asarray(pool, dtype=np.int32)
-    if pool.size == 0:
-        return np.empty(0, dtype=np.int32)
-    w = store_weight[np.clip(pool, 0, len(store_weight) - 1)].astype(np.float64)
-    idx = weighted_pick_indices(rng, w, k, pool.size)
-    return pool[idx].astype(np.int32)
-
-
-def _apply_geo_bias_store_sampling(
-    rng, n_unique_orders,
-    customer_keys_for_orders,
-    month_stores, order_idx,
-    cust_geo, geo2c, c2sk, store_weight,
-):
-    """Sample stores with geographic bias toward the customer's home country,
-    weighted by per-store demand (``store_weight``).
-
-    70% of orders draw from the customer's country pool, 30% globally; each pick
-    is proportional to ``store_weight``, so bigger / higher-revenue stores sell
-    more. ``store_weight`` is always present — all-ones means uniform (when
-    sales.store_demand_weight is unconfigured), so there is no separate uniform
-    code path. Geo-bias needs the cust->geo (``cust_geo``), geo->country
-    (``geo2c``) and country->store-key (``c2sk``) maps; without them it falls
-    back to a single weighted pool over ``month_stores``.
-    """
-    geo_bias = (cust_geo is not None and geo2c is not None and c2sk is not None)
-    n = n_unique_orders
-    cust = customer_keys_for_orders
-
-    if not geo_bias:
-        order_store = _weighted_pick(rng, month_stores, store_weight, n)
-    else:
-        _ck = np.clip(np.asarray(cust, dtype=np.int32), 0, len(cust_geo) - 1)
-        cust_countries = geo2c[np.clip(cust_geo[_ck], 0, len(geo2c) - 1)]
-        use_local = rng.random(n) < 0.70
-        month_set = set(month_stores.tolist())
-        order_store = np.empty(n, dtype=np.int32)
-        # global component (30%)
-        gmask = ~use_local
-        order_store[gmask] = _weighted_pick(rng, month_stores, store_weight, int(gmask.sum()))
-        # local component (70%): weighted within each customer country's open pool
-        lidx = np.where(use_local)[0]
-        lc = cust_countries[lidx]
-        for _cid in np.unique(lc):
-            cid = int(_cid)
-            csk = c2sk[cid] if cid < len(c2sk) else np.array([], dtype=np.int32)
-            pool = csk[np.fromiter((int(s) in month_set for s in csk), dtype=bool, count=len(csk))] if csk.size else csk
-            if pool.size == 0:
-                pool = month_stores  # no local store open -> fall back to global pool
-            sel = lidx[lc == _cid]
-            order_store[sel] = _weighted_pick(rng, pool, store_weight, sel.size)
-
-    return order_store[order_idx]
-
-
-def _resample_stores_for_open_close(
-    rng, store_key_arr, order_dates,
-    store_open_day, store_close_day,
-    store_keys, order_idx,
-    store_weight,
-    *,
-    store_reno_start_day=None, store_reno_end_day=None,
-):
-    """Resample stores whose order date falls outside their open/close window
-    OR inside their renovation window. Replacement candidates are stores that
-    are open AND not currently renovating on the order date.
-
-    Replacements are drawn in proportion to per-store demand (``store_weight``,
-    all-ones = uniform), matching the initial sampler so boundary resampling
-    doesn't dilute the demand weighting."""
-    if store_open_day is None:
-        return store_key_arr
-
-    _max_sk_d = len(store_open_day)
-    _line_dates_d = np.asarray(order_dates, dtype="datetime64[D]")
-    _sk_i = store_key_arr.astype(np.int32)
-    _sk_clipped = np.clip(_sk_i, 0, _max_sk_d - 1)
-    _open_for_row = store_open_day[_sk_clipped]
-    _bad = _line_dates_d < _open_for_row
-    if store_close_day is not None:
-        _max_sk_c = len(store_close_day)
-        _close_for_row = store_close_day[np.clip(_sk_i, 0, _max_sk_c - 1)]
-        _bad |= _line_dates_d >= _close_for_row
-
-    if store_reno_start_day is not None and store_reno_end_day is not None:
-        _max_sk_r = len(store_reno_start_day)
-        _sk_clipped_r = np.clip(_sk_i, 0, _max_sk_r - 1)
-        # Renovation window is [start, end) — store reopens on end day.
-        _bad |= (
-            (_line_dates_d >= store_reno_start_day[_sk_clipped_r])
-            & (_line_dates_d < store_reno_end_day[_sk_clipped_r])
-        )
-
-    _n_bad = int(_bad.sum())
-    if _n_bad == 0:
-        return store_key_arr
-
-    _bad_idx = np.where(_bad)[0]
-    _bad_dates = _line_dates_d[_bad_idx]
-    _unique_bad_dates = np.unique(_bad_dates)
-    _sk_i32 = store_keys.astype(np.int32)
-    _all_open = store_open_day[np.clip(_sk_i32, 0, _max_sk_d - 1)]
-    _all_close_arr = (
-        store_close_day[np.clip(_sk_i32, 0, len(store_close_day) - 1)]
-        if store_close_day is not None else None
-    )
-    _all_rs = None
-    _all_re = None
-    if store_reno_start_day is not None and store_reno_end_day is not None:
-        _sk_clipped_all_r = np.clip(_sk_i32, 0, len(store_reno_start_day) - 1)
-        _all_rs = store_reno_start_day[_sk_clipped_all_r]
-        _all_re = store_reno_end_day[_sk_clipped_all_r]
-    for _bd in _unique_bad_dates:
-        _date_mask = _bad_dates == _bd
-        _date_rows = _bad_idx[_date_mask]
-        _day_ok = _all_open <= _bd
-        if _all_close_arr is not None:
-            _day_ok = _day_ok & (_all_close_arr > _bd)
-        if _all_rs is not None and _all_re is not None:
-            _day_ok = _day_ok & ~((_all_rs <= _bd) & (_all_re > _bd))
-        _day_stores = store_keys[_day_ok]
-        if _day_stores.size == 0:
-            _day_stores = store_keys
-        if order_idx is not None:
-            _bad_order_ids = order_idx[_date_rows]
-            _uniq_oids, _oid_inv = np.unique(_bad_order_ids, return_inverse=True)
-            _repls = _weighted_pick(rng, _day_stores, store_weight, len(_uniq_oids))
-            store_key_arr[_date_rows] = _repls[_oid_inv]
-        else:
-            store_key_arr[_date_rows] = _weighted_pick(rng, _day_stores, store_weight, len(_date_rows))
-    return store_key_arr
-
-
-def _apply_store_channel_correlation(
-    store_key_arr,
-    order_idx, order_starts,
-    store_ch_keys, ch_prob_by_store,
-    order_numbers,
-):
-    """Sample ChannelKey per order based on store type channel affinity.
-
-    The per-order channel draw is counter-based, hashed on the order entity key
-    (``order_numbers``), and broadcast to the order's lines.
-    """
-    if store_ch_keys is None or ch_prob_by_store is None:
-        return None
-
-    _max_sk_ch = max(len(store_ch_keys), len(ch_prob_by_store))
-    _unique_sk_all = np.unique(store_key_arr)
-    _max_n_ch = max(
-        (len(store_ch_keys[int(s)]) for s in _unique_sk_all
-         if int(s) < len(store_ch_keys) and store_ch_keys[int(s)] is not None),
-        default=len(SALES_CHANNEL_CORE_KEYS),
-    )
-    _ch_keys_2d = np.full((_max_sk_ch, _max_n_ch), SALES_CHANNEL_CORE_KEYS[0], dtype=np.int32)
-    _ch_cdf_2d = np.ones((_max_sk_ch, _max_n_ch), dtype=np.float64)
-
-    for _sk_v in _unique_sk_all:
-        _sk_i = int(_sk_v)
-        if _sk_i >= _max_sk_ch:
-            continue
-        _ck = store_ch_keys[_sk_i] if _sk_i < len(store_ch_keys) and store_ch_keys[_sk_i] is not None else SALES_CHANNEL_CORE_KEYS
-        _cp = ch_prob_by_store[_sk_i] if _sk_i < len(ch_prob_by_store) and ch_prob_by_store[_sk_i] is not None else None
-        _nc = len(_ck)
-        _ch_keys_2d[_sk_i, :_nc] = _ck
-        if _nc < _max_n_ch:
-            _ch_keys_2d[_sk_i, _nc:] = _ck[-1]
-        if _cp is not None and len(_cp) == _nc:
-            _ch_cdf_2d[_sk_i, :_nc] = cdf_from_probs(_cp)
-        else:
-            _ch_cdf_2d[_sk_i, :_nc] = np.arange(1, _nc + 1, dtype=np.float64) / _nc
-        if _nc < _max_n_ch:
-            _ch_cdf_2d[_sk_i, _nc:] = 1.0
-
-    # Counter-based per-order uniform off the order entity key.
-    _order_stores_for_ch = store_key_arr[order_starts]
-    _r = hash_u01(_CHANNEL_SALT, order_numbers[order_starts])
-    _sk_clp = np.clip(_order_stores_for_ch.astype(np.int64), 0, _max_sk_ch - 1)
-    _row_cdf = _ch_cdf_2d[_sk_clp]
-    _ch_idx = np.argmax(_r[:, None] < _row_cdf, axis=1)
-    _ch_per_order = _ch_keys_2d[_sk_clp, _ch_idx]
-    return _ch_per_order[order_idx]
-
-
-def _enforce_channel_product_eligibility(
-    rng, prod_idx, sales_channel_key_arr,
-    pce, ch2eg, product_weight,
-    order_numbers=None, line_numbers=None,
-):
-    """Resample products that are ineligible for their assigned sales channel."""
-    if (pce is None or ch2eg is None
-            or sales_channel_key_arr is None
-            or product_weight is None):
-        return prod_idx
-
-    _MAX_RESAMPLE_PASSES = 3
-    for _pass in range(_MAX_RESAMPLE_PASSES):
-        _line_ch = sales_channel_key_arr.astype(np.int32)
-        _line_eg = ch2eg[np.clip(_line_ch, 0, len(ch2eg) - 1)]
-        _line_elig = pce[prod_idx, _line_eg]
-        _bad = _line_elig == 0
-        _n_bad = int(_bad.sum())
-        if _n_bad == 0:
-            break
-        _bad_idx = np.flatnonzero(_bad)
-        for _eg in np.unique(_line_eg[_bad_idx]):
-            _eg_mask = _bad & (_line_eg == _eg)
-            _n_eg = int(_eg_mask.sum())
-            if _n_eg == 0:
-                continue
-            _eligible_rows = np.flatnonzero(pce[:, _eg] == 1)
-            if _eligible_rows.size == 0:
-                continue
-            _ew = product_weight[_eligible_rows]
-            _ews = float(_ew.sum())
-            _bad_positions = np.flatnonzero(_eg_mask)
-            _salt = np.uint64(
-                (int(_PRODUCT_ELIGIBILITY_SALT) + _pass * 17 + int(_eg))
-                & 0xFFFFFFFFFFFFFFFF
-            )
-            _u = _line_uniform(
-                rng, _salt, order_numbers, line_numbers, _n_eg,
-                idx=_bad_positions,
-            )
-            if _ews > 1e-12:
-                _picks = pick_from_cdf(cdf_from_probs(_ew / _ews), _u)
-            else:
-                _picks = _uniform_index(_u, len(_eligible_rows))
-            prod_idx[_eg_mask] = _eligible_rows[_picks]
-    return prod_idx
-
-
 def _compute_order_grouping(line_num):
     """Group lines into orders.
 
@@ -1740,10 +975,6 @@ def build_chunk_table(
         )
     store_keys = State.store_keys
     store_eligible_by_month = State.store_eligible_by_month
-    store_open_day = State.store_open_day      # dense array: store_key -> datetime64[D]
-    store_close_day = State.store_close_day    # dense array: store_key -> datetime64[D]
-    store_reno_start_day = getattr(State, "store_reno_start_day", None)
-    store_reno_end_day = getattr(State, "store_reno_end_day", None)
 
     promo_keys_all = State.promo_keys_all
     promo_start_all = State.promo_start_all
@@ -1755,13 +986,10 @@ def build_chunk_table(
     # compute_dates and the returns builder read it via .get().
     _mdl_cfg = getattr(State, "models_cfg", None)
     fulfillment_cfg = _mdl_cfg.get("fulfillment", None) if _mdl_cfg is not None else None
-    # Basket-theme correlation config (biases per-line product choice
-    # toward each order's theme). product_subcat_key is bound read-only on State.
+    # Share of later lines that go with the first product of the order.
     _basket_cfg = _mdl_cfg.get("basket", None) if _mdl_cfg is not None else None
     _basket_on = bool(_basket_cfg) and bool(_basket_cfg.get("enabled", False))
-    _basket_num_themes = int(_basket_cfg.get("num_themes", 6)) if _basket_on else 0
     _basket_strength = float(_basket_cfg.get("strength", 0.0)) if _basket_on else 0.0
-    _basket_subcat = getattr(State, "product_subcat_key", None) if _basket_on else None
     _segment_cfg = _mdl_cfg.get("segments", {}) if _mdl_cfg is not None else {}
     _segments_on = bool(_segment_cfg) and bool(_segment_cfg.get("enabled", False))
     _income_cfg = (
@@ -1826,10 +1054,6 @@ def build_chunk_table(
     if int(rows_per_month.sum()) <= 0:
         return _empty_table(schema)
 
-    # Legacy rotating-winner brand probabilities are intentionally not stacked
-    # on the unified category-qualified brand residual.
-    use_brand_popularity = False
-
     # Closed-form discovery schedule: pool-aligned month each customer first
     # enters sales, static and broadcast read-only (Finding #5/#6).
     discovery_month = getattr(State, "customer_discovery_month", None)
@@ -1848,9 +1072,8 @@ def build_chunk_table(
     # Salesperson effective-date map (day-accurate bridge, constant across months)
     eff = getattr(State, "salesperson_effective_by_store", None)
 
-    # CDF cache: use worker-lifetime cache so subsequent chunks skip
-    # intersection + CDF recomputation entirely (contents are deterministic).
-    _product_cdf_cache = _CACHES.cdf
+    if _CACHES.products is None:
+        _CACHES.products = ProductTables(State)
 
     # Per-month eligible row indices, computed once per worker (chunk-invariant).
     eligible_idx_all = _eligible_idx_by_month(
@@ -1963,8 +1186,7 @@ def build_chunk_table(
         n_lines = int(np.asarray(customer_keys_out).shape[0])
 
         # --------------------------------------------------------
-        # STORE (sampled first — needed for assortment filtering)
-        #   Agreement: 1 Store per Order
+        # STORE: one per order, near where the customer lives on that day
         # --------------------------------------------------------
         order_starts, order_idx, n_unique_orders = _compute_order_grouping(line_num)
 
@@ -1975,42 +1197,52 @@ def build_chunk_table(
             if _eligible is not None and len(_eligible) > 0:
                 _month_stores = _eligible
 
-        # CORRELATION #2: Customer → Store geographic bias
-        # build_orders sorts by date, so customer_keys_for_orders (pre-sort)
-        # is misaligned with order_idx (post-sort). Use sorted order-level
-        # keys derived from the line-level output instead.
-        _sorted_order_cust = customer_keys_out[order_starts]
-        _store_weight = getattr(State, "store_demand_weight", None)
-        store_key_arr = _apply_geo_bias_store_sampling(
-            rng, n_unique_orders,
-            _sorted_order_cust,
-            _month_stores, order_idx,
-            getattr(State, "customer_geo_key", None),
-            getattr(State, "geo_to_country_id", None),
-            getattr(State, "country_to_store_keys", None),
-            store_weight=_store_weight,
-        )
+        # build_orders sorts by date, so take the customer per order from the
+        # lines instead of from customer_keys_for_orders.
+        _order_cust = np.asarray(customer_keys_out, dtype=np.int32)[order_starts]
+        _order_days = np.asarray(order_dates, dtype="datetime64[D]")[order_starts].astype(np.int64)
+        _order_geo = geography_on_date(_order_cust, _order_days, State)
 
-        # DAY-LEVEL STORE ELIGIBILITY: resample for open/close + renovation.
-        # Replacement candidates are drawn from the per-month eligible set
-        # so a store filtered out by the month set isn't reintroduced here.
-        store_key_arr = _resample_stores_for_open_close(
-            rng, store_key_arr, order_dates,
-            store_open_day, store_close_day,
-            _month_stores, order_idx,
-            store_reno_start_day=store_reno_start_day,
-            store_reno_end_day=store_reno_end_day,
-            store_weight=_store_weight,
+        # Who orders, and whether the order is about replacing something large.
+        # Each customer of the month has one order at the front of the month's
+        # order space; only that one can hold such a purchase.
+        _month_abs = int(np.asarray(month_date_pool[0]).astype("datetime64[M]").astype(np.int64))
+        _CACHES.products.for_month(int(m_offset), partial(
+            _build_product_weight_for_month, int(m_offset), _month_abs % 12 + 1,
+        ))
+        buyers = Buyers(
+            customer=_order_cust.astype(np.int64),
+            store=np.zeros(n_unique_orders, dtype=np.int64),
+            channel_group=np.zeros(n_unique_orders, dtype=np.int64),
+            south=np.asarray(State.geo_is_south)[_order_geo].astype(np.int64),
+            gender=_dense_lookup(
+                State.customer_gender_code_by_key, _order_cust, 0).astype(np.int64),
+            is_org=_dense_lookup(
+                State.customer_is_organization_by_key, _order_cust, 0).astype(bool),
+            income=_dense_lookup(
+                State.customer_income_score_by_key, _order_cust, 0.0).astype(np.float64),
+            org_categories=_dense_lookup(
+                State.customer_org_preferred_category_mask_by_key, _order_cust, 0),
+            lines=np.bincount(order_idx, minlength=n_unique_orders),
+            main=int(order_start) + orders["_source"] < pool.size,
+            need=np.full(n_unique_orders, -1, dtype=np.int64),
         )
+        buyers = replace(buyers, need=choose_needs(
+            _CACHES.products, buyers, order_ids_int[order_starts], _month_abs,
+            orders_per_customer=O_m / pool.size, income_strength=_income_strength,
+        ))
 
-        # CORRELATION #1: Store → ChannelKey
-        sales_channel_key_arr = _apply_store_channel_correlation(
-            store_key_arr,
-            order_idx, order_starts,
-            getattr(State, "store_channel_keys", None),
-            getattr(State, "channel_prob_by_store", None),
-            order_numbers=order_ids_int,
-        )
+        _order_store, _order_abroad = choose_stores(
+            State, _order_cust, _order_days, _order_geo, _month_stores, buyers.need)
+        # Nobody brings a television home from a trip.
+        buyers = replace(buyers, need=np.where(_order_abroad, -1, buyers.need))
+        store_key_arr = _order_store[order_idx]
+
+        # CHANNEL: what the store offers and the customer can use
+        sales_channel_key_arr = choose_channels(
+            State, _order_store, _order_cust, _order_abroad,
+            hash_u01(_CHANNEL_SALT, order_ids_int[order_starts]),
+        )[order_idx]
         if _organization_on:
             sales_channel_key_arr = _apply_organization_channel_routing(
                 rng,
@@ -2028,82 +1260,28 @@ def build_chunk_table(
             )
 
         # --------------------------------------------------------
-        # PRODUCTS (PER LINE) — each line gets its own product
-        # so multi-line orders contain distinct items, not repeats.
-        # When assortment is active, products are sampled from
-        # the store's available pool instead of the full catalog.
-        #
-        # Product sampling is weighted by PopularityScore and
-        # boosted by SeasonalityProfile for the current calendar month.
-        #
-        # CORRELATION #4: ChannelKey → ProductKey
-        # Filter product pool by channel eligibility flags.
+        # PRODUCTS: chosen per order, within the store's range and the channel
         # --------------------------------------------------------
-        # Compute calendar month once (reused by product weight + store assortment CDF)
-        _cal_month = int(month_date_pool[0].astype("datetime64[M]").astype(int) % 12) + 1 if month_date_pool.size > 0 else 0
-
-        _product_weight = _build_product_weight_for_month(month_date_pool, m_offset, cal_month=_cal_month)
-
-        _pce = getattr(State, "product_channel_eligible", None)
-        _ch2eg = getattr(State, "_channel_to_elig_group", None)
-
-        _store_product_rows = getattr(State, "store_to_product_rows", None)
-        if _store_product_rows is not None:
-            prod_idx = _sample_products_per_store(
-                rng=rng,
-                store_key_arr=store_key_arr,
-                store_to_product_rows=_store_product_rows,
-                product_np=product_np,
-                product_weight=_product_weight,
-                _cdf_cache=_product_cdf_cache,
-                _cal_month=_cal_month,
-                m_offset=int(m_offset),
-                use_brand_popularity=use_brand_popularity,
-                order_numbers=order_ids_int,
-                line_numbers=line_num,
-            )
-        else:
-            prod_idx = _sample_product_row_indices(
-                rng=rng,
-                n=n_lines,
-                product_np=product_np,
-                m_offset=int(m_offset),
-                enabled=use_brand_popularity,
-                product_weight=_product_weight,
-                order_numbers=order_ids_int,
-                line_numbers=line_num,
-            )
-
-        # CORRELATION #6: bias off-theme lines toward each order's
-        # basket theme. Applied before channel enforcement so eligibility still
-        # has the final say. Hash-seeded on order/line ids (not the chunk RNG).
-        if _basket_on and _basket_subcat is not None and order_ids_int is not None:
-            prod_idx = apply_basket_theme(
-                prod_idx, order_ids_int, line_num, _basket_subcat,
-                num_themes=_basket_num_themes, strength=_basket_strength,
-            )
-
-        if _segments_on:
-            prod_idx = _apply_segment_product_preferences(
-                rng,
-                prod_idx,
-                customer_keys_out,
-                _product_weight,
-                order_numbers=order_ids_int,
-                line_numbers=line_num,
-                income_strength=_income_strength,
-                organization_category_strength=(
-                    float(_organization_cfg.get("category_strength", 0.0))
-                    if _organization_on else 0.0
-                ),
-            )
-
-        # CORRELATION #4: Channel → product eligibility enforcement
-        prod_idx = _enforce_channel_product_eligibility(
-            rng, prod_idx, sales_channel_key_arr,
-            _pce, _ch2eg, _product_weight,
-            order_numbers=order_ids_int,
-            line_numbers=line_num,
+        _order_channel = np.asarray(sales_channel_key_arr)[order_starts].astype(np.int64)
+        prod_idx = choose_products(
+            _CACHES.products,
+            replace(
+                buyers,
+                store=_order_store.astype(np.int64),
+                channel_group=np.asarray(State._channel_to_elig_group)[_order_channel].astype(np.int64),
+                # On a trip, what people buy follows the season there.
+                south=np.where(
+                    _order_abroad, np.asarray(State.store_is_south)[_order_store], buyers.south,
+                ).astype(np.int64),
+            ),
+            order_ids_int[order_starts],
+            _month_abs,
+            basket=_basket_strength,
+            income_strength=_income_strength,
+            org_strength=(
+                float(_organization_cfg.get("category_strength", 0.0))
+                if _organization_on else 0.0
+            ),
         )
 
         customer_keys_out = np.asarray(customer_keys_out, dtype=np.int32)
@@ -2147,6 +1325,11 @@ def build_chunk_table(
             inv_idx=_inv_for_dates,
             line_numbers=line_num,
             fulfillment_cfg=fulfillment_cfg,
+            handed_over=handed_over_at_once(
+                sales_channel_key_arr,
+                None if State.product_delivery_kind is None
+                else np.asarray(State.product_delivery_kind)[prod_idx],
+            ),
         )
         
         # --------------------------------------------------------

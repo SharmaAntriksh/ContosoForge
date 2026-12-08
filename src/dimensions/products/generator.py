@@ -478,7 +478,8 @@ def _enrichment_constants_hash() -> str:
 # goods, suppliers and certifications fit the product, fine price steps.
 # v14: price limits on price points, one price history per color family.
 # v15: no reorder point or safety stock for products never held in stock.
-PRODUCTS_SCHEMA_VERSION = 15
+# v16: products follow the season of their subcategory, not a random one.
+PRODUCTS_SCHEMA_VERSION = 16
 
 
 def _version_key(p: dict, seed: int) -> dict:

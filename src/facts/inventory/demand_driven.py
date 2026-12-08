@@ -48,7 +48,11 @@ from typing import Any, Dict, Optional, Tuple
 import numpy as np
 import pandas as pd
 
-from src.defaults import ONLINE_WAREHOUSE_KEY, SEASONALITY_SALES_BOOST
+from src.defaults import (
+    ONLINE_WAREHOUSE_KEY,
+    SEASONALITY_MONTH_FACTORS,
+    SEASONS_BY_HEMISPHERE,
+)
 from src.exceptions import ConfigError
 from src.utils.hashing import hash_u01
 
@@ -78,7 +82,7 @@ _INT_COLUMNS = (
     "ShrinkageQuantity", "DaysOutOfStock",
 ) + POLICY_COLUMNS
 
-_SEASON_CODES: Dict[str, int] = {name: i + 1 for i, name in enumerate(SEASONALITY_SALES_BOOST)}
+_SEASON_CODES: Dict[str, int] = {name: i + 1 for i, name in enumerate(SEASONALITY_MONTH_FACTORS)}
 _ABC_CODE = {"A": 0, "B": 1, "C": 2}
 
 
@@ -173,28 +177,18 @@ def nb_ppf(p: np.ndarray, mean: np.ndarray, disp: np.ndarray, kmax: int = 2000) 
     return np.where(out < 0, kmax, out)
 
 
-def expected_units_per_line(lam: float, min_qty: int, max_qty: int) -> float:
-    """E[clip(Poisson(lam), min_qty, max_qty)]: the base quantity model's mean."""
-    lam = max(float(lam), 0.0)
-    lo, hi = max(int(min_qty), 0), max(int(max_qty), int(min_qty), 1)
-    pmf = np.exp(-lam)
-    total = 0.0
-    cum = 0.0
-    for k in range(hi):
-        total += pmf * max(k, lo)
-        cum += pmf
-        pmf = pmf * lam / (k + 1)
-    return float(total + (1.0 - cum) * hi)
-
-
 def _season_table(enabled: bool) -> np.ndarray:
-    """(n_codes, 13) multiplicative index by calendar month, mean 1 over the year."""
-    table = np.ones((len(_SEASON_CODES) + 1, 13), dtype=np.float64)
+    """(2 * n_codes, 13) multiplicative index by calendar month, mean 1 over the year.
+
+    The second half is for warehouses in the southern hemisphere."""
+    n_codes = len(_SEASON_CODES) + 1
+    table = np.ones((2 * n_codes, 13), dtype=np.float64)
     if enabled:
         for name, code in _SEASON_CODES.items():
-            boosts = SEASONALITY_SALES_BOOST[name]
-            raw = np.array([1.0 + boosts.get(m, 0.0) for m in range(1, 13)])
+            raw = np.array(SEASONALITY_MONTH_FACTORS[name], dtype=np.float64)
             table[code, 1:] = raw / raw.mean()
+            south = np.roll(raw, -6) if name in SEASONS_BY_HEMISPHERE else raw
+            table[n_codes + code, 1:] = south / raw.mean()
     return table
 
 
@@ -230,17 +224,111 @@ def _read(path: Path, columns) -> pd.DataFrame:
     return pd.read_parquet(path, columns=[c for c in columns if c in names])
 
 
-def _expected_chain_units(cfg: Any, n_months: int) -> float:
+def _companies(cfg_models: Any, parquet_dims: Path) -> Tuple[float, float]:
+    """Share of customers that are companies, and how many times the units of a
+    person they take per line on average."""
+    from src.facts.sales.prep.dimension_loaders import organization_scores
+    from src.facts.sales.sales_models.quantity_model import organization_times
+
+    segments = getattr(cfg_models, "segments", None)
+    organization = getattr(segments, "organization", None)
+    if organization is None or not (segments.enabled and organization.enabled):
+        return 0.0, 1.0
+    customers = _read(parquet_dims / "customers.parquet", ["CustomerID", "CustomerKey", "CustomerType"])
+    profile = _read(
+        parquet_dims / "organization_profile.parquet",
+        ["CustomerKey", "NumberOfEmployees", "NumberOfLocations", "ProcurementCycle", "IsStrategicAccount"],
+    ).drop_duplicates("CustomerKey")
+    if customers.empty or profile.empty or "CustomerType" not in customers.columns:
+        return 0.0, 1.0
+    # One row per customer, also with customer history on.
+    customers = customers.drop_duplicates("CustomerID" if "CustomerID" in customers.columns else "CustomerKey")
+    share = float((customers["CustomerType"].astype(str).str.casefold() == "organization").mean())
+    scale, procurement = organization_scores(profile)
+    times = organization_times(scale, 0.5 if procurement is None else procurement, organization)
+    return share, float(np.mean(times))
+
+
+def _range_factor(cfg: Any, parquet_dims: Path, shopping: Any) -> np.ndarray:
+    """How much the ranges of the stores raise or lower the share of each subcategory.
+
+    Every store spreads its sales over what it carries, so food gains what a
+    convenience store does not sell in furniture.
+    """
+    from src.facts.sales.prep.dimension_loaders import store_weights
+    from src.facts.sales.prep.shopping import build_store_ranges
+
+    flat = np.ones(shopping.subcat_keys.size, dtype=np.float64)
+    assortment = getattr(getattr(cfg, "stores", None), "assortment", None)
+    stores = _read(parquet_dims / "stores.parquet", ["StoreKey", "StoreType", "RevenueClass"])
+    if assortment is None or not assortment.enabled or stores.empty or "StoreType" not in stores.columns:
+        return flat
+    keys = stores["StoreKey"].to_numpy(np.int64)
+    carries = build_store_ranges(
+        keys, stores["StoreType"].astype(str).to_numpy(), shopping, assortment.coverage, assortment.seed,
+    )[keys]
+    demand = np.bincount(shopping.product_subcat_pos, weights=shopping.product_base_weight)
+    size = store_weights(stores, getattr(getattr(cfg, "sales", None), "store_demand_weight", None))
+    # For a replacement (a television, a laptop) people go to a store that has it.
+    planned = np.asarray(shopping.subcat_cycle_months) > 0
+    usual = np.where(planned, 0.0, demand)
+    served = np.maximum(carries @ usual, 1e-12)
+    factor = (carries * (size / size.sum() / served)[:, None]).sum(axis=0) * usual.sum()
+    return np.where(planned, 1.0, factor)
+
+
+def _expected_units(
+    cfg: Any, parquet_dims: Path, prof: pd.DataFrame, fam_of_pk: pd.Series, n_months: int,
+) -> pd.Series:
+    """Units per month that the settings lead to expect of each product family.
+
+    Sales draws from one version per product, so each family counts once.
+    """
+    from src.facts.sales.prep.shopping import build_product_shopping
+    from src.facts.sales.sales_logic.globals import State
+    from src.facts.sales.sales_models.quantity_model import expected_units
+
     rows = getattr(getattr(cfg, "sales", None), "total_rows", None) or 0
-    lam, lo, hi = 1.6, 1, 8
-    try:
-        from src.facts.sales.sales_logic.globals import State
-        q = getattr(getattr(State, "models_cfg", None), "quantity", None)
-        if q is not None:
-            lam, lo, hi = float(q.base_poisson_lambda), int(q.min_qty), int(q.max_qty)
-    except ImportError:
-        pass
-    return float(rows) * expected_units_per_line(lam, lo, hi) / max(n_months, 1)
+    products = _read(
+        parquet_dims / "products.parquet", ["ProductKey", "SubcategoryKey", "ListPrice", "IsCurrent"],
+    )
+    products = products.drop_duplicates("ProductKey").set_index("ProductKey").reindex(prof.index)
+    current = (
+        products["IsCurrent"].eq(1).to_numpy() if "IsCurrent" in products.columns
+        else np.ones(len(products), dtype=bool)
+    )
+    family = fam_of_pk.to_numpy(np.int64)
+    # The current version of each family, or its last one.
+    order = np.lexsort((np.arange(family.size), current, family))
+    one = np.sort(order[np.append(np.diff(family[order]) != 0, True)]) if family.size else order
+    products, prof, family = products.iloc[one], prof.iloc[one], family[one]
+
+    subcats = _read(parquet_dims / "product_subcategory.parquet", ["SubcategoryKey", "Subcategory"])
+    names = dict(zip(subcats["SubcategoryKey"], subcats["Subcategory"])) if not subcats.empty else {}
+    subcat = (
+        pd.to_numeric(products["SubcategoryKey"], errors="coerce").fillna(0).to_numpy(np.int32)
+        if "SubcategoryKey" in products.columns else None
+    )
+    price = (
+        pd.to_numeric(products["ListPrice"], errors="coerce").to_numpy(np.float64)
+        if "ListPrice" in products.columns else None
+    )
+    pop = (
+        pd.to_numeric(prof["PopularityScore"], errors="coerce").to_numpy(np.float64)
+        if "PopularityScore" in prof.columns else None
+    )
+    shopping = build_product_shopping(
+        subcat, None, names, pop, np.ones(len(prof)), np.zeros(len(prof)),
+    )
+    weight = shopping.product_base_weight * _range_factor(cfg, parquet_dims, shopping)[
+        shopping.product_subcat_pos
+    ]
+    per_line = expected_units(
+        shopping.product_extra_units, price, shopping.product_subcat_pos, pop,
+        *_companies(getattr(State, "models_cfg", None), parquet_dims),
+    )
+    lines = float(rows) * weight / max(float(weight.sum()), 1e-12)
+    return pd.Series(lines * per_line / max(n_months, 1), index=family)
 
 
 def _warehouse_pools(wh: pd.DataFrame, geo: pd.DataFrame, scope: str) -> Tuple[Dict[int, int], Dict[int, int]]:
@@ -321,17 +409,10 @@ def build_inputs(demand: pd.DataFrame, parquet_dims: Path, cfg: Any, params: Dem
     fam_of_pk = fam_of_pk.astype(np.int64)
     pair_fam = pd.Series(pk).map(fam_of_pk).fillna(pd.Series(pk)).astype(np.int64).to_numpy()
 
-    # Popularity prior: family share x expected chain units x warehouse share.
-    chain_units = _expected_chain_units(cfg, T)
-    pop = pd.to_numeric(prof.get("PopularityScore"), errors="coerce") if "PopularityScore" in prof.columns else None
-    if pop is None or pop.fillna(0).sum() <= 0:
-        fam_pop = pd.Series(1.0, index=fam_of_pk.unique())
-    else:
-        fam_pop = pd.DataFrame({"fam": fam_of_pk, "pop": pop.fillna(0).clip(lower=0)}).groupby("fam")["pop"].first()
-    all_fams = np.union1d(fam_pop.index.to_numpy(np.int64), np.unique(pair_fam))
-    fam_pop = fam_pop.reindex(all_fams).fillna(0.0)
-    fam_share = fam_pop / max(float(fam_pop.sum()), 1e-12)
-    fam_prior = (fam_share * chain_units).to_numpy(np.float64)          # units/month, chain-wide
+    # Popularity prior: expected units of the family x warehouse share.
+    fam_units = _expected_units(cfg, parquet_dims, prof, fam_of_pk, T)  # units/month, chain-wide
+    all_fams = np.union1d(fam_units.index.to_numpy(np.int64), np.unique(pair_fam))
+    fam_prior = fam_units.reindex(all_fams).fillna(0.0).to_numpy(np.float64)
 
     stores = _read(parquet_dims / "stores.parquet", ["StoreKey", "WarehouseKey"])
     if not stores.empty and "WarehouseKey" in stores.columns:
@@ -346,7 +427,7 @@ def build_inputs(demand: pd.DataFrame, parquet_dims: Path, cfg: Any, params: Dem
     # Warehouses: shrinkage rate and pools.
     wh = _read(parquet_dims / "warehouses.parquet",
                ["WarehouseKey", "GeographyKey", "Country", "Capacity", "TargetShrinkageRatePct"])
-    geo = _read(parquet_dims / "geography.parquet", ["GeographyKey", "Continent"])
+    geo = _read(parquet_dims / "geography.parquet", ["GeographyKey", "Continent", "Latitude"])
     pool_of, hub_of = _warehouse_pools(wh, geo, params.pool_scope)
     shrink_pct = (wh.set_index("WarehouseKey")["TargetShrinkageRatePct"]
                   if "TargetShrinkageRatePct" in wh.columns else pd.Series(dtype=np.float64))
@@ -356,6 +437,12 @@ def build_inputs(demand: pd.DataFrame, parquet_dims: Path, cfg: Any, params: Dem
 
     # Seasonality, deseasonalized observations and the pooled variance ratio.
     season = _season_table(params.seasonality)
+    south = set()
+    if {"GeographyKey", "WarehouseKey"} <= set(wh.columns) and "Latitude" in geo.columns:
+        below = geo.loc[pd.to_numeric(geo["Latitude"], errors="coerce") < 0, "GeographyKey"]
+        south = set(wh.loc[wh["GeographyKey"].isin(below), "WarehouseKey"].astype(int))
+    south.discard(ONLINE_WAREHOUSE_KEY)
+    season_code = season_code + (len(_SEASON_CODES) + 1) * np.isin(wk, sorted(south))
     pair_season = season[season_code]                                  # (n, 13)
     obs = np.arange(T)[None, :] >= first[:, None]
     d_ds = np.where(obs, D / pair_season[:, cal], 0.0)
@@ -418,6 +505,7 @@ def build_inputs(demand: pd.DataFrame, parquet_dims: Path, cfg: Any, params: Dem
         "review_starts": review_starts, "review_of_t": review_of_t,
         "pk": pk, "wk": wk, "D": D, "first": first, "prior": prior,
         "lead_days": lead_days, "case": case, "fragile": fragile, "season_code": season_code,
+        "south": np.array(sorted(south), dtype=np.int64),
         "pool": pair_pool, "abc": abc, "route": route,
         "pooled_disp": pooled_disp, "season": season,
         "shrink_rate_wk": shrink_rate_wk,
@@ -493,7 +581,9 @@ def simulate(inputs: Dict[str, Any], params: DemandDrivenParams) -> Tuple[pd.Dat
     lead_days = inputs["lead_days"][rep]
     case = inputs["case"][rep]
     fragile = inputs["fragile"][rep]
-    sp_season = season[inputs["season_code"][rep]]                     # (n_sp, 13)
+    n_codes = season.shape[0] // 2
+    sp_code = inputs["season_code"][rep] % n_codes + n_codes * np.isin(sp_wk, inputs["south"])
+    sp_season = season[sp_code]                                        # (n_sp, 13)
     pair_pool = inputs["pool"]
     # Pool of a stock point = pool of the pairs routed to it (all share one pool).
     sp_pool = np.full(n_sp, np.iinfo(np.int64).min, dtype=np.int64)

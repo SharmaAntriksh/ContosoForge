@@ -51,6 +51,7 @@ def build_orders(
       - customer_keys (len n)
       - order_dates (len n, datetime64[D])
       - order_ids_int, line_num, _order_count, _repeats
+      - _source: position in ``customers`` of each order
     """
 
     n = int(n)
@@ -285,5 +286,6 @@ def build_orders(
     result["line_num"] = line_num
     result["_order_count"] = int(order_count)
     result["_repeats"] = repeats.astype(np.int64, copy=False)
+    result["_source"] = date_sort
 
     return result

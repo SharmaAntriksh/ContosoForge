@@ -188,7 +188,7 @@ def test_large_customer_and_product_plans_remain_compact() -> None:
         product_color_by_pool=np.asarray(
             [f"Color {value:02d}" for value in product_rows % 20], dtype=object
         ),
-        product_popularity=np.linspace(1.0, 100.0, product_count),
+        shopping=SimpleNamespace(product_base_weight=np.linspace(1.0, 100.0, product_count)),
     )
 
     started = time.perf_counter()

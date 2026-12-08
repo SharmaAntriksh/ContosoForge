@@ -53,7 +53,7 @@ REFERENCE_OVERRIDES: dict = {"defaults.seed": 42}
 RETIRED_LEGACY_TIER5: dict[str, dict[str, float]] = {
     "inv_agg_cov_days": {"median": 211.25386, "range": 27.52854},
     "inv_stockout_rate": {"range": 0.009965},
-    "discount_rate": {"range": 0.01814},
+    "discount_rate": {"median": 0.09498, "range": 0.01814},
     "discount_rate_year_range": {"median": 0.04328, "max": 0.0957},
 }
 _NOT_METRICS = {"name", "group", "overrides", "rc", "secs", "log"}
@@ -159,11 +159,14 @@ def tier5_checks(expectation: Mapping[str, Any]) -> list[dict]:
 
     Spreads are the range over seeds 1-12, compared with the retired legacy
     models (``RETIRED_LEGACY_TIER5``). The current model holds less stock, so
-    coverage is also compared relative to its median.
+    coverage is also compared relative to its median. It also gives less discount
+    (smaller orders earn few volume discounts), so the discount spread, which must
+    not shrink, is compared relative to its median.
     """
     m, lg = expectation["tier5"]["metrics"], RETIRED_LEGACY_TIER5
     cov, stk, disc, yr = "inv_agg_cov_days", "inv_stockout_rate", "discount_rate", "discount_rate_year_range"
     lg_rel = lg[cov]["range"] / lg[cov]["median"]
+    lg_disc = lg[disc]["range"] / lg[disc]["median"]
     return [
         {"check": "3b coverage spread (days) no wider than legacy", "value": m[cov]["range"],
          "legacy": lg[cov]["range"], "ok": m[cov]["range"] <= lg[cov]["range"]},
@@ -172,8 +175,9 @@ def tier5_checks(expectation: Mapping[str, Any]) -> list[dict]:
          "ok": m[cov]["range"] / m[cov]["median"] <= lg_rel},
         {"check": "3b stockout-rate spread no wider than legacy", "value": m[stk]["range"],
          "legacy": lg[stk]["range"], "ok": m[stk]["range"] <= lg[stk]["range"]},
-        {"check": "4b discount-rate spread at least half of legacy", "value": m[disc]["range"],
-         "legacy": lg[disc]["range"], "ok": m[disc]["range"] >= 0.5 * lg[disc]["range"]},
+        {"check": "4b discount-rate spread relative to median at least half of legacy",
+         "value": m[disc]["range"] / m[disc]["median"], "legacy": lg_disc,
+         "ok": m[disc]["range"] / m[disc]["median"] >= 0.5 * lg_disc},
         {"check": "4b median within-run year range below legacy", "value": m[yr]["median"],
          "legacy": lg[yr]["median"], "ok": m[yr]["median"] < lg[yr]["median"]},
         {"check": "4b worst within-run year range below legacy", "value": m[yr]["max"],

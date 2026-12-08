@@ -107,8 +107,8 @@ correct. Summing the column directly would show 4.16 (416%) on a total row.
 at nominal weights when several currencies are in context (see Conventions).
 Compare a category with its target within one currency, or swap in
 `[Sales Amount (USD)]` and `[Gross Margin % (USD)]` for a converted view. At
-seed 42 the overall margin is 24.52% nominal and 24.54% converted, because the
-per-currency margins happen to be close (24.0%–25.2%); do not rely on that for
+seed 42 the overall margin is 25.62% both nominal and converted, because the
+per-currency margins happen to be close (25.3%–26.5%); do not rely on that for
 other seeds or filters.
 
 ## 2. Discount policy — naive and optimized versions
@@ -357,10 +357,10 @@ Keep these populations distinct:
 
 `TargetAssortmentSize` is defined against the third population over a trailing
 12 months; it is derived from the catalog count (see the semantics document).
-At seed 42 with the full catalog: 7,930 catalog products, 7,612 that ever sold
-(96.0%, close to `active_ratio` 0.96 but not the same set), and the same 7,612
-in the last 12 months. Products do not stop selling during the horizon, so the
-trailing window does not yet show any product lifecycle.
+At seed 42 with the full catalog: 7,930 catalog products, 7,600 that ever sold
+(95.8%, close to `active_ratio` 0.96 but not the same set), and 7,384
+in the last 12 months. The others are slow sellers, not products taken out of the
+range, so the trailing window does not yet show any product lifecycle.
 
 ```DAX
 -- IsCurrent is boolean in the Parquet templates and 0/1 in the CSV templates;
@@ -457,8 +457,8 @@ RETURN
 **Is there anything to clear?** A product past its threshold has three
 possible inventory states at the as-of snapshot: stock on hand, an Inventory
 record with zero on hand, or no Inventory record at all (C-class or short
-history, never stocked). At seed 42 on 2025-12-31 only 31% of flagged products
-have stock; the other 69% have no Inventory record. A clearance *candidate*
+history, never stocked). At seed 42 on 2025-12-31 only 14% of flagged products
+have stock; the other 86% have no Inventory record. A clearance *candidate*
 needs stock:
 
 ```DAX
@@ -612,8 +612,8 @@ RETURN DIVIDE ( SUM ( Inventory[QuantitySold] ), [Average Units On Hand] ) * DIV
 ```
 
 Compare `[Unit Turnover (annualised)]` with `Warehouse[TargetInventoryTurnover]`
-per warehouse; at seed 42 the median warehouse turns 1.6 times a year against a
-target of 7.3. Financial turnover at cost:
+per warehouse; at seed 42 the median warehouse turns 3.5 times a year against a
+target of 7.9. Financial turnover at cost:
 
 ```DAX
 Inventory Value = SUMX ( Inventory, Inventory[QuantityOnHand] * RELATED ( Products[UnitCost] ) )
@@ -628,8 +628,8 @@ VAR Months = DISTINCTCOUNT ( Inventory[SnapshotDate] )
 RETURN DIVIDE ( [Inventory COGS], [Average Inventory Value] ) * DIVIDE ( 12, Months )
 ```
 
-At seed 42 the median warehouse's financial turnover is 1.53 against a unit
-turnover of 1.68: in a typical warehouse the stock on hand costs a little more
+At seed 42 the median warehouse's financial turnover is 2.73 against a unit
+turnover of 3.54: in a typical warehouse the stock on hand costs more
 per unit than the units sold.
 `Products[UnitCost]` is the dimension's cost; use the month's posted
 `Sales[UnitCost]` if cost history matters.

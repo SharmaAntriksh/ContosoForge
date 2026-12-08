@@ -201,7 +201,17 @@ stores:
   #   EUR: 0.30                        # 30% in Eurozone cities
   #   GBP: 0.10                        # 10% in UK cities
   #   INR: 0.20                        # 20% in Indian cities
-  # (omit to use population-weighted distribution across all regions)
+  # (omit to place stores where the customers live)
+  # What each type of store sells: the share of all subcategories it carries.
+  # A convenience store starts with food and care products, and only online
+  # stores and the largest stores carry furniture and appliances.
+  assortment:
+    enabled: true                      # false = every store sells everything
+    coverage:
+      Online: 1.0
+      Hypermarket: 0.85
+      Supermarket: 0.50
+      Convenience: 0.25
   closing:
     enabled: true
     close_share: 0.20                  # fraction of physical stores that close

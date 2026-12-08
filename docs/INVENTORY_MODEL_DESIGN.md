@@ -133,9 +133,11 @@ both with α = 0.2. Before a pair has history, blend a prior with weight
 n ÷ (n + 3) on the observed forecast after n months.
 
 Prior = popularity share × expected chain units per month × warehouse share.
-Expected chain units come from `scale.sales_rows`, the expected units per line
-and the month count. Warehouse share comes from the store → warehouse mapping
-and the store demand weights. All are known at dimension time; no new
+The popularity share counts each product once, whatever its number of versions,
+and follows what the stores carry. Expected chain units come from
+`scale.sales_rows`, the month count and the expected units per line, which
+include `min_qty`, prices and the larger quantities of companies. Warehouse
+share comes from the store → warehouse mapping and the store demand weights. All are known at dimension time; no new
 fact-to-dimension write. Popularity rank-correlates only 0.22 with realized
 units, so the credibility weight matters.
 
@@ -215,8 +217,8 @@ ordered quantities reconcile with explicit outcomes.
 
 ### 8. Seasonality
 
-**Recommended:** move the Sales seasonality table
-(`chunk_builder._SEASON_SALES_BOOST`) to `src/defaults.py` and use it in both
+**Recommended:** keep the Sales seasonality table in `src/defaults.py`
+(`SEASONALITY_MONTH_FACTORS`) and use it in both
 Sales and the model, as a multiplicative index normalized to a mean of 1 per
 year. Forecasts learn from deseasonalized demand, and the index is applied over
 the protection interval. Legacy keeps its own table. Effect: +5% stock, −0.3

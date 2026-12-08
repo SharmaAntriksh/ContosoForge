@@ -733,7 +733,7 @@ function App() {
               })}
               {Object.keys(cfg.storeStaffingRanges || {}).length === 0 && <Hint>No staffing ranges configured. Stores use default staff counts.</Hint>}
             </Box>
-            <Box title="Region weights" help="Fraction of stores per currency region. Omit for population-weighted distribution.">
+            <Box title="Region weights" help="Fraction of stores per currency region. Omit to place stores where the customers live.">
               {Object.entries(cfg.storeRegionWeights || {}).map(([code, weight]) =>
                 <R2 key={code}>
                   <F label={code}><N value={weight} onChange={v => s("storeRegionWeights", {...(cfg.storeRegionWeights || {}), [code]: v})} min={0} max={1} step={0.05} /></F>
@@ -1127,7 +1127,7 @@ function App() {
             {/* ── Quantity (basket size) ── */}
             <Section num="Q" title="Quantity (Basket Size)">
               <R3>
-                <F label="Poisson lambda" help="Base expected items per order."><N value={mf.qtyLambda} onChange={v => sm("qtyLambda", v)} min={0.1} max={10} step={.1} /></F>
+                <F label="Extra units" help="Average units after the first one on a line of everyday goods, such as food. Other products keep their proportion to it."><N value={mf.qtyLambda} onChange={v => sm("qtyLambda", v)} min={0.1} max={10} step={.1} /></F>
                 <F label="Min qty"><N value={mf.qtyMin} onChange={v => sm("qtyMin", v)} min={1} step={1} /></F>
                 <F label="Max qty"><N value={mf.qtyMax} onChange={v => sm("qtyMax", v)} min={1} step={1} /></F>
               </R3>
@@ -1149,13 +1149,13 @@ function App() {
             <Section num="P" title="Pricing" defaultOpen={false}>
               <Box title="Inflation">
                 <R3>
-                  <F label="Annual rate"><N value={mf.inflationRate} onChange={v => sm("inflationRate", v)} min={0} max={.5} step={.005} /></F>
-                  <F label="Month volatility"><N value={mf.inflationVolatility} onChange={v => sm("inflationVolatility", v)} min={0} max={.1} step={.001} /></F>
+                  <F label="Annual rate" help="Yearly inflation. A product changes its price once or twice a year and then catches up."><N value={mf.inflationRate} onChange={v => sm("inflationRate", v)} min={0} max={.5} step={.005} /></F>
+                  <F label="Volatility" help="How much a price change differs from inflation."><N value={mf.inflationVolatility} onChange={v => sm("inflationVolatility", v)} min={0} max={.1} step={.001} /></F>
                   <F label="Factor clip range">
                     <div style={{display: "flex", gap: 6, alignItems: "center"}}>
                       <N aria-label="Minimum inflation factor" value={mf.inflationClipMin} onChange={v => sm("inflationClipMin", v)} min={.5} max={2} step={.01} style={{width: 80}} />
                       <span style={{color: "var(--muted)"}}>–</span>
-                      <N aria-label="Maximum inflation factor" value={mf.inflationClipMax} onChange={v => sm("inflationClipMax", v)} min={.5} max={3} step={.01} style={{width: 80}} />
+                      <N aria-label="Maximum inflation factor" value={mf.inflationClipMax} onChange={v => sm("inflationClipMax", v)} min={.5} max={10} step={.01} style={{width: 80}} />
                     </div>
                   </F>
                 </R3>

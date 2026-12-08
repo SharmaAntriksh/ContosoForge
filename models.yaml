@@ -25,23 +25,24 @@ models:
                                     #   volatile | double-dip
                                     #   stagnation
   # ================================================================
-  # QUANTITY — items per order (basket size)
+  # QUANTITY — units per order line
   # ================================================================
+  # Every line has one unit plus a random number of extra ones.
   quantity:
-    base_poisson_lambda: 1.6
+    base_poisson_lambda: 1.6       # extra units of food and drinks, on average. Other
+                                   #   products follow in proportion: clothing about a
+                                   #   fifth, devices and large items almost none
     min_qty: 1
-    max_qty: 8
+    max_qty: 8                     # for people; companies can buy more at a time
     truncate_at_max: true
-    max_redraw_attempts: 8
 
-    # Quantity depends on price + product propensity (elasticity),
-    # so cheap staples sell in larger baskets than expensive durables.
+    # Cheap and popular products sell more units per line than others of their kind.
     elasticity:
       enabled: true
-      price_elasticity: 0.5        # ε: qty *= (price / reference_price)^(-ε)
-      reference_price: null        # null = median catalog list price (auto)
+      price_elasticity: 0.5        # ε: extra units *= (price / reference_price)^(-ε)
+      reference_price: null        # null = median list price of the product's subcategory
       factor_clip: [0.4, 2.5]
-      propensity_strength: 0.4     # γ: qty *= (PopularityScore / 50)^γ
+      propensity_strength: 0.4     # γ: extra units *= (PopularityScore / 50)^γ
       propensity_clip: [0.6, 1.6]
 
     monthly_factors:
@@ -62,13 +63,15 @@ models:
 
 
   # ================================================================
-  # PRICING — inflation drift + realistic price snapping
+  # PRICING — price changes over time + realistic price points
   # ================================================================
   pricing:
     inflation:
-      annual_rate: 0.10
-      month_volatility_sigma: 0.015
-      factor_clip: [1.00, 1.50]
+      # A product changes its price once or twice a year, and then catches up
+      # with this yearly inflation.
+      annual_rate: 0.03
+      month_volatility_sigma: 0.008    # how much a change differs from inflation
+      factor_clip: [1.00, 3.00]        # lowest and highest price, relative to ListPrice
       volatility_seed: 123
 
     markdown:
@@ -116,6 +119,8 @@ models:
           - { max: 10000, step: 25 }
           - { max: 1e18,  step: 50 }
 
+      # Only for discounts from the ladder. A promotion takes its exact
+      # percentage off the price, to the cent.
       discount:
         # bands are keyed to the DISCOUNT amount (not UnitPrice): a $3 markdown
         # snaps on the <=10 step, so small discounts on pricey items are not
@@ -144,15 +149,14 @@ models:
 
 
   # ================================================================
-  # BASKET THEME — co-purchase correlation within an order
+  # BASKET — products bought together
   # ================================================================
-  # Each order is assigned a hash-seeded theme (a group of subcategories);
-  # a share of its off-theme lines are redirected into that theme so multi-line
-  # orders hold complementary items and affinity mining recovers real rules.
+  # A share of the lines after the first come from a subcategory that goes with
+  # the first product, such as computer accessories with a laptop. The groups
+  # are listed in BASKET_GROUPS in src/defaults.py.
   basket:
     enabled: true
-    num_themes: 6      # number of subcategory groups
-    strength: 0.5      # share of off-theme lines redirected toward the theme
+    strength: 0.5      # share of later lines that match the first product
 
 
   # ================================================================
@@ -169,9 +173,9 @@ models:
       enabled: true
       business_channel_share: 0.70  # organization orders routed to B2B/partner
       b2b_channel_share: 0.70       # remainder uses PartnerReseller
-      quantity_multiplier: 1.45
-      company_scale_strength: 0.30  # employee/location scale raises quantity
-      procurement_strength: 0.15    # purchasing cadence shapes quantity/routing
+      quantity_multiplier: 4.0      # units per line compared with a person (middle-sized company)
+      company_scale_strength: 2.2   # the largest company buys e^2.2 = 9 times as much as the smallest
+      procurement_strength: 0.3     # companies that order rarely buy more at a time
       category_strength: 0.55       # industry-conditioned category preference
 
 
@@ -183,10 +187,10 @@ models:
   # more / faster returns.
   fulfillment:
     enabled: true
-    p_early: 0.10               # share delivered early
-    p_delayed: 0.08             # per-line late share; ~13-14% of orders late
-                                #   (order-grain = 1-(1-p)^lines_per_order), in
-                                #   the realistic retail 5-15% band. On-time = rest.
+    p_early: 0.10               # share of shipped lines delivered early
+    p_delayed: 0.08             # share of shipped lines delivered late. About 5% of
+                                #   all orders have a late line, because store
+                                #   purchases and downloads are never late.
     delay_distribution: triangular   # uniform | triangular
     delay_min: 1
     delay_max: 10

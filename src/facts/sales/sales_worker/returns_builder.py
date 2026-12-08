@@ -12,6 +12,7 @@ from src.defaults import (
     RETURN_REASON_LATE_DELIVERY_KEY,
     RETURN_REASON_OTHER_KEY,
     RETURN_REASON_QUALITY_KEYS,
+    RETURN_REASON_SHIPPING_DAMAGE_KEY,
 )
 from src.exceptions import SalesError
 from src.facts.sales.sales_logic.core.delivery import line_friction
@@ -33,6 +34,7 @@ _RETURN_EVENT_SALT = np.uint64(0x8E7040DE00000001)
 RETURNS_REQUIRED_DETAIL_COLS: tuple[str, ...] = (
     "OrderNumber",
     "OrderLineNumber",
+    "OrderDate",
     "DueDate",
     "DeliveryDate",
     "Quantity",
@@ -132,34 +134,30 @@ def _sample_return_reasons(
     reason_keys: np.ndarray,
     reason_probs: np.ndarray,
     delivered_late: np.ndarray,
+    shipped: np.ndarray,
     quality_mask: np.ndarray,
     quality_multiplier: np.ndarray | None,
 ) -> np.ndarray:
-    late_reason = reason_keys == RETURN_REASON_LATE_DELIVERY_KEY
-    on_time_weights = np.where(late_reason, 0.0, reason_probs)
-    # A row with no eligible positive weights has a zero CDF and selects Other.
-    # This can occur when the configuration gives all weight to Late delivery.
-    keys = np.append(reason_keys, np.int32(RETURN_REASON_OTHER_KEY))
-    draw = rng.random(delivered_late.size)
+    # Only a late line can be returned for its late delivery, and only one that
+    # was shipped for shipping damage.
+    eligible = np.tile(reason_probs, (delivered_late.size, 1))
+    eligible[np.ix_(~delivered_late, reason_keys == RETURN_REASON_LATE_DELIVERY_KEY)] = 0.0
+    eligible[np.ix_(~shipped, reason_keys == RETURN_REASON_SHIPPING_DAMAGE_KEY)] = 0.0
 
-    if quality_multiplier is None:
-        reason_idx = np.searchsorted(_reason_cdf(reason_probs), draw, side="right")
-        on_time = ~delivered_late
-        reason_idx[on_time] = np.searchsorted(
-            _reason_cdf(on_time_weights), draw[on_time], side="right",
-        )
-    else:
-        weights = np.where(delivered_late[:, None], reason_probs, on_time_weights)
+    weights = eligible
+    if quality_multiplier is not None:
+        weights = eligible.copy()
         weights[:, quality_mask] *= quality_multiplier[:, None]
         # If risk weighting erases all eligible reasons, keep the eligible base
         # distribution. This must not restore a reason forbidden for the line.
         zero_weight = ~weights.any(axis=1)
-        weights[zero_weight] = np.where(
-            delivered_late[zero_weight, None], reason_probs, on_time_weights,
-        )
-        reason_idx = (draw[:, None] >= _reason_cdf(weights)).sum(axis=1)
+        weights[zero_weight] = eligible[zero_weight]
 
-    return keys[reason_idx]
+    # A row with no eligible positive weights has a zero CDF and selects Other.
+    # This can occur when the configuration gives all weight to Late delivery.
+    keys = np.append(reason_keys, np.int32(RETURN_REASON_OTHER_KEY))
+    draw = rng.random(delivered_late.size)
+    return keys[(draw[:, None] >= _reason_cdf(weights)).sum(axis=1)]
 
 
 def _as_np_i64(x) -> np.ndarray:
@@ -374,8 +372,16 @@ def build_sales_returns_from_detail(
     # SAME per-line friction the delivery pass used (recomputed here from
     # OrderNumber+line) makes late-delivered lines both more likely to be
     # returned and returned sooner.
+    # Lines handed over in a store (due on the order date) had no delivery: they
+    # get the average friction.
+    shipped_all = (
+        _to_np_date_days(_col_np(detail_cc, "DueDate"))
+        > _to_np_date_days(_col_np(detail_cc, "OrderDate"))
+    )
     use_friction = (cfg.friction_return_boost > 0.0) or (cfg.friction_lag_shorten > 0.0)
-    friction_all = line_friction(so_all, line_all) if use_friction else None
+    friction_all = (
+        np.where(shipped_all, line_friction(so_all, line_all), 0.5) if use_friction else None
+    )
 
     # Select candidate return lines (only positive-quantity lines can be returned).
     _return_mult = _risk_for_keys(product_return_risk_by_key, prod_all)
@@ -529,7 +535,8 @@ def build_sales_returns_from_detail(
     ret_date = (delivery_exp + lag).astype("datetime64[D]", copy=False)
 
     # Reason eligibility uses the sold line's dates. A late sibling line does
-    # not make this line late, and shipping damage does not depend on lateness.
+    # not make this line late, and shipping damage does not depend on lateness,
+    # only on being shipped.
     quality_mask = np.array([key in cfg.quality_keys for key in reason_keys], dtype=bool)
     defect_strength = max(0.0, float(cfg.product_defect_reason_strength))
     quality_multiplier = None
@@ -537,7 +544,7 @@ def build_sales_returns_from_detail(
         quality_multiplier = np.maximum(0.0, 1.0 + defect_strength * (defect_risk_exp - 1.0))
     reason = _sample_return_reasons(
         rng, reason_keys, reason_probs, np.repeat(delivery > due, num_events),
-        quality_mask, quality_multiplier,
+        np.repeat(shipped_all[mask], num_events), quality_mask, quality_multiplier,
     )
 
     # --- ReturnNetPrice: per-unit net price of the returned item ---

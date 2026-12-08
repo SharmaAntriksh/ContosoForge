@@ -297,6 +297,7 @@ def _load_sales_pools(
     _corr = _build_correlation_lookups(
         parquet_folder_p, _stores.store_keys, _stores.store_to_geo, _stores.store_type_map,
         _prod.product_np, _promos.promo_keys_all, _promos.promo_df,
+        store_demand_weight=_stores.store_demand_weight,
     )
 
     return SalesPools(
@@ -312,6 +313,8 @@ def _warn_ignored_settings(sales_cfg, models_cfg) -> None:
         ("models.macro_demand", models_cfg.macro_demand, ("bootstrap_months",)),
         ("models.customers", models_cfg.customers,
          ("new_customer_share", "max_new_fraction_per_month", "discovery_shape")),
+        ("models.basket", models_cfg.basket, ("num_themes",)),
+        ("models.quantity", models_cfg.quantity, ("max_redraw_attempts",)),
     ):
         ignored = [n for n in names if getattr(node, n, None) is not None]
         if ignored:
@@ -818,7 +821,7 @@ def generate_sales_fact(
     _shm = SharedArrayGroup()
     _shm.publish_dict(worker_cfg, SHARED_FIELDS)
 
-    # Pre-build expensive derived structures (brand buckets, assortment, salesperson, brand probs)
+    # Pre-build expensive derived structures (store ranges, salespeople)
     _prebuild_shared_structures(worker_cfg, _shm, _prod, _stores, _emps, seed)
 
     collector = ChunkResultCollector(tables, budget_acc, inventory_acc, wishlists_acc, complaints_acc)

@@ -142,6 +142,9 @@ class State:
     customer_last_eff_end_by_key = None     # dense key -> exact end epoch day; max=open
     customer_new_promo_end_by_key = None    # dense key -> exact promotion deadline
     customer_loyalty_tier_by_key = None     # dense key -> LoyaltyTierKey (0=unknown)
+    customer_gender_code_by_key = None       # dense key -> 0 neutral, 1 male, 2 female
+    customer_digital_access_by_key = None    # dense key -> bit 1 online account, bit 2 app
+    digital_access_shares = (1.0, 1.0)       # share of customers with an account, with the app
     customer_income_score_by_key = None      # dense key -> income percentile score [-1, 1]
     customer_is_organization_by_key = None  # dense key -> 1 for organization customers
     customer_org_scale_score_by_key = None  # dense key -> company-size score [0, 1]
@@ -202,16 +205,20 @@ class State:
     # --------------------------------------------------------------
     # Mappings
     # --------------------------------------------------------------
-    store_to_product_rows = None  # assortment: list[StoreKey] -> np.ndarray of product row indices
+    store_carries_subcat = None  # bool [StoreKey, subcategory]; None = every store sells all
 
     # --------------------------------------------------------------
     # Column correlation data (worker-side lookups)
     # --------------------------------------------------------------
-    # Customer geography (for store geo-bias)
-    customer_geo_key = None          # dense int32: customer pool index -> GeographyKey
+    # Where customers live and which stores they use
+    customer_geo_key = None          # dense int32: CustomerKey -> GeographyKey
     geo_to_country_id = None         # dense int32: GeographyKey -> country_id
     store_to_country_id = None       # dense int32: StoreKey -> country_id
-    country_to_store_keys = None     # list[np.ndarray]: country_id -> store keys
+    store_home_weight = None         # float [GeographyKey, store position]: stores at home
+    store_backup_weight = None       # float [GeographyKey, store position]: when none is open
+    geo_is_south = None              # bool: GeographyKey lies south of the equator
+    store_is_south = None            # bool by StoreKey
+    store_is_online = None           # bool by StoreKey
 
     # Store type -> channel constraint
     store_channel_keys = None        # list[np.ndarray]: StoreKey -> valid ChannelKey[]
@@ -219,7 +226,19 @@ class State:
 
     # Product channel eligibility (aligned with product_np rows)
     product_channel_eligible = None  # int8 2-D: (n_products, n_channel_groups) — 4 groups: store/online/marketplace/b2b
-    product_price_score = None       # product-row-aligned price percentile [-1, 1]
+    product_target_gender = None     # product-row-aligned: 0 anyone, 1 male, 2 female
+    product_delivery_kind = None     # product-row-aligned: 0 normal, 1 too large to take along, 2 download
+
+    # What people buy (see prep/shopping.py)
+    product_subcat_pos = None        # product-row-aligned position in the subcat_* arrays
+    product_base_weight = None       # product-row-aligned sales weight in a normal month
+    product_extra_units = None       # product-row-aligned mean units beyond the first
+    product_price_rank = None        # product-row-aligned price rank in its subcategory [-1, 1]
+    subcat_cycle_months = None       # months until people replace the item, 0 = any time
+    subcat_repeat = None             # share of purchases that repeat a usual product
+    subcat_price_level = None        # mean price score of the subcategory [-1, 1]
+    subcat_category = None           # CategoryKey
+    subcat_companions = None         # bool [subcategory, subcategory]: bought together
     product_category_key = None      # product-row-aligned CategoryKey
 
     # Promotion channel category
@@ -309,9 +328,6 @@ class State:
     # is a pre-bind placeholder only (the getattr(..., <default>) reads that
     # remain are post-bind defensive fallbacks).
     # --------------------------------------------------------------
-    brand_to_row_idx = None
-    brand_prob_by_month = None
-    product_brand_key = None
     product_category_id_by_pool = None
     product_brand_id_by_pool = None
     product_color_id_by_pool = None
@@ -322,7 +338,6 @@ class State:
     product_seasonality = None
     product_return_risk_by_key = None
     product_defect_risk_by_key = None
-    product_subcat_key = None
     promo_salience_all = None
     _channel_to_elig_group = None
     sales_output = None

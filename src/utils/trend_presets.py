@@ -32,6 +32,7 @@ from typing import Any, Dict, List, Optional
 import numpy as np
 import pandas as pd
 
+from src.defaults import PRICE_CHANGE_INTERVALS
 from src.engine.config.config_schema import CustomersDemandConfig, MacroDemandConfig
 from src.exceptions import ConfigError
 from src.utils.config_merge import pydantic_to_explicit_dict, deep_merge
@@ -831,7 +832,13 @@ def _volume_factors(revenue_factors: dict, inflation, n_years: int) -> dict:
     lo, hi = sorted(float(v) for v in inflation.factor_clip)
     months = np.arange(n_years * 12)
     rate = float(np.clip(float(inflation.annual_rate), -0.5, 2.0))  # as in the pricing pipeline
-    price = np.clip((1.0 + rate) ** (months / 12.0), lo, hi)
+    # A price follows inflation up to its last change. Products change theirs in
+    # different months, so the time since then is spread evenly over the interval.
+    price = np.zeros(months.size)
+    for interval, share in PRICE_CHANGE_INTERVALS.items():
+        for since in range(interval):
+            level = (1.0 + rate) ** (np.maximum(months - since, 0) / 12.0)
+            price += share / interval * np.clip(level, lo, hi)
     price = price.reshape(-1, 12).mean(axis=1)
     return {"mode": "once", "values": (revenue * price[0] / price).tolist()}
 

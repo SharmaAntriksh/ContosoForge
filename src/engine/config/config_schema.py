@@ -1088,7 +1088,7 @@ class QuantityElasticityConfig(_Base):
     # stronger price sensitivity. 0 disables the price term.
     price_elasticity: float = 0.5
     # Reference price the elasticity is measured against. None = the median
-    # catalog ListPrice (auto, computed once per run from the product pool).
+    # ListPrice of the product's own subcategory.
     reference_price: Optional[float] = None
     # Clamp the multiplicative price factor so extreme prices don't blow up qty.
     factor_clip: List[float] = [0.4, 2.5]
@@ -1103,7 +1103,7 @@ class QuantityModelConfig(_Base):
     min_qty: int = 1
     max_qty: int = 8
     truncate_at_max: bool = True
-    max_redraw_attempts: int = Field(default=8, ge=0, le=32)
+    max_redraw_attempts: Optional[int] = None   # no longer used; accepted with a warning
     monthly_factors: List[float] = Field([1.0] * 12, min_length=12, max_length=12)
     noise_sigma: float = 0.12
     elasticity: QuantityElasticityConfig = QuantityElasticityConfig()
@@ -1126,9 +1126,12 @@ def _check_factor_clip(value: List[float]) -> List[float]:
 
 
 class InflationConfig(_Base):
-    annual_rate: float = 0.05
-    month_volatility_sigma: float = 0.012
-    factor_clip: Annotated[List[float], AfterValidator(_check_factor_clip)] = [1.00, 1.30]
+    """Price changes of products without price history. Each product changes its
+    price once or twice a year and then catches up with inflation."""
+    annual_rate: float = 0.03
+    # How much a price change differs from inflation (standard deviation).
+    month_volatility_sigma: float = 0.008
+    factor_clip: Annotated[List[float], AfterValidator(_check_factor_clip)] = [1.00, 3.00]
     volatility_seed: int = 123
     apply_with_scd2: bool = True
 
@@ -1173,11 +1176,8 @@ class DiscountAppearanceConfig(_Base):
 
 class AppearanceConfig(_Base):
     enabled: bool = True
-    # The posted UnitPrice/UnitCost snap is always deterministic per
-    # (ProductID, month): the stochastic round + ending are hash-seeded on
-    # (product, month) instead of the per-row chunk RNG, so every sales line for
-    # the same product-month carries the same posted price (per-line variation
-    # lives only in DiscountAmount). See CLAUDE.md gotcha #26.
+    # Every sales line of a product and month carries the same posted UnitPrice
+    # and UnitCost (per-line variation lives only in DiscountAmount).
     unit_price: PriceAppearanceUnitConfig = PriceAppearanceUnitConfig()
     unit_cost: PriceAppearanceUnitConfig = PriceAppearanceUnitConfig()
     discount: DiscountAppearanceConfig = DiscountAppearanceConfig()
@@ -1405,19 +1405,15 @@ class FulfillmentConfig(_Base):
 
 
 class BasketConfig(_Base):
-    """Order-level basket-theme correlation. Each order is assigned a
-    hash-seeded "theme" (a group of product subcategories); a share of its lines
-    are biased toward that theme's subcategories, so a multi-line order holds
-    complementary items and market-basket mining recovers real association rules
-    instead of only marginal frequencies.
-
-    Hash-seeded on OrderNumber+OrderLineNumber (never the chunk RNG), so it only
-    changes *which* product a line carries — chunk/worker deterministic, no
-    effect on row counts or customer assignment.
+    """Products bought together. A share of the lines after the first of an order
+    come from a subcategory that goes with the first product (a laptop with
+    computer accessories; see ``BASKET_GROUPS`` in ``src/defaults.py``), so
+    market-basket analysis finds believable rules. It only changes which product
+    a line carries, never row counts or customers.
     """
     enabled: bool = True
-    num_themes: int = Field(default=6, ge=2)   # subcategory groups
-    strength: Rate = 0.5                        # share of off-theme lines redirected
+    strength: Rate = 0.5                # share of later lines that match the first
+    num_themes: Optional[int] = None    # no longer used; accepted with a warning
 
 
 class IncomeProductPreferenceConfig(_Base):
@@ -1438,9 +1434,12 @@ class OrganizationSegmentConfig(_Base):
     enabled: bool = True
     business_channel_share: float = Field(default=0.70, ge=0.0, le=1.0)
     b2b_channel_share: float = Field(default=0.70, ge=0.0, le=1.0)
-    quantity_multiplier: float = Field(default=1.45, ge=1.0, le=4.0)
-    company_scale_strength: float = Field(default=0.30, ge=0.0, le=1.5)
-    procurement_strength: float = Field(default=0.15, ge=0.0, le=1.0)
+    # Units per line compared with a person, for a company of middle size.
+    quantity_multiplier: float = Field(default=4.0, ge=1.0, le=50.0)
+    # The largest company buys exp(strength) times as much as the smallest.
+    company_scale_strength: float = Field(default=2.2, ge=0.0, le=5.0)
+    # Companies that order rarely buy up to exp(strength) times as much at a time.
+    procurement_strength: float = Field(default=0.3, ge=0.0, le=2.0)
     category_strength: float = Field(default=0.55, ge=0.0, le=3.0)
 
 

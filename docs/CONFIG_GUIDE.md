@@ -291,6 +291,9 @@ Store dimension: physical and online store configuration.
 |-----|-------------|---------|
 | `stores.online_stores` | Number of online-only stores carved from the total store count (`scale.stores`). These get StoreType "Online" instead of physical store types. | `5` |
 | `stores.ensure_iso_coverage` | When `true`, ensures at least one store exists per ISO currency code used in exchange rates. Prevents missing-store gaps in cross-currency analytics. | `true` |
+| `stores.region_weights` | Share of the stores per currency, for example `{ USD: 0.40, EUR: 0.30 }`. Leave it out to place stores where the customers live. | not set |
+| `stores.assortment.enabled` | Whether a store sells only part of the catalog. When `false`, every store sells everything. | `true` |
+| `stores.assortment.coverage` | Share of all subcategories that each type of store sells. Small stores start with food and care products; only online stores and the largest stores sell furniture and appliances. | `{ Online: 1.0, Hypermarket: 0.85, Supermarket: 0.50, Convenience: 0.25 }` |
 | `stores.staffing_ranges` | `[min, max]` planned headcount per physical store type, including the manager. Online stores have a planned headcount of 1. Actual headcount stays close to it after transfers and closures. | `{ Supermarket: [8, 20], Hypermarket: [15, 40], Convenience: [2, 6] }` |
 | `stores.closing.enabled` | Master toggle for store closures. When `false`, all stores remain open for the entire date range. | `true` |
 | `stores.closing.close_share` | Fraction of physical stores that close. Closing dates are distributed across the simulation period. | `0.20` |

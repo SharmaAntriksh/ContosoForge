@@ -20,7 +20,7 @@ against the part that owns them instead of following them.
 | ✅ | 5 | [Stores, warehouses and employees](#part-5-stores-warehouses-and-employees) | Dimensions | 5,800 |
 | ✅ | 6 | [Dates, currency, promotions and lookups](#part-6-dates-currency-promotions-and-lookups) | Dimensions | 3,600 |
 | ✅ | 7 | [Sales: planning](#part-7-sales-planning) | Facts | 4,600 |
-| | 8 | [Sales: building the rows](#part-8-sales-building-the-rows) | Facts | 7,600 |
+| ✅ | 8 | [Sales: building the rows](#part-8-sales-building-the-rows) | Facts | 7,600 |
 | | 9 | [Sales: workers, returns and writing](#part-9-sales-workers-returns-and-writing) | Facts | 5,400 |
 | | 10 | [Budget, inventory, wishlists and complaints](#part-10-budget-inventory-wishlists-and-complaints) | Facts | 6,000 |
 | ✅ | 11 | [Packaging, Power BI and quality report](#part-11-packaging-power-bi-and-quality-report) | Output | 4,700 |
@@ -35,8 +35,9 @@ and count Python only.
 
 Found during those reviews and not fixed or checked yet:
 
-- [ ] **Part 10:** stock turns over much more slowly than the target in Warehouses. With the default settings warehouses reach about a fifth of `TargetInventoryTurnover` (median 0.20), so the quality report fails its turnover check.
-- [ ] **Part 10:** with customer history on, some complaints are dated after the customer left (61 of 2,282 in a default run). `src/facts/complaints/runner.py` reads the end dates of current customer versions only.
+- [ ] **Part 10:** stock turns over much more slowly than the target in Warehouses. With the default settings warehouses reach about half of `TargetInventoryTurnover` (median 0.51), just enough to pass. With customer and product history on they reach 0.42, so the quality report fails its turnover check.
+- [ ] **Part 10:** with customer history on, some complaints are dated after the customer left (77 of 2,282 in a default run). `src/facts/complaints/runner.py` reads the end dates of current customer versions only.
+- [ ] **Part 10:** complaints about late delivery can be about lines that arrived on time. They only leave out lines handed over in the store or downloaded.
 - [ ] **Part 12:** run a SQL Server import into a container, where the server sees the files under another path (`-ServerDataPath`). Imports into a local SQL Server work.
 
 ## Suggested order
@@ -152,12 +153,12 @@ part and the one that most shapes realism, so review it in the pieces below.
 - **Hands on:** finished sales rows for each chunk to part 9.
 - **Split further:**
   - **8a Customers and orders:** `core/customer_sampling.py`, `core/allocation.py`, `core/orders.py`, `eligibility.py`
-  - **8b Product choice and row assembly:** `chunk_builder.py`, `core/basket.py`, `weights.py`, `columns.py`, `globals.py`, `plan_math.py`
+  - **8b Product choice and row assembly:** `chunk_builder.py`, `core/store_choice.py`, `core/product_choice.py`, `weights.py`, `columns.py`, `globals.py`, `plan_math.py`
   - **8c Price, quantity, promotion and delivery:** `pricing_pipeline.py`, `quantity_model.py`, `core/pricing.py`, `core/promotions.py`, `core/delivery.py`
   - **8d Mix changing over time:** `temporal_mix.py`, `temporal_mix_diagnostics.py`
 - **Review for:** believable baskets and repeat buying, sales only while customer, store and product are active, discounts that agree with promotions, ID overflow.
 - **Watch:** results must not change with the number of workers. `UnitPrice` and `UnitCost` are fixed per product and month.
-- **Tests:** `test_sales_logic.py`, `test_basket.py`, `test_pricing_pipeline.py`, `test_quantity_model.py`, `test_state.py`, `test_order_date_clamp.py`, `test_employee_key_drop.py`, `test_chunk_id_integrity.py`, `test_store_demand_weight.py`, `test_product_sampling_counter.py`, `test_channel_time_counter.py`, `test_temporal_mix.py`, `test_temporal_mix_calibration.py`, `test_sales_phase3_fidelity.py`, `test_sales_single_source.py`, `test_sales_determinism_workers.py`, `test_sales_determinism_chunksize.py`, `test_sales_snapshot.py`
+- **Tests:** `test_sales_logic.py`, `test_shopping.py`, `test_pricing_pipeline.py`, `test_quantity_model.py`, `test_state.py`, `test_order_date_clamp.py`, `test_employee_key_drop.py`, `test_chunk_id_integrity.py`, `test_store_demand_weight.py`, `test_channel_time_counter.py`, `test_temporal_mix.py`, `test_temporal_mix_calibration.py`, `test_sales_phase3_fidelity.py`, `test_sales_single_source.py`, `test_sales_determinism_workers.py`, `test_sales_determinism_chunksize.py`, `test_sales_snapshot.py`
 - **Read first:** `sales-internals` skill, [analytical semantics](ANALYTICAL_SEMANTICS.md)
 
 ## Part 9: Sales: workers, returns and writing

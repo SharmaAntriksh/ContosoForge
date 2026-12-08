@@ -347,16 +347,39 @@ class TestQuantityElasticity:
         assert q_pop.mean() > q_unpop.mean() * 1.3
 
     def test_reference_price_auto_from_product_pool(self):
-        """reference_price=None resolves to the median catalog ListPrice."""
+        """reference_price=None compares a product with its own subcategory."""
         from src.facts.sales.sales_models.quantity_model import _reference_price
         # product_np columns: [ProductKey, ListPrice, UnitCost]
         State.product_np = np.array(
             [[1, 10.0, 4.0], [2, 100.0, 40.0], [3, 1000.0, 400.0]],
             dtype=np.float64,
         )
-        assert _reference_price(None) == 100.0
+        products = np.array([2, 0, 1])
+        np.testing.assert_array_equal(_reference_price(None, products), [100.0] * 3)
+
+        _reset_cache()
+        State.product_subcat_pos = np.array([0, 0, 1])
+        np.testing.assert_array_equal(_reference_price(None, products), [1000.0, 55.0, 55.0])
         # explicit config value overrides the auto median
-        assert _reference_price(250.0) == 250.0
+        assert _reference_price(250.0, products) == 250.0
+
+    def test_kind_of_product_and_buyer_decide_the_units(self):
+        """Several drinks, one refrigerator; companies buy more of both."""
+        self._bind(enabled=False)
+        State.product_extra_units = np.array([1.6, 0.02])
+        n = 5000
+        dates = np.array(["2023-06-15"] * n, dtype="datetime64[D]")
+
+        def units(product, multiplier=1.0):
+            return build_quantity(
+                np.random.default_rng(1), dates, product_row_idx=np.full(n, product),
+                order_numbers=np.arange(1, n + 1), line_numbers=np.ones(n, dtype=np.int64),
+                segment_multiplier=np.full(n, multiplier),
+            )
+
+        assert units(0).mean() > 2.5
+        assert (units(1) == 1).mean() > 0.95
+        assert units(1, multiplier=4.0).mean() > 2.5
 
     def test_restored_ceiling_is_not_a_terminal_bucket_artifact(self):
         State.models_cfg = {

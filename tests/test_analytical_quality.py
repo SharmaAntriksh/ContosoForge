@@ -315,6 +315,40 @@ def test_quantity_guard_reproduces_hard_ceiling_spike() -> None:
     assert _passed(report, "Quantity terminal-bucket concentration")
 
 
+def test_quantity_guard_looks_at_people_when_companies_buy_more() -> None:
+    customers = pd.DataFrame({"CustomerKey": [1, 2], "CustomerType": ["Individual", "Organization"]})
+    sales = pd.DataFrame({
+        "CustomerKey": [1] * 100 + [2] * 5,
+        "Quantity": [1] * 20 + [2] * 23 + [3] * 17 + [4] * 40 + [104] * 5,
+    })
+    for max_qty in (4, None):      # None: a report without the models settings
+        report = QualityReport()
+        _check_quantity_ceiling(report, sales, customers=customers, max_qty=max_qty)
+        assert not _passed(report, "Quantity terminal-bucket concentration")
+        assert "Quantity=4 " in report.checks[-1].message
+
+
+def test_report_takes_the_quantity_limit_from_the_models_settings(tmp_path, monkeypatch) -> None:
+    import src.engine.quality_report as quality_report
+
+    (tmp_path / "dimensions").mkdir()
+    (tmp_path / "facts").mkdir()
+    pd.DataFrame({
+        "CustomerKey": [1, 2], "CustomerType": ["Individual", "Organization"],
+        "CustomerStartDate": pd.to_datetime(["2020-01-01"] * 2),
+        "CustomerEndDate": pd.to_datetime([None, None]),
+    }).to_parquet(tmp_path / "dimensions" / "customers.parquet")
+    pd.DataFrame({
+        "CustomerKey": [1, 1, 2], "OrderDate": pd.to_datetime(["2024-01-01"] * 3),
+        "Quantity": [1, 2, 104],
+    }).to_parquet(tmp_path / "facts" / "sales.parquet")
+    seen = []
+    monkeypatch.setattr(quality_report, "_render_html", lambda report: seen.append(report) or "")
+    generate_quality_report(tmp_path, models_cfg={"quantity": {"max_qty": 8}})
+    check = next(c for c in seen[0].checks if c.name == "Quantity terminal-bucket concentration")
+    assert "Quantity=8 " in check.message
+
+
 def test_generate_report_includes_analytical_integrity_checks(tmp_path) -> None:
     dims = tmp_path / "dimensions"
     facts = tmp_path / "facts"

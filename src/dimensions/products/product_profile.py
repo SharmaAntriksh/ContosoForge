@@ -5,7 +5,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from src.defaults import NOT_STOCKED_FULFILLMENT
+from src.defaults import GIFT_PRODUCT_SHARE, NOT_STOCKED_FULFILLMENT, SEASONAL_PRODUCT_SHARES
 from src.exceptions import ValidationError
 
 from .families import family_keys, key_uniform as _base_uniform
@@ -66,7 +66,7 @@ _SUBCATEGORY_ARCHETYPES: dict[str, dict] = {
     "Computer Setup & Service": {"mat": ["Service"],                         "mw": [1.0],        "wt": (0.0, 0.0),    "sz": "digital", "sty": ["Classic"],                                    "ln": ["Core", "Essentials"], "service": True},
     "Computers Accessories": {"mat": ["Plastic", "Rubber", "Aluminum"],      "mw": [0.50, 0.25, 0.25], "wt": (0.05, 1.0), "sz": "xs", "sty": ["Modern", "Classic"],                           "ln": ["Core", "Essentials"]},
     # ---- Cameras and camcorders (Category 4) ----
-    "Digital Cameras":      {"mat": ["Aluminum", "Plastic"],                 "mw": [0.55, 0.45], "wt": (0.15, 0.50),  "sz": "sm", "sty": ["Modern", "Classic", "Premium"],                    "ln": ["Core", "Pro", "Elite"]},
+    "Digital Cameras":      {"mat": ["Aluminum", "Plastic"],                 "mw": [0.55, 0.45], "wt": (0.15, 0.50),  "sz": "sm", "sty": ["Modern", "Classic", "Premium"],                    "ln": ["Core", "Pro", "Elite"], "season": "Holiday"},
     "Digital SLR Cameras":  {"mat": ["Aluminum", "Plastic"],                 "mw": [0.60, 0.40], "wt": (0.50, 1.50),  "sz": "sm", "sty": ["Premium", "Classic", "Modern"],                    "ln": ["Pro", "Elite", "Studio"]},
     "Film Cameras":         {"mat": ["Aluminum", "Plastic"],                 "mw": [0.60, 0.40], "wt": (0.30, 1.00),  "sz": "sm", "sty": ["Vintage", "Classic"],                              "ln": ["Classic", "Studio"]},
     "Camcorders":           {"mat": ["Plastic", "Aluminum"],                 "mw": [0.55, 0.45], "wt": (0.30, 1.00),  "sz": "sm", "sty": ["Modern", "Classic"],                               "ln": ["Core", "Pro", "Studio"]},
@@ -81,9 +81,9 @@ _SUBCATEGORY_ARCHETYPES: dict[str, dict] = {
     "Movie DVD":            {"mat": ["Plastic"],                             "mw": [1.0],        "wt": (0.08, 0.15),  "sz": "xs", "sty": ["Classic"],                                         "ln": ["Classic", "Essentials"]},
     "Audio Books":          {"mat": ["Plastic"],                             "mw": [1.0],        "wt": (0.08, 0.20),  "sz": "xs", "sty": ["Classic"],                                         "ln": ["Classic", "Essentials"]},
     # ---- Games and Toys (Category 7) ----
-    "Boxed Games":          {"mat": ["Plastic", "Cardboard"],                "mw": [0.45, 0.55], "wt": (0.20, 1.50),  "sz": "sm", "sty": ["Casual", "Modern"],                                "ln": ["Core", "Active", "Studio"]},
+    "Boxed Games":          {"mat": ["Plastic", "Cardboard"],                "mw": [0.45, 0.55], "wt": (0.20, 1.50),  "sz": "sm", "sty": ["Casual", "Modern"],                                "ln": ["Core", "Active", "Studio"], "season": "Holiday"},
     "Download Games":       {"mat": ["Digital"],                             "mw": [1.0],        "wt": (0.0, 0.0),    "sz": "digital", "sty": ["Casual", "Modern"],                            "ln": ["Core", "Active", "Studio"], "digital": True},
-    "Games Accessories":    {"mat": ["Plastic", "Rubber"],                   "mw": [0.65, 0.35], "wt": (0.10, 0.50),  "sz": "sm", "sty": ["Modern", "Sport"],                                 "ln": ["Core", "Active"]},
+    "Games Accessories":    {"mat": ["Plastic", "Rubber"],                   "mw": [0.65, 0.35], "wt": (0.10, 0.50),  "sz": "sm", "sty": ["Modern", "Sport"],                                 "ln": ["Core", "Active"], "season": "Holiday"},
     # ---- Home Appliances (Category 8) ----
     "Washers & Dryers":     {"mat": ["Steel"],                               "mw": [1.0],        "wt": (50.0, 90.0),  "sz": "xl", "sty": ["Classic", "Modern"],                               "ln": ["Home", "Essentials"]},
     "Refrigerators":        {"mat": ["Steel"],                               "mw": [1.0],        "wt": (40.0, 120.0), "sz": "xl", "sty": ["Classic", "Modern"],                               "ln": ["Home", "Essentials"]},
@@ -112,7 +112,7 @@ _SUBCATEGORY_ARCHETYPES: dict[str, dict] = {
     "Skincare":              {"mat": ["Plastic", "Glass"],                    "mw": [0.55, 0.45], "wt": (0.02, 0.25),  "sz": "xs", "sty": ["Modern", "Premium", "Minimalist"],                      "ln": ["Core", "Pro", "Essentials"]},
     "Haircare":              {"mat": ["Plastic"],                             "mw": [1.0],        "wt": (0.10, 0.50),  "sz": "xs", "sty": ["Modern", "Classic"],                                     "ln": ["Core", "Essentials", "Pro"]},
     "Vitamins & Supplements": {"mat": ["Plastic"],                            "mw": [1.0],        "wt": (0.05, 0.30),  "sz": "xs", "sty": ["Classic", "Modern"],                                     "ln": ["Core", "Essentials"]},
-    "Fragrances":            {"mat": ["Glass", "Aluminum"],                   "mw": [0.65, 0.35], "wt": (0.03, 0.20),  "sz": "xs", "sty": ["Premium", "Modern", "Classic"],                         "ln": ["Core", "Pro", "Elite"]},
+    "Fragrances":            {"mat": ["Glass", "Aluminum"],                   "mw": [0.65, 0.35], "wt": (0.03, 0.20),  "sz": "xs", "sty": ["Premium", "Modern", "Classic"],                         "ln": ["Core", "Pro", "Elite"], "season": "Holiday"},
     "Oral Care":             {"mat": ["Plastic"],                             "mw": [1.0],        "wt": (0.05, 0.30),  "sz": "xs", "sty": ["Modern", "Classic"],                                     "ln": ["Core", "Essentials"]},
     # ---- Home & Furniture (Category 12) ----
     "Living Room Furniture": {"mat": ["Wood", "Fabric", "Steel"],             "mw": [0.45, 0.35, 0.20], "wt": (5.0, 80.0),   "sz": "xl", "sty": ["Modern", "Classic", "Minimalist"],                 "ln": ["Home", "Classic", "Studio"]},
@@ -127,10 +127,10 @@ _SUBCATEGORY_ARCHETYPES: dict[str, dict] = {
     "Water Sports":          {"mat": ["Nylon", "Rubber", "Plastic"],          "mw": [0.40, 0.35, 0.25], "wt": (0.20, 5.0),   "sz": "sm", "sty": ["Sport", "Modern"],                                 "ln": ["Active", "Core"], "season": "Summer"},
     "Team Sports":           {"mat": ["Leather", "Rubber", "Polyester"],      "mw": [0.35, 0.35, 0.30], "wt": (0.10, 2.0),   "sz": "sm", "sty": ["Sport", "Classic"],                                "ln": ["Active", "Core"]},
     # ---- Office & Stationery (Category 14) ----
-    "Paper & Notebooks":     {"mat": ["Paper", "Cardboard"],                  "mw": [0.70, 0.30], "wt": (0.05, 0.50),  "sz": "xs", "sty": ["Classic", "Modern"],                                    "ln": ["Core", "Essentials"]},
-    "Writing Instruments":   {"mat": ["Plastic", "Aluminum"],                 "mw": [0.60, 0.40], "wt": (0.01, 0.10),  "sz": "xs", "sty": ["Classic", "Modern", "Premium"],                         "ln": ["Core", "Essentials", "Pro"]},
-    "Desk Organizers":       {"mat": ["Plastic", "Steel", "Wood"],            "mw": [0.45, 0.30, 0.25], "wt": (0.10, 2.0),   "sz": "sm", "sty": ["Modern", "Classic", "Minimalist"],                 "ln": ["Core", "Essentials"]},
-    "Bags & Cases":          {"mat": ["Nylon", "Polyester", "Leather"],       "mw": [0.40, 0.35, 0.25], "wt": (0.30, 3.0),   "sz": "sm", "sty": ["Modern", "Classic", "Casual"],                     "ln": ["Core", "Pro"]},
+    "Paper & Notebooks":     {"mat": ["Paper", "Cardboard"],                  "mw": [0.70, 0.30], "wt": (0.05, 0.50),  "sz": "xs", "sty": ["Classic", "Modern"],                                    "ln": ["Core", "Essentials"], "season": "BackToSchool"},
+    "Writing Instruments":   {"mat": ["Plastic", "Aluminum"],                 "mw": [0.60, 0.40], "wt": (0.01, 0.10),  "sz": "xs", "sty": ["Classic", "Modern", "Premium"],                         "ln": ["Core", "Essentials", "Pro"], "season": "BackToSchool"},
+    "Desk Organizers":       {"mat": ["Plastic", "Steel", "Wood"],            "mw": [0.45, 0.30, 0.25], "wt": (0.10, 2.0),   "sz": "sm", "sty": ["Modern", "Classic", "Minimalist"],                 "ln": ["Core", "Essentials"], "season": "BackToSchool"},
+    "Bags & Cases":          {"mat": ["Nylon", "Polyester", "Leather"],       "mw": [0.40, 0.35, 0.25], "wt": (0.30, 3.0),   "sz": "sm", "sty": ["Modern", "Classic", "Casual"],                     "ln": ["Core", "Pro"], "season": "BackToSchool"},
     # ---- Garden & Outdoor Living (Category 15) ----
     "Power Tools":           {"mat": ["Steel", "Plastic"],                    "mw": [0.55, 0.45], "wt": (1.0, 10.0),   "sz": "sm", "sty": ["Modern", "Classic"],                                    "ln": ["Core", "Pro"]},
     "Hand Tools":            {"mat": ["Steel", "Rubber", "Wood"],             "mw": [0.50, 0.25, 0.25], "wt": (0.10, 2.0),   "sz": "xs", "sty": ["Classic"],                                        "ln": ["Core", "Essentials"]},
@@ -403,7 +403,7 @@ def enrich_products_attributes(
     age = age.mask(age == "", "Adult")
     out["AgeGroup"] = age.astype("string")
 
-    # SeasonalityProfile: keyword first, then archetype bias, then default
+    # SeasonalityProfile: keyword first, then the season of the subcategory
     seas = _match_keywords(name_l, _SEASON_KEYWORDS)
 
     if (seas == "").any():
@@ -416,27 +416,12 @@ def enrich_products_attributes(
             sc_season = arch.get("season")
             u_s = u_seas[sc_mask]
             if sc_season:
-                # Higher probability for the archetype's natural season
-                seas_arr[sc_mask] = np.where(
-                    u_s < 0.40, sc_season,
-                    np.where(u_s < 0.70, "None",
-                    np.where(u_s < 0.80, "Holiday",
-                    np.where(u_s < 0.90, "Winter", "Summer"))))
+                seas_arr[sc_mask] = np.where(u_s < SEASONAL_PRODUCT_SHARES[sc_season], sc_season, "None")
             else:
-                seas_arr[sc_mask] = np.where(
-                    u_s < 0.70, "None",
-                    np.where(u_s < 0.78, "Holiday",
-                    np.where(u_s < 0.86, "Winter",
-                    np.where(u_s < 0.93, "Summer", "BackToSchool"))))
+                seas_arr[sc_mask] = np.where(u_s < GIFT_PRODUCT_SHARE, "Holiday", "None")
         # Fallback for unmatched subcategories
         still_empty = seas_arr == ""
-        if still_empty.any():
-            u_s = u_seas[still_empty]
-            seas_arr[still_empty] = np.where(
-                u_s < 0.70, "None",
-                np.where(u_s < 0.78, "Holiday",
-                np.where(u_s < 0.86, "Winter",
-                np.where(u_s < 0.93, "Summer", "BackToSchool"))))
+        seas_arr[still_empty] = np.where(u_seas[still_empty] < GIFT_PRODUCT_SHARE, "Holiday", "None")
         seas = pd.Series(seas_arr, index=out.index, dtype="string")
     out["SeasonalityProfile"] = seas.astype("string")
 

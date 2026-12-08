@@ -213,9 +213,9 @@ sales_runner.py :: run_sales_pipeline()
   |    |-- Distribute chunks via imap_unordered                      |
   |    |     Per chunk:                                              |
   |    |       |-- Sample customers (weighted by demand)             |
-  |    |       |-- Generate orders (date, store, product, qty)       |
+  |    |       |-- Choose date, store, channel, products, quantity   |
   |    |       |-- Apply pricing pipeline                            |
-  |    |       |     inflation --> markdown --> appearance snap      |
+  |    |       |     price change --> price point --> discount       |
   |    |       |-- Apply promotions (random assignment)              |
   |    |       |-- Calculate delivery dates                          |
   |    |       |-- Generate returns (conditional)                    |

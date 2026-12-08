@@ -8,6 +8,7 @@ import numpy as np
 import pandas as pd
 
 from src.exceptions import DimensionError
+from src.utils.config_helpers import region_from_iso_code
 from src.versioning import frame_content_hash
 
 
@@ -112,6 +113,7 @@ def _sample_geography_keys(
     pop_by_geo: Optional[dict[int, int]] = None,
     ensure_iso_coverage: bool = False,
     region_weights: Optional[dict[str, float]] = None,
+    customer_shares: Optional[dict[str, float]] = None,
 ) -> np.ndarray:
     """Sample GeographyKey values for Stores.
 
@@ -120,9 +122,12 @@ def _sample_geography_keys(
     1. **region_weights** — explicit fraction of stores per currency region.
        Within each region, cities are sampled by population weight.
     2. **ensure_iso_coverage** — seed at least one store per currency group,
-       then fill remaining stores by population weight.
-    3. **population only** — sample all stores by population weight
-       (falls back to uniform if no population data).
+       then fill remaining stores by city weight.
+    3. **city weight only** — sample all stores by city weight.
+
+    The city weight follows ``customer_shares`` (share of customers per region)
+    when given, so stores open where the customers live. Otherwise it is the
+    population, or uniform without population data.
     """
     keys = np.asarray(geo_keys, dtype=np.int64)
     if keys.size == 0:
@@ -139,6 +144,9 @@ def _sample_geography_keys(
     iso_arr = np.array(
         [iso_by_geo.get(int(k), "") for k in keys], dtype=object,
     ) if iso_by_geo else np.full(keys.size, "", dtype=object)
+
+    if customer_shares and iso_by_geo and not region_weights:
+        pop_arr = _weight_by_customers(iso_arr, pop_arr, customer_shares)
 
     # --- Mode 1: explicit region weights ---
     if region_weights and iso_by_geo:
@@ -185,15 +193,40 @@ def _sample_geography_keys(
     return _weighted_choice(rng, keys, pop_arr, n)
 
 
+def _weight_by_customers(
+    iso_arr: np.ndarray, pop_arr: np.ndarray, customer_shares: dict[str, float],
+) -> np.ndarray:
+    """Split each region's share of customers over its cities by population.
+
+    Customers are placed the same way (see ``customers/scd2._build_region_pools``).
+    Returns the population unchanged when no city lies in a region with customers.
+    """
+    region = np.array([region_from_iso_code(str(c)) for c in iso_arr], dtype=object)
+    weight = np.zeros(pop_arr.size, dtype=np.float64)
+    for code, share in customer_shares.items():
+        mask = region == code
+        if mask.any():
+            weight[mask] = max(0.0, float(share)) * pop_arr[mask] / pop_arr[mask].sum()
+    return weight if weight.sum() > 0 else pop_arr
+
+
 def _weighted_choice(
     rng: np.random.Generator,
     keys: np.ndarray,
     weights: np.ndarray,
     n: int,
 ) -> np.ndarray:
-    """Sample *n* keys with replacement, weighted by *weights*."""
-    w = weights / weights.sum()
-    return rng.choice(keys, size=n, replace=True, p=w)
+    """Pick *n* keys with replacement, in proportion to *weights*.
+
+    One random start and equal steps through the cumulative weights: each key
+    gets its share of the picks, rounded up or down, in random order.
+    """
+    if weights.sum() <= 0:  # a currency group in a region without customers
+        weights = np.ones(len(keys), dtype=np.float64)
+    cum = np.cumsum(weights, dtype=np.float64) / weights.sum()
+    cum[-1] = 1.0
+    at = np.searchsorted(cum, (rng.random() + np.arange(n)) / max(n, 1), side="right")
+    return rng.permutation(np.asarray(keys)[np.minimum(at, len(keys) - 1)])
 
 
 def _sample_by_region_weights(

@@ -310,9 +310,9 @@ output, with `FK_OrderHeader_Promotions`).
 
 ### 7. Realized discount
 
-Unchanged from legacy (`build_prices`): `DiscountPct` is the nominal depth;
+Set in `build_prices`: `DiscountPct` is the nominal depth;
 the per-unit discount is `min(DiscountPct, 0.40) × UnitPrice`, capped to keep
-one cent of margin, then floored to the appearance step. Out-of-scope lines
+one cent of margin, and rounded to the cent. Out-of-scope lines
 pass a depth of 0. Product taxonomy targets such as `MaxDiscountPct` stay
 descriptive and are not read.
 
@@ -421,7 +421,7 @@ read by the planned model only with `count_basis: total`. Setting
 | 1 | Every order with a promotion has it active on the order date, passes the channel, audience and order conditions, and has at least one line in scope; one `PromotionKey` per order (header consistency holds); lines outside scope have `DiscountAmount = 0`; no discount without a promotion; `DiscountAmount ≤ 0.40 × UnitPrice` and margin stays positive; scope bridge keys resolve |
 | 2 | Identical Sales for 1 and 4 workers and two chunk sizes; under the annual basis, a year's promotions are identical for 2- and 5-year horizons; a promotion-only change (for example a holiday channel) moves only `PromotionKey`, `DiscountAmount`, `NetPrice`, `ReturnNetPrice`, Budget amounts and customer value aggregates; Inventory, Returns selection, Complaints and Wishlists unchanged; legacy Promotions and Sales fingerprints unchanged |
 | 3 (provisional) | Every full year's discount rate 3–12% at the reference and at a 2-year horizon (`P8` across 13 seeds: 3.5–8.6% and 3.4–9.2%); within-run year range under 5 points; year-to-year change in discounted share under 15 points (`P8`: worst 9.9 at the reference, 14.7 over two years) |
-| 5 | Across-seed spread of the discount rate at least half of legacy (`P8`: 2.5 vs 3.7 points at the reference) |
+| 5 | Across-seed spread of the discount rate at least half of legacy (`P8`: 2.5 vs 3.7 points at the reference). Since December 2026 compared relative to the median rate: orders got believable sizes, so fewer earn a Volume Discount, and the rate and its spread in points both fell |
 
 The roadmap's tier-3 "promoted share" is measured as the discounted share of
 lines: with category scope, a line can carry the order's `PromotionKey` with no
