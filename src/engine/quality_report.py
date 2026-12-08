@@ -1067,6 +1067,10 @@ def _check_subscription_lifecycle(
         "SubscriptionKey", "TerminationReason", period_start_col, period_end_col,
     }
     if termination_cols.issubset(subscriptions.columns):
+        if "IsFirstPeriod" in subscriptions.columns:
+            # The start of subscriptions from before the data is not in their rows.
+            started = subscriptions.loc[subscriptions["IsFirstPeriod"].astype(bool), "SubscriptionKey"]
+            subscriptions = subscriptions[subscriptions["SubscriptionKey"].isin(started)]
         subscription_bounds = subscriptions.groupby(
             "SubscriptionKey", as_index=False,
         ).agg(
@@ -2530,7 +2534,7 @@ def _check_analytical_integrity(
         _find_table(dims_folder, "customer_subscriptions"),
         [
             "SubscriptionKey", "CustomerKey", "PeriodStartDate", "PeriodEndDate",
-            "PeriodStart", "PeriodEnd", "TerminationReason",
+            "PeriodStart", "PeriodEnd", "TerminationReason", "IsFirstPeriod",
         ],
     )
     if subscriptions is not None and customers is not None:

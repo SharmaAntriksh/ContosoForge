@@ -27,9 +27,7 @@ What these tests pin down (verified empirically while authoring):
   making it the permanent hard regression guard it is now.
 
 Notes:
-* Customer discovery cannot be disabled purely via config — an auto-adjust in
-  ``sales.generate_sales_fact`` (~line 2438) raises ``new_customer_share`` above 0
-  whenever undiscovered customers exist — so the single-chunk case doubles as a
+* Customer discovery is always on, so the single-chunk case doubles as a
   "discovery-on but still invariant" control alongside the multi-chunk guard.
 * 12 chunks (the size that used to reliably expose the ~93%-of-rows divergence) is
   retained so the guard keeps exercising the previously-broken regime.

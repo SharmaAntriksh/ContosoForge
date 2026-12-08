@@ -75,7 +75,7 @@ def scd2_chunk_worker(args: Tuple) -> Dict[str, Any]:
         changed_records, col_names,
         max_versions,
         geo_keys_list, tier_keys_list,
-        end_date_str, geo_lookup_dict,
+        data_start_str, end_date_str, geo_lookup_dict,
         output_path,
         region_pools,
     ) = args
@@ -100,6 +100,7 @@ def scd2_chunk_worker(args: Tuple) -> Dict[str, Any]:
         end_date=end_date,
         geo_lookup=geo_lookup_dict,
         region_pools=region_pools,
+        data_start=pd.Timestamp(data_start_str),
     )
 
     write_parquet_with_date32(expanded_df, output_path, cast_all_datetime=True)

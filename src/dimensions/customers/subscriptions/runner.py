@@ -18,7 +18,7 @@ from .bridge_parallel import write_bridge_parallel
 
 
 # Raise when the generated table changes for the same settings.
-SUBSCRIPTIONS_SCHEMA_VERSION = 9  # Trials only for plans that offer one; plans by customer type
+SUBSCRIPTIONS_SCHEMA_VERSION = 10  # Subscriptions and plans from before the data
 
 
 def run_subscriptions(cfg: Any, parquet_folder: Path) -> Dict[str, Any]:

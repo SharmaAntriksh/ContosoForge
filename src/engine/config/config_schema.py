@@ -756,7 +756,7 @@ class SalesConfig(_Base):
     ] = "snappy"
     quality_report: bool = False
 
-    # Order ID run identifier (0..999)
+    # DEPRECATED: accepted but ignored (order numbers come from date and chunk)
     order_id_run_id: Optional[int] = None
     # Advanced chunk size tuning
     tune_chunk: bool = False
@@ -1067,10 +1067,10 @@ class MacroDemandConfig(_Base):
     trend: Optional[str] = None
     monthly_seasonality: Optional[List[float]] = None
     seasonality: Optional[Any] = None
-    # Derived constants (set by trend resolver, read by chunk_builder)
-    bootstrap_months: Optional[int] = None
+    # Limits on the customers who may buy in a month (set by the trend preset)
     max_distinct_ratio: Optional[float] = None
     min_distinct_customers: Optional[int] = None
+    bootstrap_months: Optional[int] = None  # DEPRECATED: accepted but ignored
 
 
 # -- Quantity --
@@ -1307,17 +1307,21 @@ class SeasonalSpikeConfig(_Base):
 
 
 class CustomersDemandConfig(_Base):
+    # Share of the customers who may buy in a month, its 24-month wave and its
+    # random variation. Buyers also depend on the orders of the month.
     distinct_ratio: float = 0.55
-    new_customer_share: float = 0.10
-    max_new_fraction_per_month: float = 0.015
-    cycle_amplitude: float = 0.35
-    discovery_shape: float = 0.0
+    cycle_amplitude: float = 0.14
     # Mean forward lag (in months) between a customer becoming eligible and
     # first transacting, in the closed-form discovery schedule. 0 = customers
     # debut the month they become eligible; larger spreads discovery later.
     discovery_lag_scale: float = 1.0
-    participation_noise: float = 0.10
+    participation_noise: float = 0.04
     seasonal_spikes: Optional[List[SeasonalSpikeConfig]] = None
+    # DEPRECATED: accepted but ignored. New customers start to buy soon after
+    # they join (see discovery_lag_scale).
+    new_customer_share: Optional[float] = None
+    max_new_fraction_per_month: Optional[float] = None
+    discovery_shape: Optional[float] = None
 
 
 # =========================================================================

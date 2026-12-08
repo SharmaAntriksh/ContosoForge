@@ -522,3 +522,25 @@ def test_activity_reader_modes_and_formats(tmp_path, fmt, mode):
     result = summarize_customer_activity(customers, packaged_sales(tmp_path), window_start="2024-01-01", as_of="2024-01-31")
     assert result.ObservedRevenue.tolist() == [30, 24, 0]
     assert result.ObservedOrderCount.tolist() == [1, 1, 0]
+
+
+@pytest.mark.parametrize("scd2", [False, True])
+def test_existing_customers_joined_before_the_data(customer_inputs, scd2):
+    cfg, folder, _ = customer_inputs
+    cfg.defaults.dates.start = "2021-01-13"
+    cfg.customers.lifecycle = {
+        "initial_active_customers": 0.4, "initial_spread_months": 24,
+        "enable_churn": True, "base_monthly_churn": 0.03, "min_tenure_months": 3}
+    cfg.customers.scd2.enabled = scd2
+    cfg.customers.scd2.change_rate = 0.8
+    customers, *_ = generate_synthetic_customers(cfg, folder)
+    first = customers.drop_duplicates("CustomerID")
+    begin = pd.Timestamp("2021-01-13")
+    existing = first["CustomerStartDate"] < begin
+    assert existing.sum() == 400
+    assert first["CustomerStartDate"].min() >= pd.Timestamp("2019-01-01")
+    ends = first["CustomerEndDate"].dropna()
+    assert len(ends) > 100 and (ends >= begin).all()
+    later = customers[customers["VersionNumber"] > 1]
+    assert (len(later) > 0) == scd2
+    assert (later["EffectiveStartDate"] > begin).all()

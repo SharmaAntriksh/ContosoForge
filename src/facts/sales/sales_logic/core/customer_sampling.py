@@ -337,8 +337,9 @@ def compute_discovery_months(
 ) -> np.ndarray:
     """Assign every customer the month they are first introduced into sales.
 
-    Returns an int64 array aligned with ``customer_keys``. Discoverable
-    customers get a value in ``[0, T-1]``; inactive customers and those whose
+    Returns an int64 array aligned with ``customer_keys``. Customers who joined
+    before the data (``start_month < 0``) are already known and get -1. Others
+    get a value in ``[0, T-1]``; inactive customers and those whose
     join month falls after the window get the sentinel ``T`` ("never", which is
     strictly greater than any real month offset).
 
@@ -347,8 +348,7 @@ def compute_discovery_months(
     that discovery is spread realistically past the join month rather than every
     customer transacting the instant they become eligible. The lag is clamped to
     the customer's end month so a churning customer is never scheduled past their
-    window. Warm-start (pre-existing, ``start_month < 0``) customers are treated
-    as already known and get no lag.
+    window.
     """
     n = int(np.asarray(customer_keys).shape[0])
     T = int(T)
@@ -374,9 +374,7 @@ def compute_discovery_months(
         lag = np.floor(-np.log1p(-u) * scale).astype(np.int64)
     else:
         lag = np.zeros(n, dtype=np.int64)
-    lag = np.where(sm < 0, np.int64(0), lag)   # warm start: no lag
-
-    disc = np.clip(s + lag, s, e)
+    disc = np.where(sm < 0, np.int64(-1), np.clip(s + lag, s, e))
 
     out = np.full(n, never, dtype=np.int64)
     discoverable = active & (sm < T)
@@ -466,6 +464,12 @@ def compute_month_distinct_targets(
     chunk_builder and the removed ``_participation_distinct_target`` duplicate).
     Returns an int64 array of length ``T`` with ``D[m] <= orders_per_month[m]``.
 
+    The ratio, cycle, spikes, noise and limits give the number of customers ``A``
+    who may buy in the month. When ``O`` orders fall on them at random, some
+    customers order several times and others not at all, which leaves
+    ``A * (1 - exp(-O / A))`` buyers. Buyers therefore follow the orders, and the
+    customer settings only shift how often one buyer orders.
+
     ``distinct_ratio <= 0`` means "no participation throttle" → maximum diversity
     (``D[m] = min(orders, eligible)``), matching the earlier organic behavior
     where a non-positive ratio meant *no distinct target*. It must NOT collapse to
@@ -483,7 +487,7 @@ def compute_month_distinct_targets(
     ratio = float(distinct_ratio)
     # One RNG for the whole plan; drawing T normals in order keeps D[m]
     # deterministic and chunk/worker-invariant (never the per-chunk rng).
-    rng = np.random.default_rng(_stable_seed(seed, "distinct_target", T))
+    rng = np.random.default_rng(_stable_seed(seed, "distinct_target"))
 
     max_ratio = float(max_distinct_ratio)
     min_k = float(min_distinct_customers)
@@ -506,7 +510,8 @@ def compute_month_distinct_targets(
         if float(participation_noise) > 0.0:
             k *= 1.0 + float(participation_noise) * float(rng.standard_normal())
         k = max(k, min_k)
-        k = min(k, e * max_ratio, float(e), float(o))
+        k = max(min(k, e * max_ratio, float(e)), 1.0)
+        k = min(k * -np.expm1(-o / k), float(o))
         out[m] = max(1, int(round(k)))
     return out
 

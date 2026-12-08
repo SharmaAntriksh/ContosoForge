@@ -12,6 +12,14 @@ from __future__ import annotations
 
 import numpy as np
 
+from src.defaults import (
+    SALES_BASKET_PROBS,
+    SALES_BASKET_TAIL,
+    SALES_HOLIDAY_BASKET_MONTHS,
+    SALES_HOLIDAY_BASKET_PROBS,
+    SALES_HOLIDAY_BASKET_TAIL,
+)
+
 
 def month_offsets_int(date_pool) -> np.ndarray:
     """Month index per element of ``date_pool`` (``datetime64[M]`` as int64).
@@ -45,22 +53,40 @@ def month_day_share(date_pool) -> np.ndarray | None:
     return np.minimum(share, 1.0)
 
 
-def plan_avg_lines(max_lines_per_order: int) -> float:
-    """Average lines per order used to turn a month's row count into an order
-    count for the global plan.
+def basket_size_probs(max_lines_per_order: int, holiday: bool) -> np.ndarray:
+    """Share of orders with 1, 2, ... ``max_lines_per_order`` lines."""
+    probs, tail = (
+        (SALES_HOLIDAY_BASKET_PROBS, SALES_HOLIDAY_BASKET_TAIL) if holiday
+        else (SALES_BASKET_PROBS, SALES_BASKET_TAIL)
+    )
+    max_lines = int(max_lines_per_order)
+    if max_lines <= probs.size:
+        return probs[:max_lines] / probs[:max_lines].sum()
+    decay = np.exp(-0.7 * np.arange(max_lines - probs.size, dtype=np.float64))
+    return np.concatenate([probs * (1.0 - tail), decay / decay.sum() * tail])
 
-    1.8 whenever orders have multi-line capacity; 1.0 when every order is a
-    single line (``max_lines_per_order == 1`` collapses orders == lines).
+
+def plan_avg_lines(max_lines_per_order: int, calendar_month) -> np.ndarray:
+    """Average lines per order for calendar months (1-12).
+
+    Turns the planned rows of a month into its number of orders. It comes from
+    the basket sizes that ``build_orders`` draws, so the drawn lines need only a
+    small correction to match the plan.
     """
-    return 1.8 if int(max_lines_per_order) > 1 else 1.0
+    sizes = np.arange(1, int(max_lines_per_order) + 1)
+    normal, holiday = (
+        float(sizes @ basket_size_probs(max_lines_per_order, h)) for h in (False, True))
+    return np.where(np.isin(calendar_month, SALES_HOLIDAY_BASKET_MONTHS), holiday, normal)
 
 
-# A deliberately separate, coarser estimate used ONLY by the customer-discovery
-# auto-adjust headroom heuristic (how many customer "slots" the row budget
-# implies). It is NOT the plan divisor in ``plan_avg_lines``: reconciling
-# 2.0 -> 1.8 would change the auto-adjust output, so the discrepancy is left
-# resolved-as-is and any change to it is a deliberate behavior gate.
-DISCOVERY_SLOTS_AVG_LINES: float = 2.0
+def peak_orders_per_day(date_pool, date_prob, orders_per_month) -> float:
+    """Expected orders on the busiest day of the plan."""
+    offsets = month_offsets_int(date_pool)
+    offsets = offsets - offsets.min()
+    prob = np.asarray(date_prob, dtype=np.float64)
+    month_prob = np.bincount(offsets, weights=prob)[offsets]
+    share = np.divide(prob, month_prob, out=np.zeros_like(prob), where=month_prob > 0)
+    return float((np.asarray(orders_per_month)[offsets] * share).max())
 
 
 def chunk_month_band(R_m: int, O_m: int, chunk_idx: int, total_chunks: int) -> tuple:

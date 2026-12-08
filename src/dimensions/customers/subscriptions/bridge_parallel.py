@@ -43,6 +43,7 @@ class _SubWorkerTask(NamedTuple):
     type_members: list
     type_weights: np.ndarray
     company_groups: tuple
+    g_start_ns: int
     g_end_ns: int
     max_subs: int
     avg_subscriptions: float
@@ -88,6 +89,7 @@ def _subscription_worker_task(args: _SubWorkerTask) -> Dict[str, Any]:
         plan_has_trial=args.plan_has_trial,
         eligible_company=args.eligible_company,
         company_groups=args.company_groups,
+        g_start_ns=args.g_start_ns,
     )
 
     n_rows = len(table)
@@ -228,6 +230,7 @@ def write_bridge_parallel(
             type_members=type_members,
             type_weights=type_weights,
             company_groups=company_groups,
+            g_start_ns=int(g_start.value),
             g_end_ns=int(g_end_ns),
             max_subs=max_subs,
             avg_subscriptions=c.avg_subscriptions,

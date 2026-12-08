@@ -135,6 +135,7 @@ def write_bridge_streaming(
                 plan_has_trial=plan_has_trial,
                 eligible_company=eligible_company[indices],
                 company_groups=company_groups,
+                g_start_ns=int(g_start.value),
             )
             if writer is None:
                 writer = pq.ParquetWriter(

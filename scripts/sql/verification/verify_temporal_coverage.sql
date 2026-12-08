@@ -111,14 +111,15 @@ BEGIN
     --           DueDate may extend slightly past end date (fulfillment lag)
 END
 
--- 2b. Customer start dates within range
+-- 2b. Customer start and end dates
 SELECT
     MIN(CustomerStartDate) AS EarliestCustomer,
     MAX(CustomerStartDate) AS LatestCustomer,
     MIN(CustomerEndDate)   AS EarliestChurn,
     MAX(CustomerEndDate)   AS LatestChurn
 FROM Customers;
--- EXPECTED: within configured defaults.dates range
+-- EXPECTED: EarliestCustomer up to 5 years before defaults.dates.start (customers
+--           from before the data), the other dates within defaults.dates
 
 -- 2c. Employee hire dates — should precede or fall within sales window
 SELECT

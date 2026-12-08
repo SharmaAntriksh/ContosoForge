@@ -110,6 +110,15 @@ class TestPostConfig:
         data = client.get("/api/config").json()
         assert data["salesRows"] == 5000
 
+    def test_posting_the_form_back_keeps_the_trends_share_of_customers(self, client):
+        client.post("/api/config", json={"values": {"firstYearPct": None}})
+        form = client.get("/api/config").json()
+        assert form["firstYearPct"] is None
+        assert client.post("/api/config", json={"values": form}).status_code == 200
+        assert client.get("/api/config").json()["firstYearPct"] is None
+        client.post("/api/config", json={"values": {"firstYearPct": 0.4}})
+        assert client.get("/api/config").json()["firstYearPct"] == 0.4
+
     def test_update_returns_ok_field(self, client):
         resp = client.post("/api/config", json={"values": {"workers": 2}})
         body = resp.json()

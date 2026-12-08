@@ -1652,7 +1652,6 @@ def build_chunk_table(
     - Month loop generates orders within that month (date_pool sliced)
     - Discovery forcing follows a static per-run schedule
       (State.customer_discovery_month); it is worker/chunk-order independent
-      - IMPORTANT: discovery is OFF if new_customer_share == 0
     - All per-order arrays remain aligned
     """
 
@@ -1827,29 +1826,13 @@ def build_chunk_table(
     if int(rows_per_month.sum()) <= 0:
         return _empty_table(schema)
 
-    # ------------------------------------------------------------
-    # CUSTOMER MIX CONFIG (only what the chunk still needs; the distinct-customer
-    # target + participation shaping now live in the global plan / month pool)
-    # ------------------------------------------------------------
-    cust_cfg = State.models_cfg.get("customers", {}) or {}
-    new_customer_share = float(np.clip(
-        cust_cfg.get("new_customer_share", 0.10), 0.0, 1.0))
-
-    # Discovery is on whenever new customers are expected. Its per-month shape is
-    # baked into the static customer_discovery_month schedule (built once in the
-    # coordinator); here it only gates whether the month pool honors the schedule.
-    use_discovery = new_customer_share > 0.0
-
     # Legacy rotating-winner brand probabilities are intentionally not stacked
     # on the unified category-qualified brand residual.
     use_brand_popularity = False
 
     # Closed-form discovery schedule: pool-aligned month each customer first
     # enters sales, static and broadcast read-only (Finding #5/#6).
-    if use_discovery:
-        discovery_month = getattr(State, "customer_discovery_month", None)
-    else:
-        discovery_month = None
+    discovery_month = getattr(State, "customer_discovery_month", None)
 
     # ------------------------------------------------------------
     # Generate month-by-month

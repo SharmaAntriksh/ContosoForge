@@ -358,13 +358,6 @@ class State:
                 continue
             setattr(State, key, None)
 
-        # Also clear the module-level scratch cache derived from State.models_cfg
-        # (the lines-per-order month-demand curve), so a between-run reset in the
-        # same process starts clean. Function-local import breaks the
-        # globals <-> core.orders import cycle.
-        from .core.orders import _reset_month_demand
-        _reset_month_demand()
-
 
 # ===============================================================
 # Binding

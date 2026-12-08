@@ -132,7 +132,6 @@ def _build_worker_cfg(
     chunk_size = run_cfg.chunk_size
     total_rows = run_cfg.total_rows
     seed = run_cfg.seed
-    order_id_run_id = run_cfg.order_id_run_id
     sales_output = run_cfg.sales_output
     delta_output_folder = run_cfg.delta_output_folder
     partition_enabled = run_cfg.partition_enabled
@@ -247,7 +246,6 @@ def _build_worker_cfg(
 
         chunk_size=int(chunk_size),
         total_rows=int(total_rows),
-        order_id_run_id=int(order_id_run_id),
         order_id_day_stride=int(order_id_day_stride),
         per_chunk_alloc=int(per_chunk_alloc),
         order_id_int64=bool(order_id_int64),

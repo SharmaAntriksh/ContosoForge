@@ -520,15 +520,11 @@ def init_sales_worker(worker_cfg: SalesWorkerCfg) -> None:
     from .io import reset_dir_cache
     from .task import reset_task_caches
     from ..sales_logic.columns import reset_sales_channels_cache
-    from ..sales_logic.core.orders import _reset_month_demand
     from ..sales_models.quantity_model import _reset_cache as _reset_quantity_cache
     from ..sales_models.pricing_pipeline import _reset_caches as _reset_pricing_caches
     reset_dir_cache()
     reset_task_caches()
     reset_sales_channels_cache()
-    # _MONTH_DEMAND caches the lines-per-order curve derived from State.models_cfg;
-    # a reused worker rebound to a different run must not serve the previous curve.
-    _reset_month_demand()
     _reset_quantity_cache()
     _reset_pricing_caches()
     # from-wire completeness check: abort at pool spawn (naming the field) if the

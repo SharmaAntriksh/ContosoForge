@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import os
 import time
-import zlib
 from collections.abc import Mapping
 from math import ceil
 from multiprocessing import cpu_count
@@ -14,7 +13,7 @@ import numpy as np
 
 from src.exceptions import SalesError
 from src.utils.config_helpers import int_or as _int_or, float_or as _float_or, bool_or as _bool_or, str_or as _str_or
-from src.utils.logging_utils import debug, info, skip, warn
+from src.utils.logging_utils import info, skip, warn
 from src.utils.write_metrics import log_write_metric
 from src.utils.shared_arrays import SharedArrayGroup
 from .sales_logic import State
@@ -27,9 +26,9 @@ from .sales_logic.core import (
 from .sales_logic.core.allocation import _stable_seed
 from .sales_logic.chunk_builder import _eligible_counts_fast
 from .sales_logic.plan_math import (
-    DISCOVERY_SLOTS_AVG_LINES,
     month_day_share,
     month_offsets_int,
+    peak_orders_per_day,
     plan_avg_lines,
 )
 from .sales_worker import PoolRunSpec, iter_imap_unordered, _worker_task, init_sales_worker
@@ -306,66 +305,17 @@ def _load_sales_pools(
     )
 
 
-def _adjust_customer_demand(models_cfg, cust, total_rows, date_pool):
-    """Auto-adjust ``new_customer_share`` / ``max_new_fraction_per_month`` so all
-    customers can be discovered within the available rows.
-
-    Low row-to-customer ratios otherwise silently leave thousands of customers
-    with no sales. Returns the (possibly updated) ``models_cfg`` — the same
-    object unchanged when no adjustment is needed, a fresh copy otherwise.
-    """
-    if not isinstance(models_cfg, Mapping):
-        return models_cfg
-    from src.engine.config.config_schema import CustomersDemandConfig
-
-    _cust_mdl = models_cfg.customers
-    if _cust_mdl is None:
-        _cust_mdl = CustomersDemandConfig()
-    configured_share = float(_cust_mdl.new_customer_share)
-    configured_max_frac = float(_cust_mdl.max_new_fraction_per_month)
-
-    is_active_in_sales = cust.is_active_in_sales
-    total_active = int((is_active_in_sales == 1).sum())
-    # Customers with negative start_month are backdated (pre-existing): the
-    # discovery schedule debuts them in month 0 (no lag). Only customers with
-    # start_month >= 0 need to be discovered within the window.
-    warm_start = int(((is_active_in_sales == 1) & (cust.customer_start_month < 0)).sum())
-    undiscovered = max(0, total_active - warm_start)
-    if undiscovered <= 0 or total_rows <= 0:
-        return models_cfg
-
-    headroom = 1.5
-    # Customer sampling operates at order granularity (avg ~2 lines per order),
-    # so the effective number of customer slots is total_rows / avg_lines.
-    effective_slots = total_rows / DISCOVERY_SLOTS_AVG_LINES
-    needed_share = (undiscovered * headroom) / effective_slots
-    needed_share = float(np.clip(needed_share, 0.0, 0.50))
-
-    # Per-month fraction cap: with T months and avg_eligible customers, each
-    # month must discover undiscovered / T customers.
-    months_int = month_offsets_int(date_pool)
-    T_est = max(1, int(months_int.max() - months_int.min() + 1))
-    avg_eligible = max(1, total_active // 2)
-    needed_frac = (undiscovered * headroom) / (avg_eligible * T_est)
-    needed_frac = float(np.clip(needed_frac, 0.0, 0.50))
-
-    updates = {}
-    if needed_share > configured_share:
-        updates["new_customer_share"] = needed_share
-    if needed_frac > configured_max_frac:
-        updates["max_new_fraction_per_month"] = needed_frac
-    if not updates:
-        return models_cfg
-
-    new_cust = _cust_mdl.model_copy(update=updates)
-    debug(
-        f"Auto-adjusting customer discovery: new_customer_share "
-        f"{configured_share:.3f} -> {new_cust.new_customer_share:.3f}, "
-        f"max_new_fraction_per_month "
-        f"{configured_max_frac:.4f} -> {new_cust.max_new_fraction_per_month:.4f} "
-        f"({undiscovered:,} undiscovered customers across {total_rows:,} rows)."
-    )
-    return models_cfg.model_copy(update={"customers": new_cust})
+def _warn_ignored_settings(sales_cfg, models_cfg) -> None:
+    """Name the settings of older config files that no longer have an effect."""
+    for section, node, names in (
+        ("sales", sales_cfg, ("order_id_run_id",)),
+        ("models.macro_demand", models_cfg.macro_demand, ("bootstrap_months",)),
+        ("models.customers", models_cfg.customers,
+         ("new_customer_share", "max_new_fraction_per_month", "discovery_shape")),
+    ):
+        ignored = [n for n in names if getattr(node, n, None) is not None]
+        if ignored:
+            warn(f"{section}: {', '.join(ignored)} no longer has an effect and can be removed")
 
 
 def _build_month_plan(
@@ -413,20 +363,26 @@ def _build_month_plan(
         start_month=cust.customer_start_month,
         end_month_norm=_end_month_norm_g,
     )
+    # Calendar month (1-12) per month offset.
+    _first_month = int(_dp_months.min()) if _dp_months.size else 0
+    _month_cal_index = (np.arange(_T_months, dtype=np.int64) + _first_month) % 12 + 1
+
     _macro_cfg_plan = models_cfg.get("macro_demand", {}) or {}
-    _plan_rng = np.random.default_rng(_stable_seed(int(seed), "month_rows_plan", _T_months))
+    _plan_rng = np.random.default_rng(_stable_seed(int(seed), "month_rows_plan"))
     _rows_per_month_g = build_rows_per_month(
         rng=_plan_rng,
         total_rows=int(total_rows),
         eligible_counts=_elig_counts_g,
         macro_cfg=_macro_cfg_plan,
         month_day_share=month_day_share(date_pool),
+        seed=int(seed),
+        start_month=_first_month % 12 + 1,
     )
 
     # Orders per month = lines / avg-lines-per-order, matching chunk_builder's
     # order-vs-line accounting. avg=1 collapses orders==lines (max_lines==1).
     # O[m] <= R[m] and O[m] >= 1 wherever R[m] > 0.
-    _avg_lines = plan_avg_lines(max_lines_per_order)
+    _avg_lines = plan_avg_lines(max_lines_per_order, _month_cal_index)
     _orders_per_month_g = np.minimum(
         np.rint(_rows_per_month_g / _avg_lines).astype(np.int64), _rows_per_month_g)
     _orders_per_month_g = np.where(
@@ -435,12 +391,10 @@ def _build_month_plan(
     # Distinct-customer target per month (canonical single source).
     _cust_dmd = models_cfg.get("customers", {}) or {}
     _distinct_ratio = float(np.clip(_cust_dmd.get("distinct_ratio", 0.55), 0.0, 1.0))
-    _cycle_amp = float(np.clip(_cust_dmd.get("cycle_amplitude", 0.35), 0.0, 1.0))
-    _part_noise = float(np.clip(_cust_dmd.get("participation_noise", 0.10), 0.0, 1.0))
+    _cycle_amp = float(np.clip(_cust_dmd.get("cycle_amplitude", 0.14), 0.0, 1.0))
+    _part_noise = float(np.clip(_cust_dmd.get("participation_noise", 0.04), 0.0, 1.0))
     _DEFAULT_SEASONAL_SPIKES = [
-        {"month": 3, "boost": 0.15}, {"month": 7, "boost": 0.12},
-        {"month": 9, "boost": 0.10}, {"month": 11, "boost": 0.40},
-        {"month": 12, "boost": 0.25},
+        {"month": 11, "boost": 0.13}, {"month": 12, "boost": 0.20},
     ]
     _spikes_raw = _cust_dmd.get("seasonal_spikes", None)
     if _spikes_raw is None:
@@ -448,13 +402,6 @@ def _build_month_plan(
     _seasonal_spike_map = _normalize_seasonal_spikes(_spikes_raw)
     _max_distinct_ratio_g = _float_or(_macro_cfg_plan.get("max_distinct_ratio"), 0.70)
     _min_distinct_customers_g = _int_or(_macro_cfg_plan.get("min_distinct_customers"), 250)
-
-    # Calendar month (1-12) per month offset (for the seasonal spike lookup).
-    if _dp_months.size:
-        _min_abs_month = int(_dp_months.min())
-        _month_cal_index = ((np.arange(_T_months, dtype=np.int64) + _min_abs_month) % 12) + 1
-    else:
-        _month_cal_index = np.zeros(_T_months, dtype=np.int64)
 
     _distinct_target_g = compute_month_distinct_targets(
         seed=int(seed),
@@ -483,20 +430,27 @@ def _build_month_plan(
 _MIN_ORDERS_PER_CHUNK_DAY = 32
 
 
-def _design_order_id_space(date_pool, total_rows, total_chunks):
+def _design_order_id_space(date_pool, total_rows, total_chunks, peak_day_orders=0.0):
     """Design the day-based OrderNumber ID space.
 
     Each calendar day gets a disjoint ID band and each chunk a non-overlapping
-    slot within it, so OrderNumber increases with OrderDate. Returns
-    ``(per_chunk_alloc, day_stride, order_id_int64)``; ``order_id_int64`` promotes
-    OrderNumber columns to int64 once the worst-case ID (~8x total_rows, since
-    per_chunk_alloc carries an 8x safety factor) would exceed half of int32.
+    slot within it, so OrderNumber increases with OrderDate. ``peak_day_orders``
+    is the expected number of orders on the busiest day; a slot always has room
+    for it. Returns ``(per_chunk_alloc, day_stride, order_id_int64)``;
+    ``order_id_int64`` promotes OrderNumber columns to int64 once the worst-case
+    ID would exceed half of int32. That ID is at least 8x total_rows, and more
+    when the busiest day needs it.
     """
     _dp = np.asarray(date_pool)
     _n_days = int(_dp.size) if _dp.size else 1
     _safety = 8.0
     per_chunk_alloc = int(ceil(total_rows / max(1, _n_days) * _safety / max(1, total_chunks)))
     per_chunk_alloc = max(per_chunk_alloc, min(_MIN_ORDERS_PER_CHUNK_DAY, int(total_rows)), 1)
+    # Half as much again for orders moved to the day a customer joins or leaves,
+    # and eight standard deviations for chance.
+    _peak = peak_day_orders / max(1, total_chunks)
+    _needed = int(ceil(1.5 * _peak + 8.0 * _peak ** 0.5))
+    per_chunk_alloc = max(per_chunk_alloc, min(_needed, int(total_rows)))
     day_stride = per_chunk_alloc * total_chunks
 
     _INT32_MAX = 2_147_483_647
@@ -579,21 +533,6 @@ def _resolve_chunk_size(chunk_size, tune_chunk, workers, total_rows) -> int:
                  f"in-flight memory across {n_workers_planned} workers")
             chunk_size = _capped
     return max(1_000, _int_or(chunk_size, 1_000_000))
-
-
-def _resolve_order_id_run_id(sales_cfg, out_folder_p, seed):
-    """Resolve the 0..999 OrderNumber RunId: the configured
-    ``sales.order_id_run_id``, or a stable crc32 of (output folder, seed) when
-    unset (unique per run folder)."""
-    order_id_run_id_raw = getattr(sales_cfg, "order_id_run_id", None)
-    if order_id_run_id_raw is None:
-        key = f"{out_folder_p.resolve()}|{int(seed)}".encode("utf-8")
-        order_id_run_id = int(zlib.crc32(key) % 1000)
-    else:
-        order_id_run_id = int(order_id_run_id_raw) % 1000
-    if order_id_run_id < 0:
-        order_id_run_id += 1000
-    return order_id_run_id
 
 
 # =====================================================================
@@ -723,7 +662,7 @@ def generate_sales_fact(
     # ------------------------------------------------------------
     total_rows = _int_or(total_rows, 0)
     # NOTE: the OrderNumber int32→int64 decision is made *after* day-ID
-    # sizing below — the ID space is ~8x total_rows, not total_rows, so it can't
+    # sizing below — the ID space is 8x total_rows or more, not total_rows, so it can't
     # be decided from total_rows alone here. See `_order_id_int64`.
     if total_rows <= 0:
         skip("No sales rows to generate (total_rows <= 0).")
@@ -753,18 +692,13 @@ def generate_sales_fact(
         detail="dimension pools and correlation lookups",
     )
 
-    # The date pool drives order-id sizing, demand auto-adjust, and the plan.
+    # The date pool drives order-id sizing and the plan.
     date_pool = _prod.date_pool
 
     # ------------------------------------------------------------
     # Chunk scheduling
     # ------------------------------------------------------------
     total_chunks = int(ceil(total_rows / chunk_size))
-
-    # Day-based OrderNumber ID space (per-day disjoint bands, per-chunk slots).
-    _per_chunk_alloc, _day_stride, _order_id_int64 = _design_order_id_space(
-        date_pool, total_rows, total_chunks,
-    )
 
     # Per-chunk seeds are derived in the worker via
     # ``SeedSequence(run_seed).spawn(...)[chunk_idx]`` (the repo's house pattern,
@@ -789,15 +723,7 @@ def generate_sales_fact(
     n_workers = _resolve_worker_count(workers, len(tasks), chunk_size, tune_chunk)
     info(f"Spawning {n_workers} worker processes...")
 
-    order_id_run_id = _resolve_order_id_run_id(sales_cfg, out_folder_p, seed)
-
-    # Auto-adjust customer discovery demand so all customers can be discovered
-    # within the available rows (low row-to-customer ratios otherwise leave
-    # thousands of customers with no sales). The adjusted models config flows
-    # forward as a local into the month plan, returns policy, and worker
-    # broadcast — no State mutation, so correctness no longer rides on the order
-    # of these statements.
-    models_cfg = _adjust_customer_demand(models_cfg, _cust, total_rows, date_pool)
+    _warn_ignored_settings(sales_cfg, models_cfg)
 
     # Global per-month plan: the closed-form discovery schedule plus the per-month
     # row/order/distinct-customer curves, computed ONCE against the GLOBAL month
@@ -806,6 +732,12 @@ def generate_sales_fact(
     _month_plan = _build_month_plan(
         _cust, date_pool, seed, total_rows, models_cfg,
         _max_lines_per_order,
+    )
+
+    # Day-based OrderNumber ID space (per-day disjoint bands, per-chunk slots).
+    _per_chunk_alloc, _day_stride, _order_id_int64 = _design_order_id_space(
+        date_pool, total_rows, total_chunks,
+        peak_orders_per_day(date_pool, _prod.date_prob, _month_plan.sales_orders_per_month),
     )
 
     _temporal_mix_plan = build_customer_temporal_mix_plan(
@@ -856,7 +788,6 @@ def generate_sales_fact(
         chunk_size=chunk_size,
         total_rows=total_rows,
         seed=seed,
-        order_id_run_id=order_id_run_id,
         sales_output=sales_output,
         delta_output_folder=delta_output_folder,
         partition_enabled=partition_enabled,
@@ -895,8 +826,9 @@ def generate_sales_fact(
     # ------------------------------------------------------------
     # Multiprocessing (batched)
     # ------------------------------------------------------------
-    CHUNKS_PER_CALL = 2
-    batched_tasks = batch_tasks(tasks, CHUNKS_PER_CALL)
+    # Two chunks per call save overhead only when every worker gets several calls;
+    # with few chunks they would leave workers idle.
+    batched_tasks = batch_tasks(tasks, 2 if len(tasks) >= 4 * n_workers else 1)
 
     total_units = len(tasks)
     completed_units = 0

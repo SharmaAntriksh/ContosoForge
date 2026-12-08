@@ -865,6 +865,13 @@ class TestLifecycleAndPromotionAnalyticalIntegrity:
             report, "Subscription trial outcome is observed",
         ).passed
 
+        # A trial that began before the data has only its last days in it.
+        for first, passed in ((True, False), (False, True)):
+            report = QualityReport()
+            _check_subscription_lifecycle(
+                report, subscriptions.assign(IsFirstPeriod=first), customers, trial_days=14)
+            assert self._find(report, "Subscription trial outcome is observed").passed is passed
+
     def test_wishlist_dated_conversion_rate(self):
         sales = pd.DataFrame({
             "CustomerKey": [1],

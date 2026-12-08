@@ -91,6 +91,7 @@ for "make the charts look like X".
 | `new-market-entry` | Near-zero then accelerating | Very slow then ramping |
 | `slow-decline` | Gentle ~10%/yr drop | Gradual erosion |
 | `plateau` | Growth for 4 years, then flat | Growth then stable |
+| `seasonal-with-growth` | Growth + retail seasonality | Growing with seasonal waves |
 
 **Cyclical presets (repeat every 10 years):**
 
@@ -99,7 +100,6 @@ for "make the charts look like X".
 | `boom-and-bust` | Rapid rise then collapse | Rise then crash |
 | `recession-recovery` | U-shape dip | Stable (dip from orders) |
 | `seasonal-dominant` | Flat trend, strong seasonal | Flat with seasonal waves |
-| `seasonal-with-growth` | Growth + retail seasonality | Growing with seasonal waves |
 | `volatile` | Wild year-to-year swings | Flat with noise |
 | `double-dip` | Two downturns | Gradual decline |
 | `stagnation` | Flat | Nearly flat (no churn) |
@@ -108,7 +108,8 @@ for "make the charts look like X".
 
 Each preset bundles `year_level_factors`, `row_share_of_growth`, `noise_std`,
 `shock_probability`, `monthly_seasonality`, plus embedded `lifecycle` (acquisition,
-churn) and `customers` (participation, discovery, seasonal spikes) sub-configs.
+churn, customers who exist when the data begins) and `customers` (participation,
+seasonal spikes) sub-configs.
 Resolved by `resolve_trend_preset()` in `src/utils/trend_presets.py`. The old
 `customers.profile` key is deprecated but still maps to a preset via
 `_PROFILE_TO_TREND` for backward compatibility.

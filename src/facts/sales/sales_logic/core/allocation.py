@@ -131,10 +131,46 @@ def _remove_rows_stochastic(
 _GROWTH_RATIO_WARN_THRESHOLD = 1e6
 
 
-def macro_month_weights(rng: np.random.Generator, T: int, cfg: dict) -> np.ndarray:
+def _smooth_year_levels(levels: np.ndarray, T: int) -> np.ndarray:
+    """Spread yearly levels over ``T`` months without a jump between years.
+
+    ``levels`` needs one year more than the months cover, because a year ends
+    near the level of the next one. Each year follows a parabola between its two
+    ends, and the average of its 12 months is exactly the level of the year.
+    """
+    n_years = -(-T // 12)
+    lv = np.asarray(levels[: n_years + 1], dtype="float64")
+    # The harmonic mean never exceeds twice the lower level, which keeps every
+    # parabola above zero.
+    ends = 2.0 * lv[:-1] * lv[1:] / (lv[:-1] + lv[1:])
+    first = float(np.clip(2.0 * lv[0] - ends[0], 0.5 * lv[0], 2.0 * lv[0]))
+    begins = np.concatenate([[first], ends[:-1]])
+    level = lv[:-1]
+
+    b = 6.0 * level - 4.0 * begins - 2.0 * ends
+    c = 3.0 * (begins + ends) - 6.0 * level
+    m = np.arange(T)
+    y, lo = m // 12, (m % 12) / 12.0
+    hi = lo + 1.0 / 12.0
+    # Average of begins + b*x + c*x^2 over the month [lo, hi].
+    return begins[y] + b[y] * (lo + hi) / 2.0 + c[y] * (lo * lo + lo * hi + hi * hi) / 3.0
+
+
+def macro_month_weights(
+    rng: np.random.Generator,
+    T: int,
+    cfg: dict,
+    *,
+    seed: int = 0,
+    start_month: int = 1,
+) -> np.ndarray:
     """
     Create base demand weights per month, independent of eligible customer count.
     Produces a smooth trend + seasonality + optional shocks + noise.
+
+    ``start_month`` is the calendar month (1-12) of month 0, so the season follows
+    the calendar. ``seed`` drives noise and shocks. The shape of a month does not
+    depend on ``T``: a longer date range keeps the months it already had.
 
     cfg example (models.yaml -> models.macro_demand):
       base_level: 1.0
@@ -185,7 +221,9 @@ def macro_month_weights(rng: np.random.Generator, T: int, cfg: dict) -> np.ndarr
     if yoy_node and lvl_node:
         raise SalesError("Use only one of: yoy_growth_schedule OR year_level_factors")
 
-    year_idx = (m // 12).astype("int64")  # year index per month, relative to dataset start
+    # Years count from the start of the data. One year more than needed, because
+    # the last year grows toward the next one.
+    year_idx = np.arange(-(-T // 12) + 1)
 
     # baseline smooth drift: per-month multiplier derived from yearly_growth
     # Dampened by row_share so only that fraction drives row allocation.
@@ -213,7 +251,7 @@ def macro_month_weights(rng: np.random.Generator, T: int, cfg: dict) -> np.ndarr
         if row_share < 1.0:
             yfac = 1.0 + (yfac - 1.0) * row_share
 
-        g = g * yfac
+        g = g * _smooth_year_levels(yfac, T)
 
     # yoy growth schedule (compounding, dampened by row_share)
     elif yoy_node:
@@ -222,7 +260,7 @@ def macro_month_weights(rng: np.random.Generator, T: int, cfg: dict) -> np.ndarr
             raise SalesError("yoy_growth_schedule.values must be > -0.99")
 
         yoy = np.asarray(vals, dtype="float64") * row_share
-        n_years = int((T + 11) // 12)
+        n_years = year_idx.size
 
         year_factor = np.ones(n_years, dtype="float64")
         for y in range(1, n_years):
@@ -233,7 +271,7 @@ def macro_month_weights(rng: np.random.Generator, T: int, cfg: dict) -> np.ndarr
                 r = yoy[step] if step < len(yoy) else 0.0
             year_factor[y] = year_factor[y - 1] * (1.0 + r)
 
-        g = g * year_factor[np.minimum(year_idx, n_years - 1)]
+        g = g * _smooth_year_levels(year_factor, T)
 
     # Warn if growth compounding creates extreme weight skew
     if isinstance(g, np.ndarray):
@@ -250,36 +288,34 @@ def macro_month_weights(rng: np.random.Generator, T: int, cfg: dict) -> np.ndarr
                 )
 
     # seasonality: per-month multipliers (from trend preset) or sin wave fallback
+    month_of_year = (np.arange(T) + int(start_month) - 1) % 12
     monthly_season = cfg.get("monthly_seasonality", None)
     if monthly_season is not None and len(monthly_season) == 12:
         season_arr = np.asarray(monthly_season, dtype="float64")
-        month_of_year = (m % 12).astype("int64")
         s = season_arr[month_of_year]
     elif amp != 0.0:
-        s = 1.0 + amp * np.sin((2.0 * np.pi * m / 12.0) + phase)
+        s = 1.0 + amp * np.sin((2.0 * np.pi * month_of_year / 12.0) + phase)
     else:
         s = 1.0
 
-    # Noise and shocks use seeds derived from their own params (not the
-    # chunk RNG) so every chunk draws the same vector — otherwise per-chunk
-    # randomness averages out and the configured volatility disappears.
+    # Every series has its own generator and draws one value per month of whole
+    # years, so the first months stay the same when the date range gets longer.
+    n_draws = 12 * -(-T // 12)
+    variation = np.ones(n_draws, dtype="float64")
     if noise_std > 0.0:
-        noise_rng = np.random.default_rng(_stable_seed("macro_noise", noise_std, T))
-        n = np.clip(noise_rng.normal(loc=1.0, scale=noise_std, size=T), 0.5, 1.5)
-    else:
-        n = 1.0
-
+        noise_rng = np.random.default_rng(_stable_seed("macro_noise", seed))
+        variation *= np.clip(noise_rng.normal(loc=1.0, scale=noise_std, size=n_draws), 0.5, 1.5)
     if shock_p > 0.0:
-        shock_rng = np.random.default_rng(_stable_seed("macro_shock", shock_p, shock_lo, shock_hi, T))
-        shock = np.ones(T, dtype="float64")
-        hit = shock_rng.random(T) < shock_p
-        if hit.any():
-            shock[hit] = 1.0 + shock_rng.uniform(shock_lo, shock_hi, size=int(hit.sum()))
-            shock = np.clip(shock, 0.1, max(1.0, 1.0 + shock_hi))
-    else:
-        shock = 1.0
+        hit = np.random.default_rng(_stable_seed("macro_shock", seed)).random(n_draws) < shock_p
+        impact = np.random.default_rng(_stable_seed("macro_shock_impact", seed)).uniform(
+            shock_lo, shock_hi, size=n_draws)
+        variation *= np.clip(np.where(hit, 1.0 + impact, 1.0), 0.1, max(1.0, 1.0 + shock_hi))
+    # Good and bad months even out within a year, so every seed keeps the yearly
+    # levels of the trend.
+    by_year = variation.reshape(-1, 12)
+    variation = (by_year / by_year.mean(axis=1, keepdims=True)).ravel()[:T]
 
-    w = base_level * g * s * n * shock
+    w = base_level * g * s * variation
     w = np.where(np.isfinite(w), w, 0.0)
     w = np.clip(w, 1e-9, None)
     return w / w.sum()
@@ -296,6 +332,8 @@ def build_rows_per_month(
     eligible_counts: np.ndarray,
     macro_cfg: dict | None,
     month_day_share: np.ndarray | None = None,
+    seed: int = 0,
+    start_month: int = 1,
 ) -> np.ndarray:
     """
     Decide how many rows to generate in each month.
@@ -308,6 +346,9 @@ def build_rows_per_month(
     partial first or last month gets a matching share of the volume instead
     of a full month squeezed into a few days. ``None`` means every month is
     full.
+
+    ``seed`` and ``start_month`` (calendar month of month 0) go to
+    :func:`macro_month_weights`.
 
     Returns: int64 array of length T (months), sum == total_rows (unless total_rows<=0).
     """
@@ -335,7 +376,8 @@ def build_rows_per_month(
     # Macro demand allocation
     # ------------------------------------------------------------------
     if use_macro:
-        macro_w = macro_month_weights(rng, T, macro_cfg)
+        macro_w = macro_month_weights(
+            rng, T, macro_cfg, seed=seed, start_month=start_month)
 
         # months with no eligible customers cannot receive demand
         macro_w = macro_w * eligible_nonzero.astype("float64")

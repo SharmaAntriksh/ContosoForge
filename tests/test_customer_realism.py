@@ -13,6 +13,7 @@ from src.dimensions.customers.profile_contract import reconcile_household_histor
 from src.dimensions.customers.scd2 import _apply_life_event, _available_events
 from src.engine.config.config_schema import AppConfig
 from src.utils.name_pools import load_names_by_language, load_people_pools
+from src.utils.trend_presets import get_trend_defaults
 
 START, END = pd.Timestamp("2016-01-01"), pd.Timestamp("2025-12-31")
 OPEN_END = pd.Timestamp("2099-12-31")
@@ -40,7 +41,8 @@ def data(request, tmp_path_factory):
     cfg = AppConfig.model_validate({
         "defaults": {"seed": 7, "dates": {"start": str(START.date()), "end": str(END.date())}},
         "customers": {"total_customers": 9000, "pct_org": 8, "pct_india": 10, "pct_us": 35, "pct_eu": 40,
-                      "pct_asia": 15, "scd2": {"enabled": True, "change_rate": 0.7, "max_versions": 5}},
+                      "pct_asia": 15, "lifecycle": get_trend_defaults("gradual-growth")["lifecycle"],
+                      "scd2": {"enabled": True, "change_rate": 0.7, "max_versions": 5}},
         "sales": {"workers": 1},
     })
     out = (generate_synthetic_customers(cfg, folder) if request.param == "one stream"

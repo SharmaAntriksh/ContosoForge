@@ -287,7 +287,6 @@ def _load_customers(
         cust_start_ts = pd.to_datetime(cust_df["CustomerStartDate"], errors="coerce")
         cust_start_period = cust_start_ts.dt.to_period("M")
         customer_start_month = (cust_start_period.apply(lambda p: p.ordinal) - config_start.ordinal).to_numpy(dtype=np.int64)
-        customer_start_month = np.clip(customer_start_month, 0, None)
     else:
         customer_start_month = np.zeros(len(customer_keys), dtype=np.int64)
 

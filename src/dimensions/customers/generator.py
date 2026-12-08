@@ -677,7 +677,7 @@ def _build_engagement_profile(
         0, 10,
     )
 
-    tenure_months = np.clip(T - CustomerStartMonth, 1, T).astype("float64")
+    tenure_months = np.maximum(T - CustomerStartMonth, 1).astype("float64")
     clv_raw = (
         income_norm * 2000
         + CustomerWeight * 500
@@ -935,11 +935,10 @@ def generate_synthetic_customers(cfg: Dict, parquet_dims_folder: Path,
         else:
             warm_idx = rng.choice(np.arange(N), size=k, replace=False)
 
-        spread_hi = int(min(max(initial_spread_months, 0), max(T - 1, 0)))
-        if spread_hi > 0:
-            CustomerStartMonth[warm_idx] = rng.integers(0, spread_hi + 1, size=warm_idx.size, dtype=np.int64)
-        else:
-            CustomerStartMonth[warm_idx] = 0
+        # These customers exist when the data begins: they joined in one of the
+        # months before it, which have negative numbers.
+        CustomerStartMonth[warm_idx] = -rng.integers(
+            1, max(initial_spread_months, 1) + 1, size=warm_idx.size, dtype=np.int64)
 
     enable_churn = bool(lifecycle_cfg.get("enable_churn", True))
     base_monthly_churn = float(lifecycle_cfg.get("base_monthly_churn", 0.04))
@@ -968,7 +967,11 @@ def generate_synthetic_customers(cfg: Dict, parquet_dims_folder: Path,
     # Clamp to end_date so customers never appear to start past the timeline
     # (CustomerStartMonth=T-1 + day_offset can otherwise overshoot a mid-month end_date)
     _end_dt64 = np.datetime64(end_date.normalize().to_datetime64(), "ns")
-    CustomerStartDate = np.clip(CustomerStartDate, np.datetime64(start_date, "ns"), _end_dt64)
+    # New customers do not start before a mid-month start_date either.
+    _start_dt64 = np.datetime64(start_date, "ns")
+    CustomerStartDate = np.minimum(
+        np.where(CustomerStartMonth < 0, CustomerStartDate, np.maximum(CustomerStartDate, _start_dt64)),
+        _end_dt64)
 
     if enable_churn:
         _cem = pd.to_numeric(CustomerEndMonth, errors="coerce")
@@ -980,7 +983,7 @@ def generate_synthetic_customers(cfg: Dict, parquet_dims_folder: Path,
             end_base = month_idx_to_date(start_month0, end_idx[has_end])
             n_with_end = int(has_end.sum())
             end_offsets = rng.integers(0, 28, size=n_with_end).astype("timedelta64[D]")
-            CustomerEndDate[has_end] = np.minimum(end_base + end_offsets, _end_dt64)
+            CustomerEndDate[has_end] = np.clip(end_base + end_offsets, _start_dt64, _end_dt64)
     else:
         CustomerEndDate = np.empty(N, dtype="datetime64[ns]")
         CustomerEndDate[:] = np.datetime64("NaT")
@@ -1002,7 +1005,10 @@ def generate_synthetic_customers(cfg: Dict, parquet_dims_folder: Path,
         # Calendar birthdays, including leap-day acquisitions. Adult at acquisition;
         # ages and demographics are an end-of-window snapshot.
         latest_dob = (pd.DatetimeIndex(CustomerStartDate[person_mask]) - pd.DateOffset(years=18)).to_numpy()
-        BirthDate[person_mask] = np.minimum(pd.to_datetime(dates).to_numpy("datetime64[ns]"), latest_dob)
+        dates = pd.to_datetime(dates).to_numpy("datetime64[ns]")
+        # Too young when they joined: they joined between their 18th and 22nd birthday.
+        young = latest_dob - rng.integers(0, 4 * 365, size=n_person).astype("timedelta64[D]")
+        BirthDate[person_mask] = np.where(dates > latest_dob, young, dates)
         ages_days[person_mask] = (np.datetime64(end_date, "ns") - BirthDate[person_mask]).astype("timedelta64[D]").astype("int64")
 
     # Age bracket for person rows (0=18-24 .. 5=65+), used to condition demographics
@@ -1401,6 +1407,7 @@ def generate_synthetic_customers(cfg: Dict, parquet_dims_folder: Path,
                 end_date=end_date,
                 geo_lookup=geo_lookup,
                 region_pools=_scd2_region_pools,
+                data_start=start_date,
             )
 
 
@@ -1721,7 +1728,7 @@ def _generate_parallel(cfg, parquet_dims_folder: Path, n_workers: int):
                             chunk_records, col_names,
                             max_versions,
                             geo_keys.tolist(), tier_keys.tolist(),
-                            str(end_date), geo_cache,
+                            str(start_date), str(end_date), geo_cache,
                             out_path,
                             scd2_region_pools,
                         ))
@@ -1757,6 +1764,7 @@ def _generate_parallel(cfg, parquet_dims_folder: Path, n_workers: int):
                         end_date=end_date,
                         geo_lookup=geo_lookup,
                         region_pools=scd2_region_pools,
+                        data_start=start_date,
                     )
                     expanded_df = pd.concat([unchanged_df, expanded_rows], ignore_index=True)
 
@@ -1794,7 +1802,7 @@ def _generate_parallel(cfg, parquet_dims_folder: Path, n_workers: int):
 # Pipeline entry
 # ---------------------------------------------------------
 # Raise when the generated table changes for the same settings.
-CUSTOMERS_SCHEMA_VERSION = 16  # Names by country, family details, shared life events
+CUSTOMERS_SCHEMA_VERSION = 17  # Existing customers joined before the data begins
 
 
 def run_customers(cfg: Dict, parquet_folder: Path):

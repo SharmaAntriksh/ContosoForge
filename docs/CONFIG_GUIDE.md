@@ -53,7 +53,7 @@ Controls the sales fact table: output format, structure, and performance tuning.
 |-----|-------------|---------|
 | `sales.file_format` | Output format for all fact tables. `"csv"` = chunked CSVs + auto-generated SQL scripts. `"parquet"` = merged single parquet file. `"deltaparquet"` = Delta Lake with ACID transactions. | `"csv"` |
 | `sales.sales_output` | Table structure for sales output. `"sales"` = flat denormalized table. `"sales_order"` = normalized header + detail tables. `"both"` = generates all three tables. | `"sales"` |
-| `sales.max_lines_per_order` | Maximum line items per sales order. Orders are randomly sized 1..N. Higher values create more multi-item baskets. | `8` |
+| `sales.max_lines_per_order` | Maximum line items per sales order. More than half of the orders have one line; with the default of 8 the average is about 2, and a little more in November and December. Lower values cut off the large baskets. | `8` |
 
 ### Merge & partitioning
 
@@ -179,6 +179,7 @@ Customer dimension: demographics, regional distribution, and SCD2 versioning.
 |-----|-------------|---------|
 | `customers.seed` | Optional customer seed; null inherits defaults.seed. customers.override.seed takes precedence. | `null` |
 | `customers.active_ratio` | Fraction of customers who are active buyers. Inactive customers exist in the dimension but won't generate sales. | `0.95` |
+| `customers.first_year_pct` | Share of customers who exist when the data begins, from `0.05` to `1.0`. The others join during the data. Leave it out to use the share of the trend, for example 30% with `gradual-growth`. | `0.30` |
 | `customers.household_pct` | Target fraction of individuals in multi-person households, including heads and members. Infeasible targets log achieved participation. | `0.35` |
 | `customers.region_mix` | Regional distribution of customers by weight. Values are relative (auto-normalized to 100%). Accepted keys: `Americas` (aliases: `US`, `USA`), `Europe` (alias: `EU`), `India`, `APAC` (aliases: `Asia`, `Asia-Pacific`). | `{ Americas: 41, Europe: 39, India: 2, APAC: 18 }` |
 | `customers.org_pct` | Percentage of customers that are organizations (B2B accounts) rather than individuals. Organizations get an OrganizationProfile record. | `1` |
@@ -201,9 +202,9 @@ Customer wishlist fact table. Generates product wishlists linked to customers.
 |-----|-------------|---------|
 | `wishlists.enabled` | Master toggle for wishlist generation. | `true` |
 | `wishlists.participation_rate` | Fraction of customers who have wishlists. Participants are sampled independently of future purchases. | `0.35` |
-| `wishlists.avg_items` | Mean wishlist items per participating customer (Poisson lambda). Actual counts vary randomly. | `3.5` |
+| `wishlists.avg_items` | Mean wishlist items per participating customer (Poisson lambda). Actual counts vary randomly, and customers from before the data have fewer items, because only those added during the data are listed. | `3.5` |
 | `wishlists.max_items` | Hard cap on wishlist items per customer. | `20` |
-| `wishlists.pre_browse_days` | How many days before a customer's start date they can begin wishlisting products. Simulates browsing before first purchase. | `90` |
+| `wishlists.pre_browse_days` | How many days before a customer's start date they can begin wishlisting products. Simulates browsing before first purchase. Wishlists never start before the data. | `90` |
 | `wishlists.affinity_strength` | Probability that the next wishlist item comes from the same subcategory as a previous item. Higher values create more focused wishlists. | `0.6` |
 | `wishlists.conversion_rate` | Target fraction of wishlist rows with a same-customer/product purchase on or after `AddedDate`. Converted rows are anchored to a stable purchase date. | `0.50` |
 | `wishlists.seed` | Random seed for wishlist generation. | `500` |

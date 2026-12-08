@@ -56,7 +56,12 @@ def _compute_customer_windows(
     g_start: pd.Timestamp,
     g_end: pd.Timestamp,
     pre_browse_days: int,
-) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Return keys, first and last wishlist time, and share of items in the data.
+
+    Customers from before the data added part of their items before it. Only the
+    share of their time that lies within the data counts.
+    """
     cust_keys = customers["CustomerKey"].astype(np.int64).to_numpy()
     order = np.argsort(cust_keys)
     cust_keys = cust_keys[order]
@@ -82,13 +87,15 @@ def _compute_customer_windows(
     start_ns = start_ns[order]
     end_ns = end_ns[order]
 
-    earliest_ns = start_ns - browse_offset_ns
-    floor_ns = g_start_ns - browse_offset_ns
-    earliest_ns = np.maximum(earliest_ns, floor_ns)
+    # Products are on sale from the first day of the data. A window that opened
+    # earlier would move all its earlier dates to that day.
+    opened_ns = start_ns - browse_offset_ns
+    earliest_ns = np.maximum(opened_ns, g_start_ns)
     latest_ns = np.clip(end_ns, g_start_ns, g_end_ns)
     latest_ns = np.maximum(latest_ns, earliest_ns + NS_PER_DAY)
 
-    return cust_keys, earliest_ns, latest_ns
+    item_share = (latest_ns - earliest_ns) / (latest_ns - np.minimum(opened_ns, earliest_ns))
+    return cust_keys, earliest_ns, latest_ns, item_share
 
 
 # ---------------------------------------------------------------------------
@@ -297,7 +304,7 @@ def _write_bridge(
     rng = np.random.default_rng(c.seed)
     schema = bridge_schema()
 
-    cust_keys, earliest_ns, latest_ns = _compute_customer_windows(
+    cust_keys, earliest_ns, latest_ns, item_share = _compute_customer_windows(
         customers, g_start, g_end, c.pre_browse_days,
     )
 
@@ -318,7 +325,7 @@ def _write_bridge(
 
     pool, global_cdf = build_subcategory_pool(prod_subcat, product_weights)
 
-    items_per = rng.poisson(lam=c.avg_items, size=n_participants)
+    items_per = rng.poisson(lam=c.avg_items * item_share[participant_idx])
     items_per = np.clip(items_per, 1, min(c.max_items, n_products))
     total_rows = int(items_per.sum())
     effective_conversion_rate = _calibrate_conversion_probability(
@@ -562,7 +569,7 @@ def _run_parallel(
 
     rng = np.random.default_rng(c.seed)
 
-    cust_keys, earliest_ns, latest_ns = _compute_customer_windows(
+    cust_keys, earliest_ns, latest_ns, item_share = _compute_customer_windows(
         customers, g_start, g_end, c.pre_browse_days,
     )
     n_customers = len(cust_keys)
@@ -592,7 +599,7 @@ def _run_parallel(
     participant_earliest_ns = earliest_ns[participant_idx]
     participant_latest_ns = latest_ns[participant_idx]
 
-    items_per = rng.poisson(lam=c.avg_items, size=n_participants)
+    items_per = rng.poisson(lam=c.avg_items * item_share[participant_idx])
     items_per = np.clip(items_per, 1, min(c.max_items, n_products))
     total_rows = int(items_per.sum())
 

@@ -33,6 +33,7 @@ Controls the overall demand shape via a **trend preset**. Each preset defines a 
 | `new-market-entry` | Near-zero then accelerating | Very slow then ramping |
 | `slow-decline` | Gentle ~10%/yr drop | Gradual erosion |
 | `plateau` | Growth for 4 years, then flat | Growth then stable |
+| `seasonal-with-growth` | Growth + retail seasonality | Growing with seasonal waves |
 
 **Cyclical presets** (repeat every 10 years):
 
@@ -41,14 +42,23 @@ Controls the overall demand shape via a **trend preset**. Each preset defines a 
 | `boom-and-bust` | Rapid rise then collapse | Rise then crash |
 | `recession-recovery` | U-shape dip | Stable (dip from orders) |
 | `seasonal-dominant` | Flat trend, strong seasonal | Flat with seasonal waves |
-| `seasonal-with-growth` | Growth + retail seasonality | Growing with seasonal waves |
 | `volatile` | Wild year-to-year swings | Flat with noise |
 | `double-dip` | Two downturns | Gradual decline |
 | `stagnation` | Flat | Nearly flat (no churn) |
 
 `stagnation`, `slow-decline`, `plateau` and `seasonal-dominant` describe revenue: sales volume is lowered as prices rise, so the shape holds at any `pricing.inflation` setting. The other presets describe sales volume, and inflation adds to their revenue. Your own `year_level_factors.values` always set sales volume.
 
-Each preset internally controls: `year_level_factors`, `row_share_of_growth`, `noise_std`, `shock_probability`, `monthly_seasonality`, `bootstrap_months`, `early_month_cap`, and embedded `lifecycle` (acquisition curve, churn, initial customer spread) + `customers` (participation ratios, discovery, seasonal spikes) sub-dicts.
+Each preset internally controls: `year_level_factors`, `row_share_of_growth`, `noise_std`, `shock_probability`, `monthly_seasonality`, `early_month_cap`, and embedded `lifecycle` (acquisition curve, churn, customers who exist when the data begins) + `customers` (participation ratios, seasonal spikes) sub-dicts.
+
+### How a trend becomes months and days
+
+- **Growth is gradual.** Each yearly level of a preset is the total of 12 months, counted from the first month of the data. These are calendar years only when the data starts in January. Within the 12 months, sales rise or fall towards the next level, so there is no jump between two years.
+- **The season follows the calendar.** Every preset except `stagnation` has a quiet start of the year and a peak in November and December. It is mild in most presets and strong in `seasonal-with-growth` and `seasonal-dominant`. Data that starts in July starts in the middle of the season. Set `macro_demand.seasonality` to `retail`, `mild-retail`, `summer-peak`, `q4-heavy`, `back-to-school`, `flat` or 12 numbers to choose another season.
+- **The seed varies the months, not the years.** Another `defaults.seed` gives other good and bad months, while the years keep the levels of the preset. A later end date keeps the shape of the earlier months.
+- **Days differ within a month.** Black Friday has about 2.5 to 3 times the orders of the days before it, Cyber Monday about twice, and sales rise towards 23 December. Christmas Day and New Year's Day are very quiet. These days only move sales inside their month (`SALES_BLACK_FRIDAY_LIFTS` and the settings after it in `src/defaults.py`).
+- **Buyers follow orders.** More orders bring more buyers, and some buyers order several times in a month. `customers.first_year_pct` in `config.yaml` sets the share of customers who exist when the data begins, in place of the preset's own share.
+
+The old settings `macro_demand.bootstrap_months`, `customers.new_customer_share`, `customers.max_new_fraction_per_month` and `customers.discovery_shape` no longer do anything. Files that still have them work, with a warning.
 
 ---
 

@@ -178,7 +178,9 @@ def get_config():
         "pctAsia": float(getattr(cust, "pct_asia", 0)),
         "pctOrg": float(getattr(cust, "pct_org", 10)),
         "customerActiveRatio": float(getattr(cust, "active_ratio", 0.90)),
-        "firstYearPct": float(_fyp if (_fyp := getattr(cust, "first_year_pct", None)) is not None else 0.27),
+        # None: the trend decides. The form posts every value back, so a number
+        # here would replace the share of the trend.
+        "firstYearPct": getattr(cust, "first_year_pct", None),
         "householdPct": float(_hhp if (_hhp := getattr(cust, "household_pct", None)) is not None else 0.35),
         # Customers SCD2
         "custScd2Enabled": bool(getattr(getattr(cust, "scd2", None), "enabled", False)),
@@ -361,7 +363,9 @@ def update_config(body: ConfigUpdate):
         if "pctAsia" in v: cfg.customers.pct_asia = _form_number(v, "pctAsia", float)
         if "pctOrg" in v: cfg.customers.pct_org = _form_number(v, "pctOrg", float)
         if "customerActiveRatio" in v: cfg.customers.active_ratio = _form_number(v, "customerActiveRatio", float)
-        if "firstYearPct" in v: cfg.customers.first_year_pct = _form_number(v, "firstYearPct", float)
+        if "firstYearPct" in v:
+            cfg.customers.first_year_pct = (
+                None if v["firstYearPct"] is None else _form_number(v, "firstYearPct", float))
         if "householdPct" in v: cfg.customers.household_pct = _form_number(v, "householdPct", float)
 
         # Customers SCD2

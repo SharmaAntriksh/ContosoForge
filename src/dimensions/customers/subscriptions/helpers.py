@@ -268,7 +268,11 @@ def compute_customer_windows(
     g_start: pd.Timestamp,
     g_end: pd.Timestamp,
 ) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Extract sorted (CustomerKey, start_ns, end_ns) arrays, clamped to [g_start, g_end]."""
+    """Extract sorted (CustomerKey, start_ns, end_ns) arrays.
+
+    Starts may lie before the data, for customers who joined earlier. Ends lie
+    within it.
+    """
     cust_keys = customers["CustomerKey"].astype(np.int32).to_numpy()
     order = np.argsort(cust_keys)
     cust_keys = cust_keys[order]
@@ -283,7 +287,7 @@ def compute_customer_windows(
         start_vals = customers["CustomerStartDate"].to_numpy().astype("datetime64[ns]")
         start_ns = start_vals.view(np.int64).copy()
         start_ns[np.isnat(start_vals)] = g_start_ns
-        start_ns = np.clip(start_ns, g_start_ns, g_end_ns)
+        start_ns = np.minimum(start_ns, g_end_ns)
     else:
         start_ns = np.full(len(cust_keys), g_start_ns, dtype=np.int64)
 
@@ -451,6 +455,7 @@ def generate_subscriptions_bulk(
     plan_has_trial: Optional[np.ndarray] = None,
     eligible_company: Optional[np.ndarray] = None,
     company_groups: Optional[PlanGroups] = None,
+    g_start_ns: Optional[int] = None,
 ) -> pa.Table:
     """Generate all subscription billing-period rows in vectorized bulk.
 
@@ -458,6 +463,9 @@ def generate_subscriptions_bulk(
     ``trial_rate`` applies to plans that offer a trial (``plan_has_trial``, all
     plans when omitted). Customers flagged in ``eligible_company`` choose from
     ``company_groups`` instead of the other plan groups.
+    Subscriptions may begin before ``g_start_ns``, the first day of the data.
+    Their rows begin on that day, keep counting the billing cycles and have no
+    ``IsFirstPeriod``; those that ended earlier have no rows.
     Returns a PyArrow Table ready for writing.
     """
     n_eligible = len(eligible_ck)
@@ -523,33 +531,28 @@ def generate_subscriptions_bulk(
     sub_plan_idx = np.concatenate(chosen_by_customer).astype(np.int32, copy=False)
 
     # ------------------------------------------------------------------
-    # 3. Subscription start offsets (vectorized per customer group)
+    # 3. Subscription starts, in date order for each customer
     # ------------------------------------------------------------------
-    # Generate random offsets then sort within each customer
-    span_days = eligible_span[cust_idx]
-    max_offset = np.maximum(span_days - 30, 1)
-    raw_offsets = (rng.random(total_subs) * max_offset).astype(np.int64)
-
-    # Sort offsets within each customer's contiguous block
-    _starts = np.zeros(n_eligible + 1, dtype=np.int64)
-    np.cumsum(n_subs_arr, out=_starts[1:])
-    for i in range(n_eligible):
-        lo, hi = int(_starts[i]), int(_starts[i + 1])
-        if hi - lo > 1:
-            raw_offsets[lo:hi] = np.sort(raw_offsets[lo:hi])
-
-    # ------------------------------------------------------------------
-    # 4. Subscription attributes (vectorized)
-    # ------------------------------------------------------------------
-    lo_ns = eligible_lo[cust_idx]
     hi_ns = eligible_hi[cust_idx]
-    sub_ns = lo_ns + raw_offsets * _NS_PER_DAY
+    lo_ns = eligible_lo[cust_idx]
+    span_days = eligible_span[cust_idx]
     if plan_launch_ns is not None:
         # A subscription cannot start before its plan is commercially active.
         # Plan selection above guarantees the launch is still within the
         # customer's observable lifecycle.
-        sub_ns = np.maximum(sub_ns, plan_launch_ns[sub_plan_idx])
+        launch_ns = plan_launch_ns[sub_plan_idx]
+        span_days = np.where(launch_ns > lo_ns, (hi_ns - launch_ns) // _NS_PER_DAY, span_days)
+        lo_ns = np.maximum(lo_ns, launch_ns)
+    # Nobody subscribes in the last 30 days before they leave.
+    leaves = hi_ns < np.int64(g_end_ns)
+    max_offset = np.maximum(span_days - np.where(leaves, 30, 0), 1)
+    sub_ns = lo_ns + (rng.random(total_subs) * max_offset).astype(np.int64) * _NS_PER_DAY
+    by_start = np.lexsort((sub_ns, cust_idx))  # stable
+    sub_ns, sub_plan_idx = sub_ns[by_start], sub_plan_idx[by_start]
 
+    # ------------------------------------------------------------------
+    # 4. Subscription attributes (vectorized)
+    # ------------------------------------------------------------------
     cycle_months = plan_cycle_months[sub_plan_idx]
     cycle_prices = plan_cycle_prices[sub_plan_idx]
     pk_arr = plan_keys[sub_plan_idx]
@@ -658,10 +661,18 @@ def generate_subscriptions_bulk(
     )
     period_start = np.maximum(nominal_start, subscription_start)
     period_end = np.minimum(nominal_end, effective_end)
+    is_first = period_idx == 0
+    visible = None
+    if g_start_ns is not None:
+        data_start = np.datetime64(int(g_start_ns), "ns").astype("datetime64[D]")
+        visible = period_end >= data_start
+        period_start = np.maximum(period_start, data_start)
+        # The first period marks a new subscription, so not one that was running.
+        is_first &= subscription_start >= data_start
 
     # Flags
     billing_cycle = (period_idx + 1).astype(np.int32)
-    is_first = (period_idx == 0).astype(np.int32)
+    is_first = is_first.astype(np.int32)
     is_last = (period_idx == r_n_periods - 1)
     is_churn = (is_last & r_voluntary_churn).astype(np.int32)
     trial_start = subscription_start
@@ -704,4 +715,4 @@ def generate_subscriptions_bulk(
         schema=schema,
     )
 
-    return table
+    return table if visible is None or visible.all() else table.filter(pa.array(visible))

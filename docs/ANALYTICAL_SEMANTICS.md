@@ -61,13 +61,13 @@ every currency has the same ratio. At seed 42 with the checked-in configuration:
 
 | Figure | Nominal, summed | Converted to USD at the order month's `AvgRate` |
 |---|---|---|
-| Net sales | 1,084.7M | 782.5M |
-| JPY share of net sales | 4.9% | 0.05% |
+| Net sales | 1,088.7M | 784.0M |
+| JPY share of net sales | 4.8% | 0.05% |
 | CNY share of net sales | 16.3% | 3.2% |
-| Gross margin | 24.66% | 24.67% |
+| Gross margin | 24.52% | 24.54% |
 
 The two margins are close only because the per-currency margins happen to lie
-within 24.4%–25.6% in that run. That is an observation about one dataset, not
+within 24.0%–25.2% in that run. That is an observation about one dataset, not
 an equivalence, and it does not carry over to other seeds, filters or
 measures. The [realism experiments](realism/README.md) compare runs of one
 configuration on nominal ratios; that is a labelled convention for comparing
@@ -89,16 +89,16 @@ runs, not a currency-correct measure.
   after the last sales date (inside the Date dimension's post-sale tail). A
   sale-month cohort is **mature** when the as-of date is at least *L* days past
   the cohort's last day, where *L* is the longest return lag,
-  `max(ReturnDate − OrderDate)`, in the dataset: 88 days at seed 42 with the
+  `max(ReturnDate − OrderDate)`, in the dataset: 93 days at seed 42 with the
   checked-in configuration. The generator places a return at most
   `returns.max_days_after_sale` + (`max_splits` − 1) × `split_max_gap` days after
   `DeliveryDate` (60 + 2 × 20 = 100 with the checked-in files; the last two
   settings are in the `models.yaml` returns block), so re-derive *L*
   when those settings change. Compare return rates with thresholds on mature
   cohorts only, and show immature cohorts separately. At seed 42 (end date
-  2025-12-31), 1.5% of return events fall after the end date (lag median 18
-  days); as of 2025-12-31 the December 2025 cohort shows a 3.0% unit return
-  rate against an eventual 7.7%, and November 7.1% against 7.5%.
+  2025-12-31), 1.7% of return events fall after the end date (lag median 18
+  days); as of 2025-12-31 the December 2025 cohort shows a 3.2% unit return
+  rate against an eventual 7.7%, and November 7.3% against 7.7%.
 
 | Measure | Calculation |
 |---|---|
@@ -120,6 +120,15 @@ Joining raw events repeats sold revenue and quantity on multi-event lines.
 
 - Sales eligibility is exact to the day and inclusive:
   `CustomerStartDate <= OrderDate <= CustomerEndDate` when an end date exists.
+- Part of the customers joined before the first date of the data (30% with the
+  default trend). Their `CustomerStartDate` is up to three years earlier with that
+  trend, so it can lie outside the Date dimension, and their first order in the
+  data is not their first order ever. Count new customers by `CustomerStartDate`,
+  not by first order.
+- Orders follow the retail calendar. Black Friday and Cyber Monday are the busiest
+  days of most years, sales rise towards 23 December, and few people order on
+  Christmas Day and New Year's Day. Compare days with the same weekday or holiday
+  of the year before.
 - Sales and subscriptions stop at `defaults.dates.end`.
 - `dates.post_sale_tail_days` extends the Date dimension and the exchange rates,
   so genuine returns, complaints, and resolutions after the last order date have
@@ -191,7 +200,7 @@ The calendar is planned per year ([design](PROMOTION_MODEL_DESIGN.md)):
 - Converted wishlist rows are anchored to a stable purchase date; the configured
   `conversion_rate` targets this dated definition, not lifetime pair overlap.
 - `pre_browse_days` permits browsing before acquisition within the documented
-  lookback window.
+  lookback window, but never before the first day of the data.
 
 ## Complaints
 
@@ -203,6 +212,15 @@ The calendar is planned per year ([design](PROMOTION_MODEL_DESIGN.md)):
 
 ## Subscriptions
 
+- Subscriptions of customers from before the data can be running on its first
+  day. Their rows begin on that day and continue the count in
+  `BillingCycleNumber`, and no row has `IsFirstPeriod`. Count new subscriptions
+  with `IsFirstPeriod`, not with the earliest `PeriodStartDate`.
+- A billing period that began before the data is cut to its first day and priced
+  for the remaining days, like a period cut off by the end of the data. For
+  monthly revenue, spread `PeriodPrice` over the days of its period. Summed by
+  `PeriodStartDate` instead, the first month is too high, because all running
+  plans start there, and the last months are too low.
 - A trial is labeled `TrialNonConversion` only after the complete configured
   trial window has been observed. Trials cut off by the dataset or customer
   lifecycle end are right-censored and retain the corresponding boundary
@@ -227,7 +245,7 @@ the stored values are in [realism results](realism/README.md).
   has demand in `stocking.activation_demand_months` (3) of the last 12 months,
   and products leave when they fall outside `inventory.abc_filter` (A and B by
   default) at a review. ABC classes are ranked each review from demand observed
-  so far. At the reference: 823,593 rows over 30,210 stock points.
+  so far. At the reference: 823,230 rows over 30,353 stock points.
 - `SnapshotDate` is the **first day of the snapshot period** (the month, or the
   quarter at quarterly grain). It labels the period; it is not an as-of date.
 - **Balances** are at the period end: `QuantityOnHand`, `QuantityOnOrder`,
@@ -263,8 +281,8 @@ the stored values are in [realism results](realism/README.md).
 | `ReorderFlag`, `StockoutFlag` | True if any month is true |
 
 Because a quarter is flagged if any month is, flag rates are not comparable
-across grains: at the reference the stockout rate is 10.6% of rows at quarterly
-grain against 4.0% at monthly grain, and `ReorderFlag` 66% against 31%.
+across grains: at the reference the stockout rate is 10.9% of rows at quarterly
+grain against 4.1% at monthly grain, and `ReorderFlag` 66% against 31%.
 
 ### Flags and policy columns
 
@@ -273,11 +291,11 @@ grain against 4.0% at monthly grain, and `ReorderFlag` 66% against 31%.
   order was placed when `QuantityOrdered > 0`; 8% of orders arrive a month late
   and 2% are missed (`inventory.order_outcomes`), so a placed order does not
   always arrive on time. At the reference the flag is true in 31% of rows and
-  an order is placed in 30%.
+  an order is placed in 31%.
 - `StockoutFlag = true` exactly when `ShortageQuantity > 0`, and
   `DaysOutOfStock > 0` exactly then. `DaysOutOfStock` estimates the whole days
   without stock, rounded up and capped at 30 at monthly grain. At the reference
-  4.0% of rows stock out and the unit fill rate is 93%.
+  4.1% of rows stock out and the unit fill rate is 93%.
 - The profile `ProductProfile.ReorderPointUnits` is a catalog attribute, not
   the simulation's reorder point: the inventory position is at or below it in
   almost every row. Use `ReorderPointQuantity`.
@@ -297,7 +315,7 @@ then.
 
 | Measure | Definition | Reference, median warehouse |
 |---|---|---|
-| Unit turnover | Annualized units sold ÷ average units on hand | 1.6 |
+| Unit turnover | Annualized units sold ÷ average units on hand | 1.7 |
 | Financial turnover | Annualized cost of goods sold ÷ average inventory at cost | 1.5 (at `Products.UnitCost`) |
 | `Warehouses.TargetInventoryTurnover` | Target **unit** turnover | 7.3 |
 
@@ -313,15 +331,15 @@ and the sold mix have different cost profiles.
 
 | Metric | Definition | Reference | Use |
 |---|---|---|---|
-| Aggregate coverage | Σ `QuantityOnHand` ÷ (Σ `QuantitySold` ÷ days per period), over all rows | 122 days | Run-level realism; compare runs |
-| Subcategory coverage | Subcategory on hand at a snapshot ÷ average daily units sold over the three snapshot months ending there | Median 102 days at the last snapshot (83 stocked subcategories) | Compare with `ProductSubcategory.TargetStockCoverageDays` |
-| Product-warehouse coverage | Per stock point, mean on hand ÷ mean daily units sold | Median 149 days | Diagnose slow movers |
+| Aggregate coverage | Σ `QuantityOnHand` ÷ (Σ `QuantitySold` ÷ days per period), over all rows | 120 days | Run-level realism; compare runs |
+| Subcategory coverage | Subcategory on hand at a snapshot ÷ average daily units sold over the three snapshot months ending there | Median 89 days at the last snapshot (83 stocked subcategories) | Compare with `ProductSubcategory.TargetStockCoverageDays` |
+| Product-warehouse coverage | Per stock point, mean on hand ÷ mean daily units sold | Median 145 days | Diagnose slow movers |
 
 All three take stock and demand from Inventory, so products, locations and
 periods match (see the taxonomy measurement rules below). Coverage is a
 point-in-time ratio in days; it is not the reciprocal of turnover except in a
 steady state. Coverage falls as demand per stock point grows: across the
-sensitivity matrix it is 337 days at 250K sales rows, 122 at 1M and 72 at 4M,
+sensitivity matrix it is 332 days at 250K sales rows, 120 at 1M and 72 at 4M,
 because whole-unit order-up-to levels hold months of stock for a product that
 sells a few units a year.
 
@@ -418,38 +436,39 @@ seeds 1–12 in `docs/realism/results/sensitivity_matrix.jsonl`.
 
 | Measure | Reference (seed 42) | Seeds 1–12: median (range) |
 |---|---|---|
-| Categories meeting the margin target | 8 of 16 | 7 (3–10) |
-| Overall gross margin | 24.7% | 25.5% (24.5–26.3%) |
-| Discount rate (lowest–highest year) | 6.2% (5.5–8.0%) | 5.9% (5.1–6.7%) |
+| Categories meeting the margin target | 7 of 16 | 6 (1–10) |
+| Overall gross margin | 24.5% | 25.2% (24.4–25.9%) |
+| Discount rate (lowest–highest year) | 6.4% (6.0–6.9%) | 6.2% (5.4–6.9%) |
 | Lines over the discount cap, lowest category | 0% (Clothing & Apparel, cap 0.40) | |
-| Lines over the discount cap, highest category | 5.0% (Food & Beverage) | |
-| Subcategories over the return threshold, full period (per sale year) | 11 of 85 (11–20) | |
+| Lines over the discount cap, highest category | 5.2% (Food & Beverage) | |
+| Subcategories over the return threshold, full period (per sale year) | 13 of 85 (13–19) | |
 | Subcategories meeting the assortment target | 41 of 85 | |
-| Stocked subcategories over the coverage target, December 2021 → 2025 | 40/83, 67/83, 45/83, 13/83, 10/83 | |
-| Sold products past their clearance threshold at 2025-12-31 | 6.6% | 6.5% (5.6–7.0%) |
+| Stocked subcategories over the coverage target, December 2021 → 2025 | 18/83, 38/82, 20/83, 1/83, 2/83 | |
+| Sold products past their clearance threshold at 2025-12-31 | 5.2% | 4.9% (4.2–5.3%) |
 
 Margin attainment is measured on nominal amounts summed across currencies (see
 [Totals and ratios across currencies](#totals-and-ratios-across-currencies)).
 
-Seed 42 is close to typical for margin: 8 categories meet their target against
-a median of 7 across seeds 1–12. The promotion schedule moves
+Seed 42 is close to typical for margin: 7 categories meet their target against
+a median of 6 across seeds 1–12. The promotion schedule moves
 margin and the base seed hardly does (see the
 [realism README](realism/README.md#reference-dataset)).
 
 `TargetStockCoverageDays` was recalibrated in Phase 6 to the demand-driven
 inventory model (candidate K5: class bases of 105–145 days plus one times the
 subcategory's median lead time). The generated targets span 110–175 days
-(9 distinct values, median 135). About 40% of stocked subcategory-Decembers
-sit over target, and the share follows the demand trend: high in 2022–23,
-low in 2024–25. The warehouse
+(9 distinct values, median 135). About 40% of stocked subcategories sit
+over target in an average month, and the share follows the demand trend: high in
+2022–23, low in 2024–25. It is only 19% in December, when the year-end peak has
+raised daily sales, so compare the same month of each year. The warehouse
 unit-turnover target of about 50 days is shorter than any subcategory target;
 the generator holds about four months of stock because per-product demand is
 thin and lumpy.
 
 Attainment depends on the run. More sales per product (more rows or a smaller
 catalog) means products sell more often, so fewer reach the clearance threshold
-(0.3% at 4M sales rows, 0.7% with `catalog: contoso`, 0.5% at 2,500 products),
-while thin demand raises it (42% at 250K sales rows). The curated values are intentionally fixed; treat
+(0.1% at 4M sales rows, 0.5% with `catalog: contoso`, 0.4% at 2,500 products),
+while thin demand raises it (38% at 250K sales rows). The curated values are intentionally fixed; treat
 them as policy, not as a forecast of any particular run.
 
 ## Stores and workforce

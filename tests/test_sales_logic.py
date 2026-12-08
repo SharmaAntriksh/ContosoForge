@@ -24,9 +24,7 @@ from src.facts.sales.sales_worker.task import derive_chunk_seed
 from src.tools.sql.dialect import SqlType
 from src.utils.static_schemas import get_sales_schema, order_id_int64_for_rows
 from src.facts.sales.sales_logic.core.orders import (
-    _reset_month_demand,
     _safe_normalized_prob,
-    build_month_demand,
     build_orders,
 )
 from src.facts.sales.sales_logic.core.pricing import compute_prices
@@ -222,27 +220,6 @@ class TestSegmentBehavior:
 # 1. Order generation
 # ===================================================================
 
-class TestBuildMonthDemand:
-    def test_returns_12_elements(self):
-        demand = build_month_demand()
-        assert demand.shape == (12,)
-
-    def test_dtype_float64(self):
-        demand = build_month_demand()
-        assert demand.dtype == np.float64
-
-    def test_q4_boost_increases_oct_dec(self):
-        no_boost = build_month_demand(q4_boost=0.0)
-        with_boost = build_month_demand(q4_boost=0.60)
-        # Oct (9), Nov (10), Dec (11) should be higher with boost
-        for m in [9, 10, 11]:
-            assert with_boost[m] >= no_boost[m]
-
-    def test_zero_amplitude_flat(self):
-        demand = build_month_demand(amplitude=0.0, q4_boost=0.0)
-        np.testing.assert_allclose(demand, 1.0)
-
-
 class TestSafeNormalizedProb:
     def test_none_returns_none(self):
         assert _safe_normalized_prob(None) is None
@@ -270,11 +247,9 @@ class TestBuildOrders:
     def setup_method(self):
         State.reset()
         State.max_lines_per_order = 5
-        _reset_month_demand()
 
     def teardown_method(self):
         State.reset()
-        _reset_month_demand()
 
     def test_zero_n_returns_empty(self):
         rng = _rng()
@@ -846,14 +821,15 @@ class TestComputeDiscoveryMonths:
                                         run_seed=7, lag_scale=0.0)
         np.testing.assert_array_equal(disc, start)
 
-    def test_warm_start_debuts_month_zero(self):
+    def test_customers_from_before_the_data_are_already_known(self):
         keys = np.array([1, 2, 3], dtype=np.int32)
         active = np.ones(3, dtype=np.int64)
         start = np.array([-5, -1, 0], dtype=np.int64)   # pre-existing customers
         end = np.full(3, -1, dtype=np.int64)
         disc = compute_discovery_months(keys, active, start, end, T=12,
                                         run_seed=7, lag_scale=2.0)
-        assert disc[0] == 0 and disc[1] == 0
+        assert disc[0] == disc[1] == -1
+        assert disc[2] >= 0
 
     def test_inactive_and_out_of_window_never(self):
         keys = np.array([1, 2, 3], dtype=np.int32)

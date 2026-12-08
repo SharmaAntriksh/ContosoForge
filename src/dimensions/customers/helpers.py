@@ -158,8 +158,10 @@ def acquisition_weights(T: int, curve: str, params: Dict) -> np.ndarray:
         steep = max(steep, 1e-6)
 
         x0 = midpoint * (T - 1)
-        cdf = 1.0 / (1.0 + np.exp(-steep * ((m - x0) / max(T - 1, 1))))
-        w = np.diff(np.r_[0.0, cdf])
+        # One month more at the start: what the curve has gained by then belongs
+        # to the time before the data, not to its first month.
+        before = np.arange(-1, T, dtype="float64")
+        w = np.diff(1.0 / (1.0 + np.exp(-steep * ((before - x0) / max(T - 1, 1)))))
         w = np.clip(w, 1e-9, None)
 
     else:
@@ -187,6 +189,9 @@ def simulate_end_month(
     """
     For each customer, possibly sample an end month (churn month).
     If churn is disabled, returns pd.NA for all entries.
+
+    A negative ``start_month`` is a month before the data. These customers still
+    exist when it begins, so they leave in month 0 at the earliest.
     """
     N = len(start_month)
 
@@ -199,7 +204,7 @@ def simulate_end_month(
     end_month = np.full(N, pd.NA, dtype="object")
     mt = max(int(min_tenure_months), 0)
 
-    s = np.clip(start_month.astype("int64"), 0, T)
+    s = np.minimum(start_month.astype("int64"), T)
     hazard = np.clip(base_monthly_churn * churn_bias.astype("float64"), 0.0, 0.95)
 
     eligible = (s < T) & (hazard > 0.0)
@@ -210,7 +215,7 @@ def simulate_end_month(
     h = hazard[eligible_idx]
     tenure_samples = rng.geometric(p=h)
 
-    churn_month = s[eligible_idx] + mt + (tenure_samples - 1)
+    churn_month = np.maximum(s[eligible_idx] + mt, 0) + (tenure_samples - 1)
 
     within = churn_month < T
     apply_idx = eligible_idx[within]

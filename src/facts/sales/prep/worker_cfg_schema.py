@@ -127,7 +127,6 @@ class SalesWorkerCfg(TypedDict, total=False):
     # -- Chunking / order ID -------------------------------------------------
     chunk_size: Required[int]
     total_rows: int
-    order_id_run_id: int
     max_lines_per_order: int
     order_id_day_stride: int
     per_chunk_alloc: int

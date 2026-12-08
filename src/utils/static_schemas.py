@@ -1060,18 +1060,19 @@ _INT32_HALF = 1_073_741_823  # int32_max // 2
 
 # The emitted OrderNumber is a *day-banded* id, not a 1..total_rows counter: each
 # calendar day gets a disjoint band and every chunk a slot within it, so the
-# worst-case id is ~8x total_rows (an 8x safety factor in the per-chunk
-# allocation). See sales.generate_sales_fact's ``_max_order_id``. The SQL DDL
+# worst-case id is at least 8x total_rows, and more when one day has far more
+# orders than the others. See ``_design_order_id_space`` in sales.py. The factor
+# here is twice that, because a BIGINT column also holds small ids. The SQL DDL
 # must promote at the same point the parquet writer does, i.e. against the id
 # ceiling — NOT against total_rows alone (which would keep INT up to ~1.07B rows
-# while parquet already emits BIGINT past ~134M rows → import overflow).
-_ORDER_ID_SAFETY = 8
+# while parquet already emits BIGINT from ~134M rows or less → import overflow).
+_ORDER_ID_SAFETY = 16
 
 
 def order_id_int64_for_rows(total_rows: int) -> bool:
     """ID-space-aware estimate of the int64 ``OrderNumber`` decision from row
-    count alone. Mirrors the parquet side's ``_max_order_id`` threshold so the
-    two agree whenever the authoritative per-run flag is unavailable.
+    count alone, for when the authoritative per-run flag is unavailable. It errs
+    on the side of BIGINT, so the data always fits.
     """
     return int(total_rows) * _ORDER_ID_SAFETY > _INT32_HALF
 

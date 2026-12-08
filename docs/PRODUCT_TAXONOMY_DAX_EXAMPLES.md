@@ -107,8 +107,8 @@ correct. Summing the column directly would show 4.16 (416%) on a total row.
 at nominal weights when several currencies are in context (see Conventions).
 Compare a category with its target within one currency, or swap in
 `[Sales Amount (USD)]` and `[Gross Margin % (USD)]` for a converted view. At
-seed 42 the overall margin is 24.66% nominal and 24.67% converted, because the
-per-currency margins happen to be close (24.4%–25.6%); do not rely on that for
+seed 42 the overall margin is 24.52% nominal and 24.54% converted, because the
+per-currency margins happen to be close (24.0%–25.2%); do not rely on that for
 other seeds or filters.
 
 ## 2. Discount policy — naive and optimized versions
@@ -547,9 +547,9 @@ defined in [Analytical semantics](ANALYTICAL_SEMANTICS.md#coverage):
 
 | Metric | Use | Seed 42, full catalog |
 |---|---|---|
-| Aggregate coverage | Run-level realism | 130 days |
-| Subcategory coverage (below) | Compare with `TargetStockCoverageDays` | median 102 days at the last snapshot |
-| Product-warehouse coverage | Diagnose slow movers | median 149 days |
+| Aggregate coverage | Run-level realism | 120 days |
+| Subcategory coverage (below) | Compare with `TargetStockCoverageDays` | median 89 days at the last snapshot |
+| Product-warehouse coverage | Diagnose slow movers | median 145 days |
 
 ```DAX
 Stock Coverage Days =
@@ -628,8 +628,8 @@ VAR Months = DISTINCTCOUNT ( Inventory[SnapshotDate] )
 RETURN DIVIDE ( [Inventory COGS], [Average Inventory Value] ) * DIVIDE ( 12, Months )
 ```
 
-At seed 42 the median warehouse's financial turnover is 1.50 against a unit
-turnover of 1.61: in a typical warehouse the stock on hand costs a little more
+At seed 42 the median warehouse's financial turnover is 1.53 against a unit
+turnover of 1.68: in a typical warehouse the stock on hand costs a little more
 per unit than the units sold.
 `Products[UnitCost]` is the dimension's cost; use the month's posted
 `Sales[UnitCost]` if cost history matters.

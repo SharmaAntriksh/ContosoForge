@@ -271,11 +271,13 @@ LEFT JOIN Plans p ON p.PlanKey = s.PlanKey
 WHERE p.PlanKey IS NULL;
 -- EXPECTED: zero rows
 
--- 5d. Every subscription should have exactly one IsFirstPeriod = 1
-SELECT SubscriptionKey, SUM(CAST(IsFirstPeriod AS INT)) AS FirstPeriodCount
+-- 5d. IsFirstPeriod = 1 exactly in billing cycle 1
+--     (except subscriptions that were running on the first day of the data)
+SELECT SubscriptionKey, BillingCycleNumber, IsFirstPeriod
 FROM CustomerSubscriptions
-GROUP BY SubscriptionKey
-HAVING SUM(CAST(IsFirstPeriod AS INT)) <> 1;
+WHERE CAST(IsFirstPeriod AS INT) <> CASE WHEN BillingCycleNumber = 1 THEN 1 ELSE 0 END
+  AND (IsFirstPeriod = 1
+       OR PeriodStartDate > (SELECT MIN(PeriodStartDate) FROM CustomerSubscriptions));
 -- EXPECTED: zero rows
 
 -- 5e. Trial periods are prorated: 0 <= PeriodPrice <= plan CyclePrice
@@ -302,19 +304,20 @@ FROM CustomerSubscriptions
 WHERE PeriodEndDate < PeriodStartDate;
 -- EXPECTED: zero rows
 
--- 5h. BillingCycleNumber contiguity (max should equal count per subscription)
-SELECT SubscriptionKey, COUNT(*) AS Periods, MAX(BillingCycleNumber) AS MaxCycle
+-- 5h. BillingCycleNumber contiguity (no cycle missing between first and last)
+SELECT SubscriptionKey, COUNT(*) AS Periods,
+       MIN(BillingCycleNumber) AS MinCycle, MAX(BillingCycleNumber) AS MaxCycle
 FROM CustomerSubscriptions
 GROUP BY SubscriptionKey
-HAVING MAX(BillingCycleNumber) <> COUNT(*);
+HAVING MAX(BillingCycleNumber) - MIN(BillingCycleNumber) + 1 <> COUNT(*);
 -- EXPECTED: zero rows
 
--- 5i. PeriodPrice should match plan CyclePrice for non-trial periods
+-- 5i. PeriodPrice is the plan CyclePrice, or less for a period cut short
 SELECT COUNT(*) AS PriceMismatches
 FROM CustomerSubscriptions s
 JOIN Plans p ON p.PlanKey = s.PlanKey
 WHERE s.IsTrialPeriod = 0
-  AND ABS(s.PeriodPrice - p.CyclePrice) > 0.01;
+  AND (s.PeriodPrice < 0 OR s.PeriodPrice > p.CyclePrice + 0.01);
 -- EXPECTED: zero
 
 

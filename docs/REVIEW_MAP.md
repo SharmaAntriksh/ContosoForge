@@ -19,7 +19,7 @@ against the part that owns them instead of following them.
 | ✅ | 4 | [Products and suppliers](#part-4-products-and-suppliers) | Dimensions | 4,500 |
 | ✅ | 5 | [Stores, warehouses and employees](#part-5-stores-warehouses-and-employees) | Dimensions | 5,800 |
 | ✅ | 6 | [Dates, currency, promotions and lookups](#part-6-dates-currency-promotions-and-lookups) | Dimensions | 3,600 |
-| | 7 | [Sales: planning](#part-7-sales-planning) | Facts | 4,600 |
+| ✅ | 7 | [Sales: planning](#part-7-sales-planning) | Facts | 4,600 |
 | | 8 | [Sales: building the rows](#part-8-sales-building-the-rows) | Facts | 7,600 |
 | | 9 | [Sales: workers, returns and writing](#part-9-sales-workers-returns-and-writing) | Facts | 5,400 |
 | | 10 | [Budget, inventory, wishlists and complaints](#part-10-budget-inventory-wishlists-and-complaints) | Facts | 6,000 |
@@ -35,8 +35,8 @@ and count Python only.
 
 Found during those reviews and not fixed or checked yet:
 
-- [ ] **Part 7:** Black Friday brings no extra orders. Sales on the day itself are like those of any Friday in late November; only the discount is larger.
-- [ ] **Part 10:** stock turns over much more slowly than the target in Warehouses. With the default settings warehouses reach about a fifth of `TargetInventoryTurnover` (median 0.19), so the quality report fails its turnover check.
+- [ ] **Part 10:** stock turns over much more slowly than the target in Warehouses. With the default settings warehouses reach about a fifth of `TargetInventoryTurnover` (median 0.20), so the quality report fails its turnover check.
+- [ ] **Part 10:** with customer history on, some complaints are dated after the customer left (61 of 2,282 in a default run). `src/facts/complaints/runner.py` reads the end dates of current customer versions only.
 - [ ] **Part 12:** run a SQL Server import into a container, where the server sees the files under another path (`-ServerDataPath`). Imports into a local SQL Server work.
 
 ## Suggested order

@@ -153,7 +153,8 @@ def analyze_coverage(
     for li, s, e in zip(sp_local.tolist(), sp_start, sp_end):
         store_intervals.setdefault(int(li), []).append((s, e))
 
-    months = pd.date_range(global_start, global_end, freq="MS")
+    # From the first day of the first month, which may be incomplete.
+    months = pd.date_range(pd.Timestamp(global_start).normalize().replace(day=1), global_end, freq="MS")
     gs = np.datetime64(pd.Timestamp(global_start).normalize(), "D")
     gd = np.datetime64(pd.Timestamp(global_end).normalize(), "D")
 

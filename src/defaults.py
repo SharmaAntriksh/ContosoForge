@@ -1162,6 +1162,30 @@ SALES_INFLIGHT_BYTES_PER_ROW = 300   # one in-flight chunk's row-level Arrow tab
 
 
 # =================================================================
+#  SALES CALENDAR AND BASKETS
+# =================================================================
+# How busy a day is compared with a normal day of the same month. These only move
+# sales between the days of a month: month totals come from the trend.
+# Around Black Friday, by days after it (3 = Cyber Monday).
+SALES_BLACK_FRIDAY_LIFTS = {-4: 1.15, -3: 1.15, -2: 1.15, 0: 2.6, 1: 1.6, 2: 1.4, 3: 2.0}
+# Christmas shopping rises from a normal day on 1 December to this on 23 December.
+SALES_CHRISTMAS_PEAK_LIFT = 1.45
+# By (month, day).
+SALES_FIXED_DAY_LIFTS = {
+    (12, 24): 0.9, (12, 25): 0.15, (12, 26): 1.1, (12, 27): 0.9, (12, 28): 0.9,
+    (12, 29): 0.9, (12, 30): 0.9, (12, 31): 0.8, (1, 1): 0.25,
+}
+
+# Share of orders with 1 to 5 lines, and the share that has 6 or more when
+# sales.max_lines_per_order allows it. Baskets are fuller in the holiday months.
+SALES_BASKET_PROBS = np.array([0.55, 0.25, 0.10, 0.06, 0.04])
+SALES_BASKET_TAIL = 0.03
+SALES_HOLIDAY_BASKET_PROBS = np.array([0.50, 0.27, 0.12, 0.07, 0.04])
+SALES_HOLIDAY_BASKET_TAIL = 0.04
+SALES_HOLIDAY_BASKET_MONTHS = (11, 12)
+
+
+# =================================================================
 #  MODULE-LEVEL VALIDATION
 # =================================================================
 
@@ -1180,6 +1204,8 @@ def _validate_probability_arrays() -> None:
         "CUSTOMER_DEVICE_PROBS_YOUNG": CUSTOMER_DEVICE_PROBS_YOUNG,
         "CUSTOMER_DEVICE_PROBS_OLD": CUSTOMER_DEVICE_PROBS_OLD,
         "CUSTOMER_NEWSLETTER_FREQ_PROBS": CUSTOMER_NEWSLETTER_FREQ_PROBS,
+        "SALES_BASKET_PROBS": SALES_BASKET_PROBS,
+        "SALES_HOLIDAY_BASKET_PROBS": SALES_HOLIDAY_BASKET_PROBS,
     }
     for name, arr in _PROB_ARRAYS.items():
         total = float(arr.sum())

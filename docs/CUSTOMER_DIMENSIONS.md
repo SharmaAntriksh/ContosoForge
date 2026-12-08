@@ -24,7 +24,7 @@ holds first and last names for 14 languages, and `NAME_LANGUAGES_BY_COUNTRY` in
 `src/defaults.py` gives the languages of each country with their shares (Canada:
 English, French and some Chinese names). Countries that are not listed, such as
 India, use the regional lists in the same folder. Employees and store managers
-still use the regional lists everywhere.
+get their names the same way.
 
 The title is Dr for 45% of people with a PhD and 2% with a Masters degree.
 Everyone else is Mr, Mrs (married women) or Ms.
@@ -32,6 +32,18 @@ Everyone else is Mr, Mrs (married women) or Ms.
 PreferredContactMethod is a channel the person agreed to: Email, SMS and Phone
 need the matching consent flag, Mail needs none. Most people without any
 consent have the value "None".
+
+## Customers from before the data
+
+Part of the customers exist when the data begins: 30% with the default trend, all
+of them with `stagnation`. They joined in the years before it, so their
+CustomerStartDate is earlier than defaults.dates.start, by up to 12 to 60 months
+depending on the trend. The others join during the data. Nobody in the table left
+before the data began.
+
+With SCD2, history is recorded from the first day of the data. The first version of
+an earlier customer starts on their CustomerStartDate and has no life events before
+the data. `customers.first_year_pct` replaces the share of the trend.
 
 ## Companies
 
@@ -244,6 +256,10 @@ prices and billing sequences are neither split nor duplicated across versions.
 Attribute slicing uses current customer attributes even for past billing.
 Only plans with Plans.HasFreeTrial can start with a trial, and
 `subscriptions.trial_rate` is the share of their subscriptions that do.
+
+Most plans were launched before the data, the others during its first year.
+Customers from before the data can have subscriptions from that time. Their rows
+begin on the first day of the data, and subscriptions that ended earlier are left out.
 
 Plans fit the customer type. Only companies take Dropbox Business and Microsoft 365
 Business. Their other choices are LinkedIn Learning, NordVPN and the NYT plans.

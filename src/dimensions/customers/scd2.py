@@ -349,12 +349,16 @@ def expand_changed_customers(
     end_date: pd.Timestamp,
     geo_lookup,
     region_pools: dict = None,
+    data_start: pd.Timestamp | None = None,
 ) -> pd.DataFrame:
     """Expand pre-selected changed customers with SCD2 version rows.
 
     Unlike generate_scd2_versions, this does NOT perform random selection —
     all rows in changed_df are expanded.  The caller is responsible for
     selecting which customers to change.
+
+    ``data_start`` is the first day of the data. History is recorded from then
+    on: customers who joined earlier have no life events before it.
 
     Returns a DataFrame containing all version rows (including originals).
     """
@@ -374,6 +378,8 @@ def expand_changed_customers(
     _eff_start_raw = _col_arrays.get("EffectiveStartDate")
     if _eff_start_raw is not None:
         _eff_start_ts = pd.to_datetime(pd.Series(_eff_start_raw))
+        if data_start is not None:
+            _eff_start_ts = _eff_start_ts.clip(lower=pd.Timestamp(data_start))
         _eff_start_days = _eff_start_ts.values.astype("datetime64[D]").astype("int64")
         _eff_start_np = _eff_start_ts.to_numpy()
     else:
@@ -479,6 +485,7 @@ def generate_scd2_versions(
     end_date: pd.Timestamp,
     geo_lookup: pd.DataFrame,
     region_pools: dict = None,
+    data_start: pd.Timestamp | None = None,
 ) -> pd.DataFrame:
     """
     Expand customer rows with SCD Type 2 version history.
@@ -521,6 +528,7 @@ def generate_scd2_versions(
         end_date=end_date,
         geo_lookup=geo_lookup,
         region_pools=region_pools,
+        data_start=data_start,
     )
 
     expanded_df = pd.concat(

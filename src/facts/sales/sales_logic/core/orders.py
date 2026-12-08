@@ -1,62 +1,13 @@
-"""Order generation: month demand curve and order/line-level expansion."""
+"""Order generation: order dates, basket sizes and order/line-level expansion."""
 
 from __future__ import annotations
 
 import numpy as np
 
+from src.defaults import SALES_HOLIDAY_BASKET_MONTHS
 from src.exceptions import SalesError
 from ..globals import State
-
-
-# ------------------------------------------------------------
-# Line-count model (month-of-year effect only)
-# ------------------------------------------------------------
-def build_month_demand(
-    base=1.0,
-    amplitude=0.55,
-    q4_boost=0.60,
-    phase_shift=-2,
-):
-    """
-    Month-level demand multipliers used ONLY to adjust expected
-    lines per order (basket depth), not date selection.
-
-    - amplitude: strength of annual seasonality
-    - q4_boost: extra holiday uplift (Oct–Dec)
-    - phase_shift: moves peak earlier/later in year
-    """
-    months = np.arange(12, dtype=np.float64)
-    seasonal = base + amplitude * np.sin(2.0 * np.pi * (months + phase_shift) / 12.0)
-    seasonal[9:12] *= (1.0 + q4_boost)  # Oct-Dec uplift
-    return seasonal.astype(np.float64, copy=False)
-
-
-# Lazy-loaded on first use; configurable via models.yaml -> models.lines_per_order
-_MONTH_DEMAND: np.ndarray | None = None
-
-
-def _get_month_demand() -> np.ndarray:
-    """Return month demand multipliers, loading from config on first call."""
-    global _MONTH_DEMAND
-    if _MONTH_DEMAND is not None:
-        return _MONTH_DEMAND
-
-    models = getattr(State, "models_cfg", None) or {}
-    cfg = models.get("lines_per_order", {}) or {}
-
-    _MONTH_DEMAND = build_month_demand(
-        base=float(cfg.get("base", 1.0)),
-        amplitude=float(cfg.get("amplitude", 0.55)),
-        q4_boost=float(cfg.get("q4_boost", 0.60)),
-        phase_shift=float(cfg.get("phase_shift", -2)),
-    )
-    return _MONTH_DEMAND
-
-
-def _reset_month_demand() -> None:
-    """Reset cached demand array. Call from State.reset() or tests."""
-    global _MONTH_DEMAND
-    _MONTH_DEMAND = None
+from ..plan_math import basket_size_probs
 
 
 def _safe_normalized_prob(p):
@@ -177,40 +128,13 @@ def build_orders(
     # Lines per order (vectorized)
     # ------------------------------------------------------------
 
-    # month-of-year (0-11)
-    months = (order_dates.astype("datetime64[M]").astype(np.int64) % 12).astype(np.int64, copy=False)
-    month_factor = _get_month_demand()[months]
-    holiday_boost = month_factor > 1.10
+    # Fuller baskets in the holiday months (calendar months 1-12).
+    months = order_dates.astype("datetime64[M]").astype(np.int64) % 12 + 1
+    holiday = np.isin(months, SALES_HOLIDAY_BASKET_MONTHS)
 
-    # Discrete outcomes (respect max_lines_per_order)
-    if max_lines == 1:
-        k = np.array([1], dtype=np.int16)
-        base_p = np.array([1.0], dtype=np.float64)
-        holiday_p = np.array([1.0], dtype=np.float64)
-    else:
-        # Always build k up to the configured cap
-        k = np.arange(1, max_lines + 1, dtype=np.int16)
-
-        # Preserve the original Contoso-like basket depth shape for 1..5
-        base_p5 = np.array([0.55, 0.25, 0.10, 0.06, 0.04], dtype=np.float64)
-        hol_p5  = np.array([0.40, 0.30, 0.15, 0.10, 0.05], dtype=np.float64)
-
-        if max_lines <= 5:
-            base_p = base_p5[:max_lines].copy()
-            holiday_p = hol_p5[:max_lines].copy()
-            base_p /= base_p.sum()
-            holiday_p /= holiday_p.sum()
-        else:
-            # Add a small "long tail" probability mass for 6..max_lines
-            base_tail_mass = 0.03   # ~3% of orders can be 6+ lines
-            hol_tail_mass  = 0.06   # holidays: heavier baskets
-
-            tail_vals = np.arange(6, max_lines + 1, dtype=np.float64)
-            decay = np.exp(-0.7 * (tail_vals - 6.0))  # geometric-ish decay
-            decay /= decay.sum()
-
-            base_p = np.concatenate([base_p5 * (1.0 - base_tail_mass), decay * base_tail_mass])
-            holiday_p = np.concatenate([hol_p5 * (1.0 - hol_tail_mass), decay * hol_tail_mass])
+    k = np.arange(1, max_lines + 1, dtype=np.int16)
+    base_p = basket_size_probs(max_lines, False)
+    holiday_p = basket_size_probs(max_lines, True)
 
     # Vectorized categorical sampling via inverse CDF:
     cdf_base = np.cumsum(base_p)
@@ -224,13 +148,13 @@ def build_orders(
     u = rng.random(order_count)  # one uniform per order
     lines_per_order = np.empty(order_count, dtype=np.int16)
 
-    base_mask = ~holiday_boost
+    base_mask = ~holiday
     if base_mask.any():
         idx = np.searchsorted(cdf_base, u[base_mask], side="right")
         lines_per_order[base_mask] = k[np.clip(idx, 0, len(k) - 1)]
-    if holiday_boost.any():
-        idx = np.searchsorted(cdf_hol, u[holiday_boost], side="right")
-        lines_per_order[holiday_boost] = k[np.clip(idx, 0, len(k) - 1)]
+    if holiday.any():
+        idx = np.searchsorted(cdf_hol, u[holiday], side="right")
+        lines_per_order[holiday] = k[np.clip(idx, 0, len(k) - 1)]
 
     repeats = lines_per_order.astype(np.int64, copy=False)
     expanded_len = int(repeats.sum())

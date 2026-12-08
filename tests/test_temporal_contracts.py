@@ -65,6 +65,7 @@ def temporal_contract_run(tmp_path_factory):
 def test_cross_fact_temporal_contracts(temporal_contract_run):
     dims, scratch, final, cfg = temporal_contract_run
     roots = [dims, scratch, final]
+    global_start = pd.Timestamp(cfg["defaults"]["dates"]["start"])
     global_end = pd.Timestamp(cfg["defaults"]["dates"]["end"])
 
     customers = pd.read_parquet(_find_one(roots, "customers.parquet"))
@@ -107,8 +108,11 @@ def test_cross_fact_temporal_contracts(temporal_contract_run):
 
     for _, group in subscriptions.groupby("SubscriptionKey", sort=False):
         ordered = group.sort_values("BillingCycleNumber")
+        # Subscriptions from before the data continue their cycles on its first day.
+        first = int(ordered["BillingCycleNumber"].iloc[0])
+        assert first == 1 or ordered["PeriodStartDate"].iloc[0] == global_start
         assert ordered["BillingCycleNumber"].tolist() == list(
-            range(1, len(ordered) + 1)
+            range(first, first + len(ordered))
         )
         assert ordered["TerminationReason"].iloc[:-1].isna().all()
         assert pd.notna(ordered["TerminationReason"].iloc[-1])
