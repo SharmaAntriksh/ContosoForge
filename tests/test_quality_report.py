@@ -640,8 +640,20 @@ class TestOrganizationalQualityContract:
 
         assert all(check.passed for check in report.checks)
 
-    def test_country_crossing_and_display_identity_are_flagged(self):
+    def test_small_countries_can_share_a_district(self):
         stores = self._stores()
+        stores.loc[1, ["StoreDistrictId", "StoreRegionId"]] = [1, 1]
+        stores.loc[1, ["StoreDistrict", "StoreRegion"]] = ["District 1", "Region 1"]
+        geography = pd.DataFrame({"GeographyKey": [100, 200], "Country": ["Alpha", "Beta"]})
+        report = QualityReport()
+
+        _check_store_organizational_geography(report, stores, geography)
+
+        assert all(check.passed for check in report.checks)
+
+    def test_zone_crossing_and_display_identity_are_flagged(self):
+        stores = self._stores()
+        stores.loc[1, "StoreZone"] = "Americas"
         stores.loc[1, ["StoreDistrictId", "StoreRegionId"]] = [1, 1]
         stores.loc[1, ["StoreDistrict", "StoreRegion"]] = [
             "Duplicate district label", "Duplicate region label",
@@ -654,10 +666,8 @@ class TestOrganizationalQualityContract:
 
         _check_store_organizational_geography(report, stores, geography)
 
-        assert not self._find(report, "Store district country integrity").passed
-        assert not self._find(
-            report, "Store region country and zone integrity",
-        ).passed
+        assert not self._find(report, "Store district zone and region integrity").passed
+        assert not self._find(report, "Store region zone integrity").passed
         assert not self._find(
             report, "Store hierarchy labels match structured IDs",
         ).passed
@@ -720,10 +730,36 @@ class TestOrganizationalQualityContract:
         assert not causal.passed
         assert "2 unsupported" in causal.message
 
+    @pytest.mark.parametrize(("reason", "changes", "passed"), [
+        ("Restructuring", {}, True),
+        ("Renovation", {}, False),
+        ("Franchise Ended", {}, False),
+        ("Franchise Ended", {"OwnershipType": "Licensed"}, True),
+        ("Moved Location", {}, False),
+        ("Moved Location", {"SuccessorStoreKey": 20}, False),
+        ("Moved Location", {"SuccessorStoreKey": 20, "GeographyKey": 200}, True),
+    ])
+    def test_close_reasons_need_their_evidence(self, reason, changes, passed):
+        stores = self._stores()
+        values = {
+            "Status": "Closed", "ClosingDate": pd.Timestamp("2024-01-01"),
+            "CloseReason": reason, **changes,
+        }
+        for column, value in values.items():
+            stores.loc[0, column] = value
+        report = QualityReport()
+
+        _check_store_lifecycle_causality(report, stores)
+
+        assert self._find(
+            report, "Store close reasons satisfy causal prerequisites",
+        ).passed is passed
+
     def test_packaged_report_surfaces_geography_and_policy_failures(self, tmp_path):
         dims = tmp_path / "dimensions"
         dims.mkdir()
         stores = self._stores()
+        stores.loc[1, "StoreZone"] = "Americas"
         stores.loc[1, ["StoreDistrictId", "StoreRegionId"]] = [1, 1]
         stores.loc[1, ["StoreDistrict", "StoreRegion"]] = [
             "District 1", "Region 1",
@@ -739,7 +775,7 @@ class TestOrganizationalQualityContract:
         report_path = generate_quality_report(tmp_path)
         html = report_path.read_text(encoding="utf-8")
 
-        assert "Store district country integrity" in html
+        assert "Store district zone and region integrity" in html
         assert "Employee role, department, and FTE policy" in html
         # Four policy failures, plus the tables this fixture does not write.
         assert 'class="fail-count">5 failed' in html

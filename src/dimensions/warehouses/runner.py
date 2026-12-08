@@ -29,7 +29,9 @@ if TYPE_CHECKING:
 
 # Bump when the warehouse version-key layout changes. Shared by the stores flow
 # (which writes + stamps the version) and the check below.
-WAREHOUSES_SCHEMA_VERSION = 4  # v4: inventory targets moved to warehouse grain
+# v6: no warehouse for a handful of stores, size follows them, country follows the
+# city, and small countries that join a warehouse do not move it.
+WAREHOUSES_SCHEMA_VERSION = 6
 
 
 def build_warehouse_version_cfg(cfg: AppConfig, stores_df: pd.DataFrame) -> dict:

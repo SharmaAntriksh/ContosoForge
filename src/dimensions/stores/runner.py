@@ -118,9 +118,10 @@ def run_stores(cfg: AppConfig, parquet_folder: Path) -> None:
     wh_min_sow = int(wh_cfg.get("min_stores_for_own_warehouse", 5))
 
     version_cfg = dict(store_cfg)
-    # v15: Status is the sole store snapshot indicator; redundant OpenFlag was
-    # removed from Stores and downstream analytical schemas.
-    version_cfg["schema_version"] = 16
+    # v17: closures with a cause, moves within a city, phone numbers and manager
+    # names by country, unique store names, districts and regions that small
+    # countries share.
+    version_cfg["schema_version"] = 17
     version_cfg["_geography_sig"] = _geography_signature(geo_df)
     version_cfg["seed"] = int(seed)
     version_cfg["_warehouses"] = {

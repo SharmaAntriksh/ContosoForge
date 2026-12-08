@@ -8,7 +8,7 @@ import pandas as pd
 
 from src.exceptions import DimensionError
 from src.utils.logging_utils import warn
-from src.utils.name_pools import assign_person_names, hash_u64
+from src.utils.name_pools import assign_person_names
 from src.utils.config_helpers import as_dict, int_or, region_from_iso_code
 from src.defaults import (
     STORE_TYPES as _STORE_TYPES,
@@ -31,6 +31,8 @@ from src.dimensions.stores.columns import (
     _build_hierarchy,
     _build_emails,
     _build_phone,
+    _unique_names,
+    store_manager_gender,
 )
 from src.dimensions.stores.lifecycle import (
     assign_status,
@@ -224,6 +226,10 @@ def generate_store_table(
     df["StoreRegionId"]   = region_id
 
     # Manager names
+    country = np.array(
+        [(country_by_geo or {}).get(int(k), "") for k in df["GeographyKey"]], dtype=object,
+    )
+    gender = store_manager_gender(sk)
     if people_pools is not None:
         if iso_by_geo:
             gk_arr = df["GeographyKey"].to_numpy(dtype=np.int64)
@@ -237,25 +243,27 @@ def generate_store_table(
         else:
             region = np.full(num_stores, "US", dtype=object)
 
-        h = hash_u64(sk.astype(np.uint64), int(seed), 7001)
-        gender = np.where(
-            (h & np.uint64(1)) == 0, "Male", "Female",
-        ).astype(object)
-
         first, last, _ = assign_person_names(
             keys=sk,
             region=region,
             gender=gender,
             is_org=np.zeros(num_stores, dtype=bool),
             pools=people_pools,
-            seed=int(seed),
+            # Customers and employees draw names by key too: use another stream,
+            # so that store 5's manager is not a namesake of customer 5.
+            seed=int(seed) + 5_003,
             include_middle=False,
             default_region="US",
+            country=country,
         )
         mgr_first = pd.Series(first, dtype="object").astype(str)
         mgr_last = pd.Series(last, dtype="object").astype(str)
     else:
-        mf = _MANAGER_FIRST[(sk64 * 5 + int(seed)) % len(_MANAGER_FIRST)]
+        # The built-in list holds 20 men's, 20 women's and 10 neutral names.
+        pick = (sk64 * 5 + int(seed)) % 30
+        mf = _MANAGER_FIRST[np.where(
+            pick >= 20, pick + 20, np.where(gender == "Female", pick + 20, pick),
+        )]
         ml = _MANAGER_LAST[(sk64 * 11 + int(seed) * 3) % len(_MANAGER_LAST)]
         mgr_first = pd.Series(mf, dtype="object").astype(str)
         mgr_last = pd.Series(ml, dtype="object").astype(str)
@@ -266,30 +274,6 @@ def generate_store_table(
     df["StoreManagerFirstName"] = mgr_first
     df["StoreManagerLastName"] = mgr_last
     df["StoreManager"] = mgr_first + " " + mgr_last
-
-    # StoreName
-    brand = _BRANDS[(sk64 + int(seed)) % len(_BRANDS)]
-    area  = _AREAS[(sk64 * 7 + int(seed) * 13) % len(_AREAS)]
-    stype = df["StoreType"].astype(str)
-    is_online = stype.to_numpy() == "Online"
-
-    online_suffix = _ONLINE_SUFFIX[(sk64 * 3 + int(seed) * 17) % len(_ONLINE_SUFFIX)]
-
-    store_name = (
-        pd.Series(brand, dtype="object").astype(str)
-        + " "
-        + loc_short.astype(str)
-        + " "
-        + pd.Series(area, dtype="object").astype(str)
-    )
-    store_name_online = (
-        pd.Series(brand, dtype="object").astype(str)
-        + " "
-        + pd.Series(online_suffix, dtype="object").astype(str)
-    )
-
-    df["StoreName"] = store_name
-    df.loc[is_online, "StoreName"] = store_name_online.loc[is_online].to_numpy()
 
     # Opening / closing dates at DAY granularity.
     assign_opening_closing_dates(
@@ -305,12 +289,28 @@ def generate_store_table(
         allow_mid_window_openings=allow_mid_window_openings,
     )
 
-    # Snapshot Status before the renovation pass may reopen stores; the
-    # description text reflects the pre-reopen label (a reopened store reads
-    # as renovating, then annotated "reopened").
-    status = df["Status"].astype(str)
-
     assign_renovation_dates(df, rng, dataset_start=dataset_start, dataset_end=dataset_end)
+
+    backfill_close_reason(df, rng)
+
+    # StoreName. A store that moved keeps its brand at the new address.
+    brand = _BRANDS[(sk64 + int(seed)) % len(_BRANDS)]
+    row_of = {int(k): i for i, k in enumerate(store_key)}
+    moved = df[df["SuccessorStoreKey"].notna()].sort_values(["ClosingDate", "StoreKey"])
+    for old, successor in zip(moved["StoreKey"], moved["SuccessorStoreKey"]):
+        brand[row_of[int(successor)]] = brand[row_of[int(old)]]
+
+    stype = df["StoreType"].astype(str)
+    is_online = stype.to_numpy() == "Online"
+    area = np.empty(num_stores, dtype=object)
+    names = np.empty(num_stores, dtype=object)
+    for rows, prefix, options, start in (
+        (~is_online, brand + " " + loc_short.astype(str).to_numpy(dtype=object),
+         _AREAS, sk64 * 7 + int(seed) * 13),
+        (is_online, brand, _ONLINE_SUFFIX, sk64 * 3 + int(seed) * 17),
+    ):
+        names[rows], area[rows] = _unique_names(prefix[rows], options, start[rows])
+    df["StoreName"] = names
 
     df["SquareFootage"] = _square_footage_from_cfg(
         rng=rng,
@@ -332,14 +332,8 @@ def generate_store_table(
         staffing_overrides=as_dict(staffing_overrides),
     )
 
-    # Phone — format varies by country via ISO/currency code
-    gk_arr  = df["GeographyKey"].to_numpy(dtype=np.int64)
-    iso_arr = np.array(
-        [iso_by_geo.get(int(k), "") if iso_by_geo else "" for k in gk_arr],
-        dtype=object,
-    )
     df["Phone"] = pd.array(
-        [_build_phone(int(k), str(iso)) for k, iso in zip(store_key, iso_arr)],
+        [_build_phone(int(k), c) for k, c in zip(store_key, country)],
         dtype="object",
     )
 
@@ -351,9 +345,7 @@ def generate_store_table(
         is_online=is_online,
     )
 
-    backfill_close_reason(df, rng, status=status)
-
-    build_store_descriptions(df, stype=stype, status=status, loc_full=loc_full)
+    build_store_descriptions(df, stype=stype, loc_full=loc_full)
 
     # Reorder columns to match the static schema (CREATE TABLE column order).
     # StoreName is built late (needs geography lookups) so the DataFrame

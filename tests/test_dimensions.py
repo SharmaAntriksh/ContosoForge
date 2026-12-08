@@ -192,7 +192,33 @@ class TestGenerateStoreTable:
             "StoreDistrictId", "StoreRegionId",
         ]
         pd.testing.assert_frame_equal(left[cols], right[cols])
-    def test_regions_do_not_cross_country_boundary(self):
+
+    def test_small_countries_share_a_district_within_their_zone(self):
+        country = {
+            **dict.fromkeys(range(1, 13), "Germany"),
+            13: "Norway", 14: "Poland", 15: "Sweden", 16: "Denmark", 17: "Canada",
+        }
+        iso = {
+            **dict.fromkeys(range(1, 13), "EUR"),
+            13: "NOK", 14: "PLN", 15: "SEK", 16: "DKK", 17: "CAD",
+        }
+        zone, _, _, district, region = _build_hierarchy(
+            geo_keys=np.arange(1, 18), store_keys=np.arange(1, 18),
+            iso_by_geo=iso, country_by_geo=country, district_size=6, districts_per_region=4,
+        )
+        out = pd.DataFrame({
+            "Country": list(country.values()), "Zone": zone, "District": district, "Region": region,
+        })
+        # Twelve stores fill two districts of their own; the four others share one.
+        assert out[out["Country"] == "Germany"].groupby("District").size().tolist() == [6, 6]
+        nordic = out[out["Country"].isin(["Norway", "Poland", "Sweden", "Denmark"])]
+        assert nordic["District"].nunique() == 1
+        assert not set(nordic["District"]) & set(out.loc[out["Country"] == "Germany", "District"])
+        assert out.groupby("District")["Zone"].nunique().max() == 1
+        assert out.groupby("Region")["Zone"].nunique().max() == 1
+        assert out.groupby("District")["Region"].nunique().max() == 1
+
+    def test_larger_countries_have_their_own_districts_and_regions(self):
         geo_keys = np.arange(1, 9, dtype=np.int64)
         store_keys = np.arange(101, 109, dtype=np.int32)
         iso_by_geo = {key: "EUR" for key in geo_keys}
@@ -1129,7 +1155,7 @@ class TestGenerateEmployeeDimension:
         """Planned closures retain the configured share for reassignment."""
         stores = self._make_stores(n=2)
         stores["StoreType"] = "Supermarket"
-        stores["EmployeeCount"] = 10
+        stores["EmployeeCount"] = [10, 80]  # room for 8 more
         df = generate_employee_dimension(
             stores=stores,
             seed=seed,
@@ -1168,6 +1194,26 @@ class TestGenerateEmployeeDimension:
         retained_keys = set(store_emp.loc[store_emp["IsActive"], "EmployeeKey"])
         assert set(effective.loc[effective["EmployeeKey"].isin(retained_keys), "StoreKey"]) == {2}
         assert store_emp["HomeStoreKey"].eq(1).all()
+
+    def test_store_closure_retains_nobody_without_room_in_the_country(self, people_pools):
+        stores = self._make_stores(n=3)
+        stores["StoreType"] = "Supermarket"
+        stores["EmployeeCount"] = [10, 70, 10]
+        stores["GeographyKey"] = [1, 2, 1]
+
+        def retained(country_by_geo):
+            df = generate_employee_dimension(
+                stores=stores, seed=42,
+                global_start=pd.Timestamp("2021-01-01"), global_end=pd.Timestamp("2025-12-31"),
+                people_pools=people_pools,
+                store_closing_dates={1: pd.Timestamp("2024-07-01")},
+                store_close_reasons={1: "Lease Ended"},
+                country_by_geo=country_by_geo,
+            )
+            return int(df.loc[df["HomeStoreKey"] == 1, "IsActive"].sum())
+
+        assert retained({1: "France", 2: "France"}) == 8
+        assert retained({1: "France", 2: "Germany"}) == 1  # the other store has 10
 
     def test_every_store_has_sa_hired_before_start(self, people_pools):
         """Every store should have at least one SA hired at or before global_start."""

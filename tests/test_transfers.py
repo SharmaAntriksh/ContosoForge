@@ -10,15 +10,14 @@ import numpy as np
 import pandas as pd
 
 from src.dimensions.employees.transfers import (
-    _build_open_store_candidates,
     _clamp_dst_end,
     _classify_transfer_reason,
-    _pick_destination,
     apply_transfers,
 )
-from src.dimensions.stores.lifecycle import build_region_store_map
+from src.dimensions.stores.lifecycle import build_store_region_lookup
 
 from src.dimensions.employees.assignment_core import (
+    StaffingLevels,
     _adjust_budget,
     _budget_violations,
     _build_coverage_budget,
@@ -567,24 +566,19 @@ class TestCheckCoverageInvariant:
 class TestPointInTimeTransferEligibility:
     def test_destination_must_stay_open_through_assignment_window(self):
         stores = pd.concat([
+            _stores([1]),
             _stores([2], reno=("2024-04-01", "2024-06-30")),
             _stores([3]),
+            _stores([4], closing="2024-09-01"),
+            _stores([5], opening="2024-03-01"),
         ], ignore_index=True)
-        open_d, close_d, reno_start, reno_end = _date_dicts(stores)
+        assigns = _assignments([(101, 1, "2024-01-01", "2024-12-31")])
+        levels = StaffingLevels(assigns, stores)
+        rng = np.random.default_rng(1)
+        stay = (pd.Timestamp("2024-02-01"), pd.Timestamp("2024-12-31"))
 
-        region_open, all_open = _build_open_store_candidates(
-            {"R": [2, 3]},
-            [2, 3],
-            pd.Timestamp("2024-02-01"),
-            pd.Timestamp("2024-12-31"),
-            open_d,
-            close_d,
-            reno_start,
-            reno_end,
-        )
-
-        assert all_open.tolist() == [3]
-        assert region_open["R"].tolist() == [3]
+        assert {levels.choose_transfer(rng, 1, *stay, 0.5) for _ in range(20)} == {3}
+        assert {levels.choose_placement(rng, 1, *stay) for _ in range(20)} == {3}
 
     def test_non_sales_store_role_can_be_configured_for_transfer(self):
         stores = _stores([1, 2])
@@ -698,6 +692,44 @@ class TestPointInTimeTransferEligibility:
         assert int(emp.iloc[-1]["StoreKey"]) == 2
         assert bool(emp.iloc[-1]["IsCurrentAssignment"]) is True
 
+    def test_nobody_transfers_away_from_a_store_that_will_close(self):
+        """Their employment ends with the store, wherever they would work by then."""
+        def people_who_move(closing):
+            stores = pd.concat([_stores([1], closing=closing), _stores([2])], ignore_index=True)
+            last_day = min(pd.Timestamp(closing) - pd.Timedelta(days=1), pd.Timestamp("2024-12-31"))
+            assigns = _assignments([
+                (101, 1, "2023-01-01", last_day),
+                (102, 1, "2023-01-01", last_day),
+                (201, 2, "2023-01-01", "2024-12-31"),
+            ])
+            moved = set()
+            for seed in range(50):
+                out = apply_transfers(
+                    assigns, stores, seed=seed,
+                    global_start=pd.Timestamp("2024-01-01"), global_end=pd.Timestamp("2024-12-31"),
+                    annual_rate=1.0, min_tenure_months=0, salesperson_roles=ROLE,
+                )
+                moved |= set(out.loc[out["EmployeeKey"].duplicated(), "EmployeeKey"])
+            return moved
+
+        assert not people_who_move("2024-10-15") & {101, 102}
+        # A closure after the data does not matter.
+        assert people_who_move("2025-03-01") & {101, 102}
+
+    def test_nobody_transfers_shortly_before_they_leave(self):
+        assigns = _assignments([
+            (101, 1, "2023-01-01", "2024-01-24"),
+            (102, 1, "2023-01-01", "2024-12-31"),
+            (201, 2, "2023-01-01", "2024-12-31"),
+        ])
+        for seed in range(100):
+            out = apply_transfers(
+                assigns, _stores([1, 2]), seed=seed,
+                global_start=pd.Timestamp("2024-01-01"), global_end=pd.Timestamp("2024-12-31"),
+                annual_rate=1.0, min_tenure_months=0, salesperson_roles=ROLE,
+            )
+            assert (out["EmployeeKey"] == 101).sum() == 1
+
     def test_same_region_preference_cannot_cross_region_boundary(self):
         stores = _stores([1, 2, 3, 4])
         stores["StoreRegion"] = ["Alpha Region", "Alpha Region", "Beta Region", "Beta Region"]
@@ -742,24 +774,71 @@ class TestPointInTimeTransferEligibility:
         stores["StoreRegion"] = "Duplicate Display Label"
         stores["StoreRegionId"] = [11, 12]
 
-        assert build_region_store_map(stores) == {
-            "id:11": [1],
-            "id:12": [2],
-        }
+        assert build_store_region_lookup(stores) == {1: "id:11", 2: "id:12"}
 
     def test_full_same_region_preference_is_a_hard_boundary(self):
-        destination = _pick_destination(
-            rng=np.random.default_rng(3),
-            source_sk=1,
-            source_region="id:11",
-            region_open={
-                "id:11": np.array([1], dtype=np.int32),
-                "id:12": np.array([2], dtype=np.int32),
-            },
-            all_open=np.array([1, 2], dtype=np.int32),
-            same_region_pref=1.0,
+        stores = _stores([1, 2])
+        stores["StoreRegionId"] = [11, 12]
+        levels = StaffingLevels(_assignments([(101, 1, "2024-01-01", "2024-12-31")]), stores)
+        stay = (pd.Timestamp("2024-02-01"), pd.Timestamp("2024-12-31"))
+
+        assert levels.choose_transfer(np.random.default_rng(3), 1, *stay, 1.0) is None
+        assert levels.choose_transfer(np.random.default_rng(3), 1, *stay, 0.0) == 2
+
+
+class TestStaffingLevels:
+    STAY = (pd.Timestamp("2024-02-01"), pd.Timestamp("2024-12-31"))
+
+    @staticmethod
+    def _staffed(plan, people, **columns):
+        stores = _stores(range(1, len(plan) + 1))
+        stores["EmployeeCount"] = plan
+        for name, values in columns.items():
+            stores[name] = values
+        rows = [
+            (store * 100 + i, store, "2024-01-01", "2024-12-31")
+            for store, n in enumerate(people, start=1) for i in range(n)
+        ]
+        return StaffingLevels(_assignments(rows), stores)
+
+    def test_people_stay_in_their_country(self):
+        levels = self._staffed(
+            [10, 10, 10], [10, 5, 10], Country=["France", "Germany", "France"],
         )
-        assert destination is None
+        rng = np.random.default_rng(1)
+        assert {levels.choose_transfer(rng, 1, *self.STAY, 0.0) for _ in range(20)} == {3}
+        assert levels.choose_placement(rng, 2, *self.STAY) is None
+
+    def test_full_store_takes_nobody(self):
+        # Plan 10 allows 11 people.
+        levels = self._staffed([10, 10], [10, 11])
+        assert levels.choose_transfer(np.random.default_rng(1), 1, *self.STAY, 0.0) is None
+
+    def test_short_store_only_gives_to_a_shorter_one(self):
+        rng = np.random.default_rng(1)
+        assert self._staffed([10, 10], [8, 9]).choose_transfer(rng, 1, *self.STAY, 0.0) is None
+        assert self._staffed([10, 10], [8, 5]).choose_transfer(rng, 1, *self.STAY, 0.0) == 2
+
+    def test_moves_are_counted(self):
+        levels = self._staffed([10, 10], [10, 10])
+        rng = np.random.default_rng(1)
+        assert levels.choose_transfer(rng, 1, *self.STAY, 0.0) == 2
+        levels.move(1, 2, *self.STAY)
+        assert (levels.staff_on(1, self.STAY[0]), levels.staff_on(2, self.STAY[0])) == (9, 11)
+        assert levels.choose_transfer(rng, 1, *self.STAY, 0.0) is None
+
+    def test_placement_prefers_the_successor_then_the_region_with_room(self):
+        rng = np.random.default_rng(1)
+        levels = self._staffed([10] * 4, [10, 11, 9, 5], StoreRegionId=[1, 1, 1, 2])
+        assert levels.choose_placement(rng, 1, *self.STAY, first_choice=4) == 4
+        # Store 2 is full, so it is neither the first choice nor the region's.
+        assert {
+            levels.choose_placement(rng, 1, *self.STAY, first_choice=2) for _ in range(20)
+        } == {3}
+
+    def test_placement_goes_to_the_least_crowded_store_when_all_are_full(self):
+        levels = self._staffed([10, 10, 20], [10, 14, 24])
+        assert levels.choose_placement(np.random.default_rng(1), 1, *self.STAY) == 3
 
 
 class TestClosureReassignment:
@@ -790,3 +869,25 @@ class TestClosureReassignment:
         assert int(emp.iloc[1]["StoreKey"]) == 2
         assert pd.Timestamp(emp.iloc[1]["StartDate"]) == pd.Timestamp("2024-07-01")
         assert emp.iloc[1]["TransferReason"] == "Store Closure: Lease Ended"
+
+    def test_the_only_other_store_can_be_one_that_is_renovated_later(self):
+        from src.dimensions.employees.employee_store_assignments import (
+            _apply_store_closure_reassignments,
+        )
+
+        stores = pd.concat([
+            _stores([1], closing="2024-03-01"),
+            _stores([2], reno=("2024-07-01", "2024-09-01")),
+        ], ignore_index=True)
+        stores["CloseReason"] = ["Lease Ended", ""]
+        assigns = _assignments([
+            (101, 1, "2024-01-01", "2024-12-31"),
+            (200, 2, "2024-01-01", "2024-12-31"),
+        ])
+        assigns["AssignmentKey"] = np.arange(1, len(assigns) + 1, dtype=np.int32)
+        assigns["AssignmentSequence"] = 1
+        assigns["TransferReason"] = "Initial"
+
+        out = _apply_store_closure_reassignments(assigns, stores, seed=13)
+
+        assert out.loc[out["EmployeeKey"] == 101, "StoreKey"].tolist() == [1, 2]

@@ -60,13 +60,13 @@ every currency has the same ratio. At seed 42 with the checked-in configuration:
 
 | Figure | Nominal, summed | Converted to USD at the order month's `AvgRate` |
 |---|---|---|
-| Net sales | 1,075.6M | 765.3M |
-| JPY share of net sales | 5.2% | 0.05% |
-| CNY share of net sales | 16.3% | 3.3% |
-| Gross margin | 24.87% | 24.86% |
+| Net sales | 1,087.9M | 784.7M |
+| JPY share of net sales | 4.8% | 0.05% |
+| CNY share of net sales | 16.2% | 3.2% |
+| Gross margin | 24.88% | 24.87% |
 
 The two margins are close only because the per-currency margins happen to lie
-within 24.8%–25.9% in that run. That is an observation about one dataset, not
+within 24.6%–25.8% in that run. That is an observation about one dataset, not
 an equivalence, and it does not carry over to other seeds, filters or
 measures. The [realism experiments](realism/README.md) compare runs of one
 configuration on nominal ratios; that is a labelled convention for comparing
@@ -88,16 +88,16 @@ runs, not a currency-correct measure.
   after the last sales date (inside the Date dimension's post-sale tail). A
   sale-month cohort is **mature** when the as-of date is at least *L* days past
   the cohort's last day, where *L* is the longest return lag,
-  `max(ReturnDate − OrderDate)`, in the dataset: 91 days at seed 42 with the
+  `max(ReturnDate − OrderDate)`, in the dataset: 88 days at seed 42 with the
   checked-in configuration. The generator places a return at most
   `returns.max_days_after_sale` + (`max_splits` − 1) × `split_max_gap` days after
   `DeliveryDate` (60 + 2 × 20 = 100 with the checked-in files; the last two
   settings are in the `models.yaml` returns block), so re-derive *L*
   when those settings change. Compare return rates with thresholds on mature
   cohorts only, and show immature cohorts separately. At seed 42 (end date
-  2025-12-31), 1.5% of return events fall after the end date (lag median 19
-  days); as of 2025-12-31 the December 2025 cohort shows a 3.1% unit return
-  rate against an eventual 7.7%, and November 7.2% against 7.5%.
+  2025-12-31), 1.5% of return events fall after the end date (lag median 18
+  days); as of 2025-12-31 the December 2025 cohort shows a 3.0% unit return
+  rate against an eventual 7.7%, and November 7.1% against 7.5%.
 
 | Measure | Calculation |
 |---|---|
@@ -201,7 +201,7 @@ the stored values are in [realism results](realism/README.md).
   has demand in `stocking.activation_demand_months` (3) of the last 12 months,
   and products leave when they fall outside `inventory.abc_filter` (A and B by
   default) at a review. ABC classes are ranked each review from demand observed
-  so far. At the reference: 815,689 rows over 29,950 stock points.
+  so far. At the reference: 823,593 rows over 30,210 stock points.
 - `SnapshotDate` is the **first day of the snapshot period** (the month, or the
   quarter at quarterly grain). It labels the period; it is not an as-of date.
 - **Balances** are at the period end: `QuantityOnHand`, `QuantityOnOrder`,
@@ -237,8 +237,8 @@ the stored values are in [realism results](realism/README.md).
 | `ReorderFlag`, `StockoutFlag` | True if any month is true |
 
 Because a quarter is flagged if any month is, flag rates are not comparable
-across grains: at the reference the stockout rate is 9.5% of rows at quarterly
-grain against 3.5% at monthly grain, and `ReorderFlag` 65% against 30%.
+across grains: at the reference the stockout rate is 10.6% of rows at quarterly
+grain against 4.0% at monthly grain, and `ReorderFlag` 66% against 31%.
 
 ### Flags and policy columns
 
@@ -246,12 +246,12 @@ grain against 3.5% at monthly grain, and `ReorderFlag` 65% against 30%.
   position (on hand + on order) was at or below `ReorderPointQuantity`. An
   order was placed when `QuantityOrdered > 0`; 8% of orders arrive a month late
   and 2% are missed (`inventory.order_outcomes`), so a placed order does not
-  always arrive on time. At the reference the flag is true in 30% of rows and
+  always arrive on time. At the reference the flag is true in 31% of rows and
   an order is placed in 30%.
 - `StockoutFlag = true` exactly when `ShortageQuantity > 0`, and
   `DaysOutOfStock > 0` exactly then. `DaysOutOfStock` estimates the whole days
   without stock, rounded up and capped at 30 at monthly grain. At the reference
-  3.5% of rows stock out and the unit fill rate is 94%.
+  4.0% of rows stock out and the unit fill rate is 93%.
 - The profile `ProductProfile.ReorderPointUnits` is a catalog attribute, not
   the simulation's reorder point: the inventory position is at or below it in
   almost every row. Use `ReorderPointQuantity`.
@@ -271,13 +271,13 @@ then.
 
 | Measure | Definition | Reference, median warehouse |
 |---|---|---|
-| Unit turnover | Annualized units sold ÷ average units on hand | 1.3 |
-| Financial turnover | Annualized cost of goods sold ÷ average inventory at cost | 1.1 (at `Products.UnitCost`) |
-| `Warehouses.TargetInventoryTurnover` | Target **unit** turnover | 7.4 |
+| Unit turnover | Annualized units sold ÷ average units on hand | 1.6 |
+| Financial turnover | Annualized cost of goods sold ÷ average inventory at cost | 1.5 (at `Products.UnitCost`) |
+| `Warehouses.TargetInventoryTurnover` | Target **unit** turnover | 7.3 |
 
 `TargetInventoryTurnover` is a published warehouse policy; the inventory model
 does not read it (stock levels come from the demand forecast and service
-level). Compare it with unit turnover: 7.4 turns is about 49 days of units.
+level). Compare it with unit turnover: 7.3 turns is about 50 days of units.
 Inventory carries no cost, so financial turnover needs a cost per unit joined
 from the product (`Products.UnitCost`, or the month's posted `Sales.UnitCost`
 when cost history matters). The two measures differ whenever the stocked mix
@@ -287,15 +287,15 @@ and the sold mix have different cost profiles.
 
 | Metric | Definition | Reference | Use |
 |---|---|---|---|
-| Aggregate coverage | Σ `QuantityOnHand` ÷ (Σ `QuantitySold` ÷ days per period), over all rows | 130 days | Run-level realism; compare runs |
-| Subcategory coverage | Subcategory on hand at a snapshot ÷ average daily units sold over the three snapshot months ending there | Median 111 days at the last snapshot (83 stocked subcategories) | Compare with `ProductSubcategory.TargetStockCoverageDays` |
-| Product-warehouse coverage | Per stock point, mean on hand ÷ mean daily units sold | Median 156 days | Diagnose slow movers |
+| Aggregate coverage | Σ `QuantityOnHand` ÷ (Σ `QuantitySold` ÷ days per period), over all rows | 122 days | Run-level realism; compare runs |
+| Subcategory coverage | Subcategory on hand at a snapshot ÷ average daily units sold over the three snapshot months ending there | Median 102 days at the last snapshot (83 stocked subcategories) | Compare with `ProductSubcategory.TargetStockCoverageDays` |
+| Product-warehouse coverage | Per stock point, mean on hand ÷ mean daily units sold | Median 149 days | Diagnose slow movers |
 
 All three take stock and demand from Inventory, so products, locations and
 periods match (see the taxonomy measurement rules below). Coverage is a
 point-in-time ratio in days; it is not the reciprocal of turnover except in a
 steady state. Coverage falls as demand per stock point grows: across the
-sensitivity matrix it is 359 days at 250K sales rows, 130 at 1M and 75 at 4M,
+sensitivity matrix it is 337 days at 250K sales rows, 122 at 1M and 72 at 4M,
 because whole-unit order-up-to levels hold months of stock for a product that
 sells a few units a year.
 
@@ -345,13 +345,13 @@ Measurement rules:
   |---|---|---|
   | Catalog | Distinct `ProductID` in the product dimension | 7,930 |
   | Sales-eligible | The `products.active_ratio` subset chosen at sales time; **not published** | not observable |
-  | Selling | Distinct `ProductID` with at least one sale in a stated window | 7,612 ever; 7,611 in the last 12 months |
+  | Selling | Distinct `ProductID` with at least one sale in a stated window | 7,612 ever; 7,612 in the last 12 months |
 
   `TargetAssortmentSize` is compared with the selling population over a
   trailing 12 months, and never with the catalog or with SCD2 versions. "Ever
   sold" is the closest observable proxy for eligibility (96.0% of the catalog,
   matching `active_ratio` 0.96), but it is not the same set. Products do not
-  stop selling during the horizon: all but one that ever sold also sold in the
+  stop selling during the horizon: every one that ever sold also sold in the
   last 12 months, so assortment and clearance measures see no product
   lifecycle.
 - **Stock coverage** is the *subcategory coverage* defined under
@@ -371,9 +371,9 @@ Measurement rules:
 
   | State | Meaning | Share of flagged products, seed 42 at 2025-12-31 |
   |---|---|---|
-  | Stock on hand | `QuantityOnHand > 0` at the snapshot | 27% |
+  | Stock on hand | `QuantityOnHand > 0` at the snapshot | 31% |
   | Zero on hand | An Inventory record with `QuantityOnHand = 0` | 0% |
-  | No Inventory record | Never stocked: drop-shipped, digital or a service, outside `abc_filter` (C-class), or never active (demand in fewer than 3 of the trailing 12 months) | 73% |
+  | No Inventory record | Never stocked: drop-shipped, digital or a service, outside `abc_filter` (C-class), or never active (demand in fewer than 3 of the trailing 12 months) | 69% |
 
   A clearance *candidate* is a product that sold before, is past its
   `NoSaleClearanceDays`, and has stock on hand at the as-of snapshot. Because
@@ -392,20 +392,20 @@ seeds 1–12 in `docs/realism/results/sensitivity_matrix.jsonl`.
 
 | Measure | Reference (seed 42) | Seeds 1–12: median (range) |
 |---|---|---|
-| Categories meeting the margin target | 5 of 16 | 7 (4–10) |
-| Overall gross margin | 24.9% | 25.2% (24.5–26.5%) |
-| Discount rate (lowest–highest year) | 6.0% (4.6–7.6%) | 6.1% (4.5–7.1%) |
+| Categories meeting the margin target | 6 of 16 | 7 (4–10) |
+| Overall gross margin | 24.9% | 25.2% (24.5–26.4%) |
+| Discount rate (lowest–highest year) | 6.0% (4.5–7.6%) | 6.1% (4.5–7.1%) |
 | Lines over the discount cap, lowest category | 0% (Clothing & Apparel, cap 0.40) | |
 | Lines over the discount cap, highest category | 13.4% (Health & Beauty) | |
-| Subcategories over the return threshold, full period (per sale year) | 12 of 85 (12–19) | |
+| Subcategories over the return threshold, full period (per sale year) | 11 of 85 (11–20) | |
 | Subcategories meeting the assortment target | 41 of 85 | |
-| Stocked subcategories over the coverage target, December 2021 → 2025 | 41/83, 75/83, 65/83, 22/83, 17/83 | |
-| Sold products past their clearance threshold at 2025-12-31 | 6.4% | 6.3% (5.6–6.9%) |
+| Stocked subcategories over the coverage target, December 2021 → 2025 | 40/83, 67/83, 45/83, 13/83, 10/83 | |
+| Sold products past their clearance threshold at 2025-12-31 | 6.6% | 6.5% (5.6–7.0%) |
 
 Margin attainment is measured on nominal amounts summed across currencies (see
 [Totals and ratios across currencies](#totals-and-ratios-across-currencies)).
 
-Seed 42 is close to typical for margin: 5 categories meet their target against
+Seed 42 is close to typical for margin: 6 categories meet their target against
 a median of 7 across seeds 1–12. The promotion schedule moves
 margin and the base seed hardly does (see the
 [realism README](realism/README.md#reference-dataset)).
@@ -413,16 +413,16 @@ margin and the base seed hardly does (see the
 `TargetStockCoverageDays` was recalibrated in Phase 6 to the demand-driven
 inventory model (candidate K5: class bases of 105–145 days plus one times the
 subcategory's median lead time). The generated targets span 110–175 days
-(9 distinct values, median 135). About half of stocked subcategory-Decembers
+(9 distinct values, median 135). About 40% of stocked subcategory-Decembers
 sit over target, and the share follows the demand trend: high in 2022–23,
 low in 2024–25. The warehouse
-unit-turnover target of about 49 days is shorter than any subcategory target;
+unit-turnover target of about 50 days is shorter than any subcategory target;
 the generator holds about four months of stock because per-product demand is
 thin and lumpy.
 
 Attainment depends on the run. More sales per product (more rows or a smaller
 catalog) means products sell more often, so fewer reach the clearance threshold
-(0.2% at 4M sales rows, 0.6% with `catalog: contoso`, 0.3% at 2,500 products),
+(0.3% at 4M sales rows, 0.7% with `catalog: contoso`, 0.5% at 2,500 products),
 while thin demand raises it (42% at 250K sales rows). The curated values are intentionally fixed; treat
 them as policy, not as a forecast of any particular run.
 
@@ -446,8 +446,24 @@ Employee keys do not encode role, hierarchy level, or store identity.
 
 - `Stores.StoreDistrictId` and `Stores.StoreRegionId` are the authoritative
   organizational identities. `StoreDistrict` and `StoreRegion` are display
-  labels derived from those integer IDs. A district and region never cross a
-  country-within-zone boundary.
+  labels derived from those integer IDs. Larger countries have districts and
+  regions of their own; small countries in the same `StoreZone` share them. A
+  district never crosses a region, and a region never crosses a zone, but either
+  can span countries: use `GeographyKey` for country totals.
+- `Stores.CloseReason` follows from the store's own data: `Low Sales` needs
+  `RevenueClass` C, `Lease Ended` a leased store, and `Franchise Ended` a
+  franchised or licensed one. `Moved Location` means that a store of the same
+  type and brand opened in the same city within 180 days; `SuccessorStoreKey`
+  names it. `Restructuring` is for the rest. Moves only occur when stores open
+  during the data (`stores.allow_mid_window_openings`). Renovated stores reopen,
+  so a renovation is never a reason to close.
+- A warehouse serves nearby stores and is in the main city among them;
+  `Country` is the country of that city, also for a warehouse that serves
+  several countries. A few stores of a small country can join the nearest
+  warehouse of their zone without changing its location; `Territory` lists that
+  country last. Floor space grows with the number of stores, and `Capacity` with
+  floor space. The online fulfillment center has
+  `Country` `Global`, although its `GeographyKey` is a real city.
 - `Employees.HomeStoreKey` is the employee's original generated home store.
   Permanent transfers, temporary assignments, and closure reassignments do not
   update it. `ParentEmployeeKey`, `RegionId`, `DistrictId`, and `GeographyKey`
@@ -497,6 +513,16 @@ Closure ends the source placement on the day before closure: terminated staff
 end employment that day, while retained staff move to another operating store
 on the closing date. Historical sales at the source remain attributed there.
 
+People only change store within their country. Voluntary moves keep a store
+within 15% (at least one person) of `Stores.EmployeeCount`, or go from a
+short-staffed store to one that is shorter still, and favour stores with
+vacancies. A store that will close keeps its staff until the closing date, so
+everyone with `TerminationReason` `Store Closure` worked there until the end.
+Retained staff first go to the store that replaces theirs, then to
+stores with room in their region and country. They add at most 10% to the
+planned staff of a country, so fewer people are retained in small countries, and
+nobody is retained in a country with one store.
+
 For every sale, resolve the employee/store pair on `OrderDate`, then check the
 employee's employment dates, eligible sales role, and the store's operating
 dates. A matching foreign key or an overlapping assignment alone is insufficient.
@@ -505,10 +531,29 @@ belongs to online stores; the configured primary sales role belongs to physical
 stores. Employee and store dataset-end status flags cannot answer this
 historical question.
 
+### Hiring, pay and names
+
+Everyone is hired before the data begins (or, for a store that opens later,
+around its opening), and nobody resigns. `HireDate` is spread over the years
+before, longer for higher levels, and never precedes the opening team of the
+store, which starts up to three weeks before it opens (managers up to 45 days).
+
+`Employees.BaseRate` is an hourly rate in **US dollars** for everybody. It
+depends on the level, the role, the country and the years of service. Within a
+country every level earns more than the one below; across countries it does not,
+so compare pay within a country or within a level. Regional and district
+managers follow the pay level of the best-paid country in their area partly, so
+they earn more than everyone who reports to them. The head office follows none.
+
+Names fit the country where somebody works. Regional, district and head office
+staff have no `GeographyKey`; their names follow the country with the most
+stores in their area. `EmergencyContactName` is the partner of most married
+people and otherwise a relative, not another employee.
+
 ### Manager identity and implementation limits
 
 `Stores.StoreManager` and its first/last-name fields supply the original manager's
-display name. They are not identity keys or a dated management relationship.
+display name, which is also the manager's name in `Employees`. They are not identity keys or a dated management relationship.
 Use `EmployeeKey` for identity and `RoleAtStore = 'Store Manager'` in the effective
 bridge for store management on a date. `ParentEmployeeKey` describes the generated
 home reporting hierarchy; the bridge does not provide effective-dated reporting
@@ -551,7 +596,7 @@ and order-level averages. `NetPrice * Quantity` is net of discounts, before
 returns, and is labeled `NetSalesAmount`, replacing the incorrect gross label.
 
 The packaged quality report enforces the assignment timeline and salesperson
-as-of joins, workforce hierarchy/location contracts, country-bounded store
+as-of joins, workforce hierarchy/location contracts, zone-bounded store
 rollups, management/FTE/department policies, employee lifecycle consistency,
 store closure causality, and the associated primary and foreign keys.
 
@@ -570,4 +615,5 @@ months and online stores; they cannot detect a missing period outside that range
   Geography, Currency, Stores, Sales, and Exchange Rates.
 - Missing currency joins are fatal. The generator never silently substitutes
   USD or the first currency in the dimension.
-- Norway, Poland, Sweden, and Switzerland use NOK, PLN, SEK, and CHF respectively.
+- Denmark, Norway, Poland, Sweden, and Switzerland use DKK, NOK, PLN, SEK, and CHF
+  respectively.

@@ -32,7 +32,7 @@ All filenames in the table are under `tests/`. Pass the relevant files to
 | Counter-based sampling | `test_product_sampling_counter.py`, `test_channel_time_counter.py`, `test_hashing.py` |
 | Sales output schemas / writers | `test_sales_schema_consistency.py`, `test_sales_writer.py`, `test_sales_writer_atomic.py`, `test_delta_writer_schema.py` |
 | Dates registry / calendars | `test_dates.py`, `test_dates_snapshot.py` |
-| Workforce / temporal coverage | `test_workforce_acceptance.py`, `test_workforce_verification.py`, `test_workforce_sql_examples.py`, `test_temporal_contracts.py`, `test_workforce_published_contract.py`, `test_store_warehouse_causality.py`, `test_coverage_preflight.py` |
+| Workforce / temporal coverage | `test_workforce_acceptance.py`, `test_workforce_verification.py`, `test_workforce_sql_examples.py`, `test_temporal_contracts.py`, `test_workforce_published_contract.py`, `test_store_warehouse_causality.py`, `test_store_workforce_realism.py`, `test_coverage_preflight.py` |
 | SQL generation / casing | `test_dialect.py`, `test_dialect_postgres.py`, `test_constraint_generation.py`, `test_view_generation.py`, `test_identifier_case_e2e.py`, `test_reemit_sql.py` |
 | Importers / PowerShell | `test_sql_import_hardening.py`, `test_sql_import_reliability.py`, `test_postgres_import.py`, `test_import_entrypoints.py`, `test_powershell_driver_preflight.py` |
 | Web routes / preview / import | `test_web_api.py`, `test_web_routes.py`, `test_web_data_preview.py`, `test_web_import_routes.py` |

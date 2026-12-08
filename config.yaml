@@ -221,9 +221,9 @@ warehouses:
 employees:
   transfers:
     enabled: true                     # enable inter-store staff transfers
-    annual_rate: 0.40                  # fraction of eligible staff that transfer per year
+    annual_rate: 0.40                  # fraction of eligible staff drawn to transfer per year (fewer find a place)
     min_tenure_months: 6               # minimum months at current store before eligible
-    same_region_pref: 0.70             # probability transfer stays within the same region
+    same_region_pref: 0.70             # probability transfer stays within the same region (always within the country)
     eligible_roles:                    # physical-store roles allowed to transfer
       - "Sales Associate"
       - "Cashier"
@@ -259,7 +259,7 @@ dates:
 # ------------------------------------------------------------------
 exchange_rates:
   from_currencies: ["USD"] #, "CAD", "GBP", "EUR"]
-  to_currencies: ["CAD", "GBP", "EUR", "INR", "AUD", "CNY", "JPY", "NOK", "PLN", "SEK", "CHF"] #, "KRW", "SGD", "AED", "ZAR", "BRL", "MXN"]
+  to_currencies: ["CAD", "GBP", "EUR", "INR", "AUD", "CNY", "JPY", "NOK", "PLN", "SEK", "CHF", "DKK"] #, "KRW", "SGD", "AED", "ZAR", "BRL", "MXN"]
   base_currency: "USD"
 
   future_annual_drift: 0.02   # annual compounding rate applied to project rates beyond today

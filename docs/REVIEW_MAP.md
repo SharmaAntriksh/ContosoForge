@@ -17,7 +17,7 @@ against the part that owns them instead of following them.
 | ✅ | 2 | [Pipeline control and shared tools](#part-2-pipeline-control-and-shared-tools) | Setup | 4,900 |
 | ✅ | 3 | [Customers and subscriptions](#part-3-customers-and-subscriptions) | Dimensions | 6,100 |
 | ✅ | 4 | [Products and suppliers](#part-4-products-and-suppliers) | Dimensions | 4,500 |
-| | 5 | [Stores, warehouses and employees](#part-5-stores-warehouses-and-employees) | Dimensions | 5,800 |
+| ✅ | 5 | [Stores, warehouses and employees](#part-5-stores-warehouses-and-employees) | Dimensions | 5,800 |
 | | 6 | [Dates, currency, promotions and lookups](#part-6-dates-currency-promotions-and-lookups) | Dimensions | 3,600 |
 | | 7 | [Sales: planning](#part-7-sales-planning) | Facts | 4,600 |
 | | 8 | [Sales: building the rows](#part-8-sales-building-the-rows) | Facts | 7,600 |
@@ -35,8 +35,8 @@ and count Python only.
 
 Found during those reviews and not fixed or checked yet:
 
+- [ ] **Part 10:** stock turns over much more slowly than the target in Warehouses. With the default settings warehouses reach about a fifth of `TargetInventoryTurnover` (median 0.19), so the quality report fails its turnover check.
 - [ ] **Part 12:** run a SQL Server import into a container, where the server sees the files under another path (`-ServerDataPath`). Imports into a local SQL Server work.
-- [ ] **Part 5:** give employees and store managers names that fit their country, as customers have since part 3. They still use the regional name lists.
 
 ## Suggested order
 
@@ -112,8 +112,8 @@ store openings and closures drive warehouse allocation and staff assignments.
 - **Takes in:** the geography master file.
 - **Hands on:** geography to customers (3); stores, employees and store assignments to sales (7 and 8); warehouses to inventory (10).
 - **Split further:** geography; stores and warehouses; employees and HR; assignments and transfers.
-- **Review for:** staff assigned to closed stores, days with no salesperson, overlapping primary assignments, believable store sizes and hierarchy.
-- **Tests:** `test_geography.py`, `test_dimensions.py` (shared with part 3), `test_warehouses.py`, `test_mid_window_openings.py`, `test_store_cluster_snapshot.py`, `test_store_warehouse_causality.py`, `test_transfers.py`, `test_workforce_acceptance.py`, `test_workforce_published_contract.py`, `test_workforce_verification.py`, `test_workforce_sql_examples.py`
+- **Review for:** staff assigned to closed stores, days with no salesperson, overlapping primary assignments, moves abroad, staffing far from plan, believable store sizes and hierarchy.
+- **Tests:** `test_geography.py`, `test_dimensions.py` (shared with part 3), `test_warehouses.py`, `test_mid_window_openings.py`, `test_store_cluster_snapshot.py`, `test_store_warehouse_causality.py`, `test_store_workforce_realism.py`, `test_transfers.py`, `test_workforce_acceptance.py`, `test_workforce_published_contract.py`, `test_workforce_verification.py`, `test_workforce_sql_examples.py`
 - **Read first:** [workforce verification](WORKFORCE_VERIFICATION.md)
 
 ## Part 6: Dates, currency, promotions and lookups

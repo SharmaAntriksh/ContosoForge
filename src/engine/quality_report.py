@@ -1937,7 +1937,11 @@ def _check_store_organizational_geography(
     stores: pd.DataFrame,
     geography: pd.DataFrame,
 ) -> None:
-    """Validate the country-bounded store hierarchy and structured identities."""
+    """Validate the store hierarchy and its structured identities.
+
+    Small countries of a zone share districts and regions, so only the zone is a
+    boundary.
+    """
     store_columns = [
         "GeographyKey", "StoreZone", "StoreDistrict", "StoreRegion",
         "StoreDistrictId", "StoreRegionId",
@@ -1967,22 +1971,20 @@ def _check_store_organizational_geography(
     district_boundary = hierarchy.groupby(
         "StoreDistrictId", dropna=False,
     ).agg(
-        Countries=("Country", lambda values: values.nunique(dropna=False)),
         Zones=("StoreZone", lambda values: values.nunique(dropna=False)),
         Regions=("StoreRegionId", lambda values: values.nunique(dropna=False)),
     )
     bad_districts = district_boundary[
-        district_boundary["Countries"].ne(1)
-        | district_boundary["Zones"].ne(1)
+        district_boundary["Zones"].ne(1)
         | district_boundary["Regions"].ne(1)
     ]
     missing_country = int(hierarchy["Country"].isna().sum())
     district_passed = bad_districts.empty and missing_country == 0
     report.checks.append(CheckResult(
-        name="Store district country integrity",
+        name="Store district zone and region integrity",
         passed=district_passed,
         message=(
-            "Every district belongs to one country, zone, and region"
+            "Every district belongs to one zone and region"
             if district_passed else
             f"{len(bad_districts)} invalid district(s); "
             f"{missing_country} store(s) without country"
@@ -1997,18 +1999,15 @@ def _check_store_organizational_geography(
     region_boundary = hierarchy.groupby(
         "StoreRegionId", dropna=False,
     ).agg(
-        Countries=("Country", lambda values: values.nunique(dropna=False)),
         Zones=("StoreZone", lambda values: values.nunique(dropna=False)),
     )
-    bad_regions = region_boundary[
-        region_boundary["Countries"].ne(1) | region_boundary["Zones"].ne(1)
-    ]
+    bad_regions = region_boundary[region_boundary["Zones"].ne(1)]
     region_passed = bad_regions.empty and missing_country == 0
     report.checks.append(CheckResult(
-        name="Store region country and zone integrity",
+        name="Store region zone integrity",
         passed=region_passed,
         message=(
-            "Every region belongs to one country within one zone"
+            "Every region belongs to one zone"
             if region_passed else f"{len(bad_regions)} invalid region(s)"
         ),
         details=(
@@ -2322,21 +2321,24 @@ def _check_store_lifecycle_causality(
     ).ne("Leased")
     successor = pd.to_numeric(stores["SuccessorStoreKey"], errors="coerce")
     store_key = pd.to_numeric(stores["StoreKey"], errors="coerce")
-    moved_invalid = reason.eq("Moved Location") & (
-        successor.isna() | successor.eq(store_key)
+    franchise_invalid = reason.eq("Franchise Ended") & ~stores["OwnershipType"].astype(
+        "string",
+    ).isin(["Franchise", "Licensed"])
+    moved = reason.eq("Moved Location")
+    moved_invalid = (moved & (successor.isna() | successor.eq(store_key))) | (
+        ~moved & successor.notna()
     )
-    renovation_invalid = reason.eq("Renovation") & (
-        renovation_start.isna()
-        | renovation_end.isna()
-        | renovation_end.ne(closing)
-        | renovation_end.lt(renovation_start)
-    )
+    # A store that moved is replaced by one of the same type in the same city.
+    by_key = stores.assign(_key=store_key).drop_duplicates("_key").set_index("_key")
+    for column in ("GeographyKey", "StoreType"):
+        if column in stores.columns:
+            moved_invalid |= moved & successor.map(by_key[column]).ne(stores[column])
     unsupported_reason = closed & ~reason.isin([
-        "Low Sales", "Lease Ended", "Moved Location", "Renovation",
+        "Low Sales", "Lease Ended", "Moved Location", "Franchise Ended", "Restructuring",
     ])
     reason_invalid = (
-        low_sales_invalid | lease_invalid | moved_invalid
-        | renovation_invalid | unsupported_reason
+        low_sales_invalid | lease_invalid | franchise_invalid | moved_invalid
+        | unsupported_reason
     )
     reason_count = int(reason_invalid.fillna(True).sum())
     report.checks.append(CheckResult(
@@ -2351,7 +2353,8 @@ def _check_store_lifecycle_causality(
             "" if reason_count == 0 else
             f"low_sales={int(low_sales_invalid.sum())}; "
             f"lease={int(lease_invalid.sum())}; moved={int(moved_invalid.sum())}; "
-            f"renovation={int(renovation_invalid.sum())}"
+            f"franchise={int(franchise_invalid.sum())}; "
+            f"unknown={int(unsupported_reason.sum())}"
         ),
         category="Analytical Integrity",
     ))

@@ -409,7 +409,7 @@ class ExchangeRatesConfig(_Base):
     from_currencies: List[str] = ["USD"]
     to_currencies: List[str] = [
         "CAD", "GBP", "EUR", "INR", "AUD", "CNY", "JPY",
-        "NOK", "PLN", "SEK", "CHF",
+        "NOK", "PLN", "SEK", "CHF", "DKK",
     ]
     # The FX master file is USD-based; cross rates are triangulated from it.
     base_currency: Annotated[str, _one_of("USD")] = "USD"

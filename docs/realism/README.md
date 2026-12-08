@@ -76,14 +76,14 @@ configurations. Evaluate any results file:
 On the stored matrix every run is inside every band except `V1` (250K sales
 rows), which is outside two:
 
-- **Coverage** 359 days, 7.3× the warehouse target (band up to 3×). At a
+- **Coverage** 337 days, 6.8× the warehouse target (band up to 3×). At a
   quarter of the reference density most stock points sell a few units a year,
   and whole-unit order-up-to levels hold about a year of stock for them.
-- **Monthly stockout rate** 1.0% (band from 3%), the other side of the same
+- **Monthly stockout rate** 1.2% (band from 3%), the other side of the same
   overstock.
 
 This is a property of thin demand, not a defect to fix in the model: coverage
-falls steadily with density (359 / 130 / 75 days at 250K / 1M / 4M rows) and
+falls steadily with density (337 / 122 / 72 days at 250K / 1M / 4M rows) and
 the 4M run is inside every band. `test_realism_tools.py` pins the two verdicts
 (`KNOWN_OUTSIDE`), so a new outside verdict fails the suite until it is
 triaged and documented here.
@@ -101,16 +101,16 @@ retired legacy models, whose figures are frozen in
 
 | Metric | Median (range) | Retired legacy median (range) | Acceptance |
 |---|---|---|---|
-| Discount rate | 6.1% (4.5–7.1%) | 9.5% (8.4–10.3%) | Spread at least half of legacy: 2.7 vs 1.8 points |
-| Within-run year range of the discount rate | 1.4 points (worst 3.3) | 4.3 points (worst 9.6) | Falls |
-| Aggregate coverage | 130 days (124–132) | 211 days (197–225) | Spread no wider than legacy: 7.6 vs 27.5 days |
-| Monthly stockout rate | 3.6% (3.3–3.8%) | 7.5% (7.1–8.1%) | Spread no wider than legacy: 0.5 vs 1.0 points |
-| `ReorderFlag` rate | 30.2% (29.8–31.0%) | 100% | |
-| Gross margin | 25.2% (24.5–26.5%) | 23.0% (22.3–24.1%) | |
+| Discount rate | 6.1% (4.5–7.1%) | 9.5% (8.4–10.3%) | Spread at least half of legacy: 2.6 vs 1.8 points |
+| Within-run year range of the discount rate | 1.4 points (worst 3.2) | 4.3 points (worst 9.6) | Falls |
+| Aggregate coverage | 120 days (112–127) | 211 days (197–225) | Spread no wider than legacy: 15.2 vs 27.5 days |
+| Monthly stockout rate | 4.0% (3.8–4.5%) | 7.5% (7.1–8.1%) | Spread no wider than legacy: 0.7 vs 1.0 points |
+| `ReorderFlag` rate | 31.4% (30.4–33.1%) | 100% | |
+| Gross margin | 25.2% (24.5–26.4%) | 23.0% (22.3–24.1%) | |
 | Categories meeting their margin target (of 16) | 7 (4–10) | 1 (0–3) | |
 | Return unit rate | 7.6% | 7.6% | |
 
-Seed 42 is close to typical for margin: 5 of 16 categories meet their target,
+Seed 42 is close to typical for margin: 6 of 16 categories meet their target,
 against a median of 7.
 
 ```powershell
@@ -130,9 +130,9 @@ sweep itself stays in the matrix (`--only` the T specs).
 |---|---|
 | The promotions seed sets the discount rate; the base seed hardly does | Across 12 promotion schedules (base fixed) the rate spans 4.5–7.0%; across 12 base seeds (promotions fixed) 5.9–6.1% |
 | A promotion-only change leaves inventory unchanged | Every P run has the same Inventory rows, coverage and flags as `T42` |
-| Years within one run are steady | Within-run year range: median 1.4 points, worst 3.3 |
-| Coverage falls with demand per stock point | 359 / 130 / 75 days at 250K / 1M / 4M sales rows; 80–84 days with 2,500-product catalogs or a 2-year horizon at 1M rows |
-| `ReorderFlag` carries signal | 30% of rows at the reference (18–38% across the monthly runs), against 100% under the retired legacy model |
+| Years within one run are steady | Within-run year range: median 1.4 points, worst 3.2 |
+| Coverage falls with demand per stock point | 337 / 122 / 72 days at 250K / 1M / 4M sales rows; 77–81 days with 2,500-product catalogs or a 2-year horizon at 1M rows |
+| `ReorderFlag` carries signal | 31% of rows at the reference (18–38% across the monthly runs), against 100% under the retired legacy model |
 
 For the two-model comparisons behind the inventory and promotion designs, see
 the [legacy results](results/legacy/README.md) and the design documents.
@@ -162,5 +162,5 @@ seconds at the checked-in scale; the full matrix about 15 minutes.
 - Metrics are deterministic for a given commit, configuration and seed;
   re-running a spec reproduces its stored row exactly.
 - The current results were recorded after products took their real catalog
-  prices and customers got consistent families and names (December 2026). Before the price change, prices were stretched to $20–$4,000, so
+  prices, customers got consistent families and names, and stores, warehouses and staff were made consistent (December 2026). Before the price change, prices were stretched to $20–$4,000, so
   money figures and margins differ from the archived matrix.

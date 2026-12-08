@@ -38,11 +38,12 @@ def test_close_reasons_require_supporting_business_attributes() -> None:
     closed = pd.DataFrame({
         "StoreKey": np.arange(1, n_closed + 1, dtype=np.int32),
         "StoreType": ["Supermarket"] * n_closed,
+        "GeographyKey": np.resize([1, 2, 3], n_closed),
         "StoreRegionId": np.ones(n_closed, dtype=np.int32),
         "Status": ["Closed"] * n_closed,
         "RevenueClass": np.resize(np.array(["A", "C"], dtype=object), n_closed),
         "OwnershipType": np.resize(
-            np.array(["Corporate", "Leased"], dtype=object),
+            np.array(["Corporate", "Leased", "Franchise", "Corporate", "Corporate"], dtype=object),
             n_closed,
         ),
         "OpeningDate": pd.to_datetime(["2020-01-01"] * n_closed),
@@ -53,6 +54,7 @@ def test_close_reasons_require_supporting_business_attributes() -> None:
     successors = pd.DataFrame({
         "StoreKey": np.arange(1_001, 1_021, dtype=np.int32),
         "StoreType": ["Supermarket"] * 20,
+        "GeographyKey": np.resize([1, 2], 20),
         "StoreRegionId": np.ones(20, dtype=np.int32),
         "Status": ["Open"] * 20,
         "RevenueClass": ["B"] * 20,
@@ -64,17 +66,14 @@ def test_close_reasons_require_supporting_business_attributes() -> None:
     })
     stores = pd.concat([closed, successors], ignore_index=True)
 
-    backfill_close_reason(
-        stores,
-        np.random.default_rng(23),
-        status=stores["Status"].astype(str),
-    )
+    backfill_close_reason(stores, np.random.default_rng(23))
 
     closed_out = stores[stores["Status"] == "Closed"]
     assert set(closed_out["CloseReason"]) == {
         "Low Sales",
         "Lease Ended",
-        "Renovation",
+        "Restructuring",
+        "Franchise Ended",
         "Moved Location",
     }
     assert closed_out.loc[
@@ -83,16 +82,19 @@ def test_close_reasons_require_supporting_business_attributes() -> None:
     assert closed_out.loc[
         closed_out["CloseReason"] == "Lease Ended", "OwnershipType"
     ].eq("Leased").all()
+    assert closed_out.loc[
+        closed_out["CloseReason"] == "Franchise Ended", "OwnershipType"
+    ].eq("Franchise").all()
 
+    # The replacement is in the same city, and replaces one store only.
     moved = closed_out[closed_out["CloseReason"] == "Moved Location"]
-    assert moved["SuccessorStoreKey"].notna().all()
-    assert set(moved["SuccessorStoreKey"].astype(int)).issubset(
-        set(successors["StoreKey"].astype(int))
-    )
-
-    renovation = closed_out[closed_out["CloseReason"] == "Renovation"]
-    assert renovation["RenovationStartDate"].notna().all()
-    assert renovation["RenovationEndDate"].eq(renovation["ClosingDate"]).all()
+    by_key = stores.set_index("StoreKey")
+    new = by_key.loc[moved["SuccessorStoreKey"].astype(int)]
+    assert new["GeographyKey"].tolist() == moved["GeographyKey"].tolist()
+    assert moved["SuccessorStoreKey"].is_unique
+    assert closed_out.loc[
+        closed_out["CloseReason"] != "Moved Location", "SuccessorStoreKey"
+    ].isna().all()
 
 
 def test_warehouse_targets_are_explicit_and_audit_drives_shrinkage() -> None:

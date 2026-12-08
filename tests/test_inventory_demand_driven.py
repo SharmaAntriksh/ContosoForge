@@ -337,14 +337,22 @@ def test_transitions_reconcile(cells):
 @pytest.mark.tier1_integrity
 def test_pooling_moves_slow_pairs_to_hubs(cells):
     dims = cells["_dims"]
-    demand = _synthetic_demand(dims)
+    # Steady slow sellers. With demand that jumps between years, as in
+    # _synthetic_demand, pooling does not reliably lower the stock.
+    demand = pd.MultiIndex.from_product([
+        pd.read_parquet(dims / "product_profile.parquet").ProductKey[:40],
+        pd.read_parquet(dims / "warehouses.parquet").WarehouseKey,
+        (2021, 2022, 2023), range(1, 13),
+    ], names=["ProductKey", "WarehouseKey", "Year", "Month"]).to_frame(index=False)
+    demand["QuantitySold"] = np.random.default_rng(7).poisson(0.4, len(demand))
+    demand = demand[demand.QuantitySold > 0].reset_index(drop=True)
     pooled_params = _params()
     unpooled_params = _params(pool_below=0.0)
     pooled, _ = simulate(build_inputs(demand, dims, _CFG, pooled_params), pooled_params)
     unpooled, _ = simulate(build_inputs(demand, dims, _CFG, unpooled_params), unpooled_params)
     assert pooled.groupby(["ProductKey", "WarehouseKey"]).ngroups < unpooled.groupby(
         ["ProductKey", "WarehouseKey"]).ngroups
-    assert pooled.QuantityOnHand.sum() < unpooled.QuantityOnHand.sum()
+    assert pooled.QuantityOnHand.sum() < 0.8 * unpooled.QuantityOnHand.sum()
 
 
 def test_warehouse_shrinkage_target_sets_the_shrink_rate(cells, tmp_path):

@@ -36,7 +36,7 @@ OUTPUT_COLS = [
     "Latitude", "Longitude", "Timezone", "Population",
 ]
 
-# Minimal fallback when master parquet is missing (original 71 cities).
+# Minimal fallback when master parquet is missing (72 cities).
 # Only used for backward compatibility — the master file is preferred.
 FALLBACK_ROWS: List[Tuple[str, str, str, str, str]] = [
     ("New York", "New York", "United States", "North America", "USD"),
@@ -80,6 +80,7 @@ FALLBACK_ROWS: List[Tuple[str, str, str, str, str]] = [
     ("Zurich", "Zurich", "Switzerland", "Europe", "CHF"),
     ("Stockholm", "Stockholm", "Sweden", "Europe", "SEK"),
     ("Warsaw", "Masovia", "Poland", "Europe", "PLN"),
+    ("Copenhagen", "Capital Region", "Denmark", "Europe", "DKK"),
     ("Oslo", "Oslo", "Norway", "Europe", "NOK"),
     ("Mumbai", "Maharashtra", "India", "Asia", "INR"),
     ("Delhi", "Delhi", "India", "Asia", "INR"),

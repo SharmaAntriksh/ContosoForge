@@ -55,12 +55,12 @@ the repository venv interpreter directly.
 
 Observed output:
 
-- 40 stores, 527 employee identities, 1,149 assignment segments.
-- 4 stores opening after the sales window starts, 13 closures, and 12 stores
-  with renovation dates, including closure-related renovation periods.
-- 180 renovation reassignment segments, 14 renovation returns, 124 closure
-  reassignment segments, 98 backfills, 234 employee-request transfers, and
-  3 new-store-opening transfers.
+- 40 stores, 477 employee identities, 602 assignment segments.
+- 5 stores opening after the sales window starts, 13 closures, and 1 store with
+  renovation dates.
+- 6 renovation reassignment segments, 6 renovation returns, 17 closure
+  reassignment segments, 53 backfills, 52 employee-request transfers, and
+  4 new-store-opening transfers.
 - Flat output: 6,000 sales lines. Split output: 3,334 order headers, each
   checked as an attribution source rather than counted as sales lines.
 

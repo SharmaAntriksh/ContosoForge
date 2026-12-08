@@ -32,9 +32,21 @@ STORE_TYPES = np.array(
     ["Supermarket", "Convenience", "Online", "Hypermarket"], dtype=object
 )
 STORE_STATUS = np.array(["Open", "Closed", "Renovating"], dtype=object)
-STORE_CLOSE_REASONS = np.array(
-    ["Low Sales", "Lease Ended", "Renovation", "Moved Location"], dtype=object
-)
+# How much more likely a store is to close, by what could make it close. The
+# same facts decide its CloseReason (stores/lifecycle.py).
+STORE_CLOSE_WEIGHT_REVENUE_CLASS: dict[str, float] = {"A": 0.3, "B": 1.0, "C": 5.0}
+STORE_CLOSE_WEIGHT_OWNERSHIP: dict[str, float] = {
+    "Corporate": 0.5, "Franchise": 1.0, "Licensed": 1.0, "Leased": 3.0,
+}
+# Relative chance of each reason among the ones that fit the store.
+# "Restructuring" is used only when no other reason fits.
+STORE_CLOSE_REASON_WEIGHTS: dict[str, float] = {
+    "Moved Location": 4.0, "Low Sales": 3.0, "Lease Ended": 3.0,
+    "Franchise Ended": 1.0, "Restructuring": 1.0,
+}
+# A closed store can have moved to one that opened this many days before or
+# after it closed.
+STORE_MOVE_WINDOW_DAYS = 180
 
 STORE_TYPES_P = np.array([0.50, 0.30, 0.10, 0.10], dtype=float)
 STORE_STATUS_P = np.array([0.85, 0.10, 0.05], dtype=float)
@@ -195,6 +207,12 @@ WAREHOUSE_TYPES: Tuple[str, ...] = (
 )
 WAREHOUSE_TYPES_P: Tuple[float, ...] = (0.50, 0.30, 0.20)
 
+# Floor space grows with the stores served; capacity (units) with floor space.
+WAREHOUSE_SQFT_BASE: float = 40_000.0
+WAREHOUSE_SQFT_PER_STORE: float = 6_000.0
+WAREHOUSE_CAPACITY_PER_SQFT_RANGE: Tuple[float, float] = (0.90, 1.10)
+WAREHOUSE_ONLINE_SQFT_RANGE: Tuple[float, float] = (200_000.0, 450_000.0)
+
 # Warehouse operating targets live at the same grain as InventorySnapshot.
 # Target turnover controls initial stock coverage in the inventory engine;
 # audit score feeds the shrinkage target, which in turn drives emitted shrinkage.
@@ -224,13 +242,16 @@ US_STATE_REGIONS: Dict[str, str] = {
     "Illinois": "Midwest", "Ohio": "Midwest", "Michigan": "Midwest",
     "Minnesota": "Midwest", "Wisconsin": "Midwest", "Indiana": "Midwest",
 }
+# Each region borders the next one, so a warehouse can serve neighbours.
+US_REGION_ORDER: Tuple[str, ...] = ("West", "South", "Midwest", "Northeast")
 
 # Transfer share by CloseReason — higher for planned closures, lower for performance
 STORE_CLOSE_TRANSFER_SHARE_BY_REASON: Dict[str, float] = {
     "Lease Ended": 0.80,
     "Moved Location": 0.90,
-    "Renovation": 0.70,
+    "Restructuring": 0.60,
     "Low Sales": 0.40,
+    "Franchise Ended": 0.30,
 }
 
 # StoreZone derived from ISO/currency code
@@ -262,8 +283,32 @@ STORE_BRAND_DOMAINS: dict[str, str] = {
     "BlueSky Foods":          "blueskyfoods.com",
 }
 
-# EU country code rotation for phone generation
-STORE_EU_COUNTRY_CODES = [33, 34, 39, 49, 31, 32, 41, 46, 47, 45]
+# Store phone numbers by country: each # becomes a digit.
+STORE_PHONE_FORMATS: dict[str, str] = {
+    "Argentina": "+54 11 #### ####", "Australia": "+61 2 #### ####",
+    "Austria": "+43 1 ### ####", "Belgium": "+32 2 ### ## ##",
+    "Brazil": "+55 11 #### ####", "Canada": "+1 (555) ###-####",
+    "Chile": "+56 2 #### ####", "China": "+86 10 #### ####",
+    "Colombia": "+57 601 ### ####", "Denmark": "+45 3# ## ## ##",
+    "Egypt": "+20 2 #### ####", "France": "+33 1 ## ## ## ##",
+    "Germany": "+49 30 ### ####", "Hong Kong": "+852 2### ####",
+    "India": "+91 22 #### ####", "Indonesia": "+62 21 #### ####",
+    "Ireland": "+353 1 ### ####", "Italy": "+39 02 #### ####",
+    "Japan": "+81 3 #### ####", "Malaysia": "+60 3 #### ####",
+    "Mexico": "+52 55 #### ####", "Netherlands": "+31 20 ### ####",
+    "New Zealand": "+64 9 ### ####", "Nigeria": "+234 1 ### ####",
+    "Norway": "+47 2# ## ## ##", "Peru": "+51 1 ### ####",
+    "Philippines": "+63 2 #### ####", "Poland": "+48 22 ### ## ##",
+    "Portugal": "+351 21 ### ####", "Saudi Arabia": "+966 11 ### ####",
+    "Singapore": "+65 6### ####", "South Africa": "+27 11 ### ####",
+    "South Korea": "+82 2 #### ####", "Spain": "+34 91 ### ## ##",
+    "Sweden": "+46 8 ### ## ##", "Switzerland": "+41 44 ### ## ##",
+    "Taiwan": "+886 2 #### ####", "Thailand": "+66 2 ### ####",
+    "United Arab Emirates": "+971 4 ### ####", "United Kingdom": "+44 20 #### ####",
+    "United States": "+1 (555) ###-####",
+}
+# Used for countries without a format of their own.
+STORE_PHONE_FORMAT_DEFAULT = "+1 (555) ###-####"
 
 
 # =================================================================
@@ -306,42 +351,94 @@ MID_WINDOW_MANAGER_LEAD_MIN_DAYS = 14
 MID_WINDOW_MANAGER_LEAD_MAX_DAYS = 45
 MID_WINDOW_STAFF_RAMP_DAYS = 60
 
-# Base pay scales with org level (executives out-earn staff). Salaried levels
-# (1–5) draw an annual salary within their band; BaseRate is the hourly
-# equivalent (annual / EMPLOYEE_ANNUAL_HOURS). Store staff (level 6) draw an
-# hourly BaseRate directly. The bands are non-overlapping in hourly-rate terms
-# so compensation is monotonic in org level — validated at import below.
+# How long people had been with the company when the data begins: the mean of an
+# exponential draw in years, by org level. Nobody joins a store before its opening
+# team, which starts in the days before the store opens.
+EMPLOYEE_TENURE_MEAN_YEARS: Dict[int, float] = {1: 10.0, 2: 10.0, 3: 8.0, 4: 8.0, 5: 6.0, 6: 3.0}
+EMPLOYEE_TENURE_MAX_YEARS: float = 25.0
+EMPLOYEE_OPENING_TEAM_LEAD_DAYS: Tuple[int, int] = (1, 21)
+EMPLOYEE_MAX_AGE: int = 66
+
+# A store may hold this share of staff more or fewer than planned (EmployeeCount)
+# after transfers and closures, but always at least one person.
+EMPLOYEE_STAFFING_SLACK: float = 0.15
+# People kept from closed stores may add at most this share to the planned staff
+# of a country's other stores. Less than the slack, so that others can still move.
+EMPLOYEE_RETENTION_ROOM: float = 0.10
+
+# Nobody changes store voluntarily with fewer days than this left to work. From
+# 30 on, the time left includes a month end, so the monthly coverage check sees
+# every move.
+EMPLOYEE_MIN_DAYS_AFTER_TRANSFER: int = 30
+
+# Base pay, in US dollars, scales with org level (executives out-earn staff).
+# Salaried levels (1–5) have an annual salary; BaseRate is the hourly equivalent
+# (annual / EMPLOYEE_ANNUAL_HOURS). Store staff (level 6) have an hourly BaseRate
+# by role. The bands are for the United States and do not overlap between levels.
 EMPLOYEE_ANNUAL_HOURS: float = 2080.0
 EMPLOYEE_SALARY_BAND_BY_LEVEL: Dict[int, Tuple[float, float]] = {
     1: (460_000.0, 640_000.0),   # Chief Executive Officer
-    2: (250_000.0, 340_000.0),   # VP Operations
+    2: (260_000.0, 340_000.0),   # VP Operations
     3: (155_000.0, 205_000.0),   # Regional Manager
-    4: (108_000.0, 142_000.0),   # District Manager
-    5: (64_000.0, 96_000.0),     # Store Manager / Online Sales Representative
+    4: (112_000.0, 142_000.0),   # District Manager
+    5: (70_000.0, 96_000.0),     # Store Manager
 }
-EMPLOYEE_STAFF_HOURLY_BAND: Tuple[float, float] = (15.0, 28.0)  # org level 6
+EMPLOYEE_ONLINE_REP_SALARY_BAND: Tuple[float, float] = (60_000.0, 72_000.0)  # level 5 too
+EMPLOYEE_STAFF_HOURLY_BAND_BY_ROLE: Dict[str, Tuple[float, float]] = {
+    "Cashier": (14.0, 18.5),
+    "Stock Associate": (15.0, 20.0),
+    "Fulfillment Associate": (16.0, 21.0),
+    "Sales Associate": (16.0, 24.0),
+    "Customer Support": (17.5, 25.0),
+}
+# Share of the position in the pay band that comes from years of service (the
+# rest is personal), and the years after which it is complete.
+EMPLOYEE_PAY_TENURE_SHARE: float = 0.5
+EMPLOYEE_PAY_TENURE_YEARS: float = 8.0
+
+# Pay compared with the United States. It applies in full to people in stores,
+# partly to regional and district managers, and not to the head office.
+EMPLOYEE_PAY_BY_COUNTRY: Dict[str, float] = {
+    "United States": 1.00, "Canada": 0.82, "Mexico": 0.28,
+    "Argentina": 0.25, "Brazil": 0.25, "Chile": 0.32, "Colombia": 0.22, "Peru": 0.22,
+    "Switzerland": 1.20, "Norway": 1.00, "Denmark": 1.05, "Ireland": 0.85, "Sweden": 0.80,
+    "Netherlands": 0.87, "Germany": 0.86, "Austria": 0.84, "Belgium": 0.84, "France": 0.80,
+    "United Kingdom": 0.82, "Italy": 0.66, "Spain": 0.62, "Portugal": 0.45, "Poland": 0.44,
+    "Australia": 0.95, "New Zealand": 0.78, "Japan": 0.58, "Singapore": 0.72, "Hong Kong": 0.62,
+    "South Korea": 0.60, "Taiwan": 0.48, "China": 0.34, "Malaysia": 0.28, "Thailand": 0.24,
+    "India": 0.18, "Indonesia": 0.18, "Philippines": 0.18, "United Arab Emirates": 0.60,
+    "Saudi Arabia": 0.50, "South Africa": 0.28, "Egypt": 0.16, "Nigeria": 0.15,
+}
+EMPLOYEE_PAY_COUNTRY_DEFAULT: float = 0.40
+EMPLOYEE_PAY_COUNTRY_EXPONENT: Dict[int, float] = {1: 0.0, 2: 0.0, 3: 0.6, 4: 0.6, 5: 1.0, 6: 1.0}
 
 
 def _validate_employee_comp_bands() -> None:
-    """Bands must be non-overlapping in hourly terms so BaseRate is monotonic in
-    org level (the min hourly of each level exceeds the max hourly below it)."""
-    hourly = {
+    """Within every country, the lowest pay of a level must exceed the highest
+    pay of the level below it."""
+    bands = {
         lvl: (lo / EMPLOYEE_ANNUAL_HOURS, hi / EMPLOYEE_ANNUAL_HOURS)
         for lvl, (lo, hi) in EMPLOYEE_SALARY_BAND_BY_LEVEL.items()
     }
-    hourly[6] = EMPLOYEE_STAFF_HOURLY_BAND
-    for lvl in sorted(hourly)[:-1]:
-        cur_lo = hourly[lvl][0]
-        below_hi = hourly[lvl + 1][1]
-        if cur_lo <= below_hi:
-            raise ValidationError(
-                f"Employee comp band for org level {lvl} (>= {cur_lo:.2f}/hr) must "
-                f"exceed level {lvl + 1} (<= {below_hi:.2f}/hr) to keep BaseRate "
-                "monotonic in org level."
-            )
+    bands[5] = (EMPLOYEE_ONLINE_REP_SALARY_BAND[0] / EMPLOYEE_ANNUAL_HOURS, bands[5][1])
+    staff = EMPLOYEE_STAFF_HOURLY_BAND_BY_ROLE.values()
+    bands[6] = (min(lo for lo, _ in staff), max(hi for _, hi in staff))
+    for country, factor in EMPLOYEE_PAY_BY_COUNTRY.items():
+        for lvl in range(1, 6):
+            low = bands[lvl][0] * factor ** EMPLOYEE_PAY_COUNTRY_EXPONENT[lvl]
+            below = bands[lvl + 1][1] * factor ** EMPLOYEE_PAY_COUNTRY_EXPONENT[lvl + 1]
+            if low <= below:
+                raise ValidationError(
+                    f"Employee pay in {country}: org level {lvl} (from {low:.2f}/hr) must "
+                    f"exceed level {lvl + 1} (up to {below:.2f}/hr)."
+                )
 
 
 _validate_employee_comp_bands()
+
+# Emergency contacts: the partner of most married people, otherwise a relative.
+EMPLOYEE_CONTACT_PARTNER_RATE: float = 0.85
+EMPLOYEE_CONTACT_RELATIVE_SAME_NAME_RATE: float = 0.75
 
 # Termination reasons with weights
 EMPLOYEE_TERMINATION_REASON_LABELS = np.array(
@@ -918,6 +1015,7 @@ CURRENCY_NAME_MAP: Dict[str, str] = {
     "CHF": "Swiss Franc",
     "SEK": "Swedish Krona",
     "NOK": "Norwegian Krone",
+    "DKK": "Danish Krone",
     "PLN": "Polish Zloty",
     "SGD": "Singapore Dollar",
     "HKD": "Hong Kong Dollar",
@@ -929,7 +1027,7 @@ CURRENCY_BASE = "USD"
 
 CURRENCY_DEFAULT_LIST: List[str] = [
     "CAD", "GBP", "EUR", "INR", "AUD", "CNY", "JPY",
-    "NOK", "PLN", "SEK", "CHF",
+    "NOK", "PLN", "SEK", "CHF", "DKK",
 ]
 
 CURRENCY_SYMBOL_MAP: Dict[str, str] = {
@@ -945,6 +1043,7 @@ CURRENCY_SYMBOL_MAP: Dict[str, str] = {
     "CHF": "CHF",
     "SEK": "kr",
     "NOK": "kr",
+    "DKK": "kr",
     "PLN": "zł",
     "SGD": "S$",
     "HKD": "HK$",
