@@ -30,9 +30,10 @@ def _write_run(root: Path) -> Path:
     load.mkdir(parents=True)
     # A quoted line break stays inside one record.
     (run / "dimensions" / "customers.csv").write_text(
-        'CustomerKey,Address\n1,"12 Main St\nFlat 3"\n2,Elm Rd\n', encoding="utf-8", newline="")
+        'CustomerKey,Address,City\n1,"12 Main St\nFlat 3",Zürich\n2,Elm Rd,Zürich\n',
+        encoding="utf-8", newline="")
     (run / "facts" / "sales" / "sales_chunk_00000.csv").write_text(
-        "SalesKey\n1\n2\n", encoding="utf-8", newline="")
+        "SalesKey,Note\n1,₹\n2,\n", encoding="utf-8", newline="")
     (run / "facts" / "sales" / "sales_chunk_00001.csv").write_text(
         "SalesKey\n3\n", encoding="utf-8", newline="")
     old = "C:\\elsewhere\\old run"
@@ -51,6 +52,34 @@ def _write_run(root: Path) -> Path:
 def test_expected_counts_add_chunks_and_respect_quoted_line_breaks(check, tmp_path):
     counts = check.expected_row_counts(_write_run(tmp_path))
     assert counts == {"[Customers]": 2, "[Sales]": 3}
+
+
+def test_special_text_samples_dimension_values_beyond_ascii(check, tmp_path):
+    # ASCII text and fact files are left out; a repeated value is sampled once.
+    assert check.special_text(_write_run(tmp_path)) == {("[Customers]", "City"): ["Zürich"]}
+
+
+class _LookupCursor:
+    def __init__(self, stored: set[str]):
+        self.stored, self.sql, self._hit = stored, [], 0
+
+    def execute(self, sql, value):
+        self.sql.append(sql)
+        self._hit = int(value in self.stored)
+        return self
+
+    def fetchone(self):
+        return (self._hit,)
+
+
+def test_text_differences_report_values_not_loaded_as_written(check):
+    samples = {("[Products]", "Brand]x"): ["Nestlé", "L'Oréal"]}
+    cursor = _LookupCursor({"Nestlé", "L'OrÃ©al"})
+    assert check.text_differences(cursor, samples) == [
+        "[Products].Brand]x: \"L'Oréal\" did not load as written"
+    ]
+    # Column names are bracket-quoted; values are passed as parameters.
+    assert cursor.sql[0] == "SELECT COUNT_BIG(*) FROM [Products] WHERE [Brand]]x] = ?"
 
 
 def test_count_differences_name_each_table_that_differs(check):
@@ -81,7 +110,7 @@ def test_linux_workflow_loads_through_the_container_folder():
     triggers = doc[True]  # PyYAML reads the key "on" as True
     assert "workflow_dispatch" in triggers
     assert "scripts/sql/**" in triggers["push"]["paths"]
-    assert "mcr.microsoft.com/mssql/server" in scripts
+    assert "mcr.microsoft.com/mssql/server:2025-latest" in scripts  # older Linux versions garble UTF-8
     assert ':/data:ro"' in scripts
     assert '--server-data-path "/data/$RUN_NAME"' in scripts
     assert scripts.count("--trust-server-certificate") == 2

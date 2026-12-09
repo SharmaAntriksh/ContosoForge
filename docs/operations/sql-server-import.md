@@ -204,9 +204,15 @@ SQL Server opens the files itself. If it runs in a container or on another machi
   -OdbcDriver "ODBC Driver 18 for SQL Server" -TrustServerCertificate
 ```
 
-This example fits a container started with `-v "<repo>\generated_datasets:/data"`. `-TrustServerCertificate` is needed with ODBC Driver 18, because the container's certificate is self-signed; Driver 17 does not check it by default. Paths you edited in the load scripts are not used; this option replaces them.
+This example fits a SQL Server 2025 container (image `mcr.microsoft.com/mssql/server:2025-latest`) started with `-v "<repo>\generated_datasets:/data"`. `-TrustServerCertificate` is needed with ODBC Driver 18, because the container's certificate is self-signed; Driver 17 does not check it by default. Paths you edited in the load scripts are not used; this option replaces them.
 
-The importer still checks the files under `-RunPath`, while SQL Server loads the ones under `-ServerDataPath`, so both must hold the same files. Copy them unchanged: the CSV files end their lines with a line feed only, and a copy that turns that into Windows line endings cannot be loaded (see Troubleshooting). The `SQL Server for Linux import` workflow (`.github/workflows/sql-server-linux-import.yml`) tests this on GitHub: it generates a small dataset, starts SQL Server for Linux in a container with the datasets mounted at `/data`, imports with ODBC Driver 18 and `--trust-server-certificate`, and then runs `scripts/sql/check_sql_server_import.py`, which compares every table's rows with its CSV files and fails on any failed verification check. It runs when the import code changes, or by hand from the Actions tab.
+The importer still checks the files under `-RunPath`, while SQL Server loads the ones under `-ServerDataPath`, so both must hold the same files. Copy them unchanged: the CSV files end their lines with a line feed only, and a copy that turns that into Windows line endings cannot be loaded (see Troubleshooting). The `SQL Server for Linux import` workflow (`.github/workflows/sql-server-linux-import.yml`) tests this on GitHub: it generates a small dataset, starts SQL Server 2025 for Linux in a container with the datasets mounted at `/data`, imports with ODBC Driver 18 and `--trust-server-certificate`, and then runs `scripts/sql/check_sql_server_import.py`. That script compares every table's rows with its CSV files, looks up the names with accents or symbols to see that they loaded unchanged, and fails on any failed verification check. It runs when the import code changes, or by hand from the Actions tab.
+
+### SQL Server for Linux needs version 2025
+
+The CSV files are UTF-8. On Windows the load scripts say so with `CODEPAGE = '65001'`, but SQL Server for Linux refuses that option. SQL Server 2025 for Linux reads the files correctly without it, so the importer leaves it out there. SQL Server 2017, 2019 and 2022 for Linux cannot read UTF-8 text into the `NVARCHAR` columns at all: names such as `Nestlé` or symbols such as `₹` load garbled, whatever the collation. The importer therefore stops before creating the database on those versions and asks for SQL Server 2025, for example the container image `mcr.microsoft.com/mssql/server:2025-latest`.
+
+If you run the packaged load scripts by hand on SQL Server 2025 for Linux, remove the `CODEPAGE = '65001',` lines first.
 
 If you run the packaged `sql/sqlserver/load` scripts by hand instead, they still hold the original folder's absolute paths.
 
@@ -265,6 +271,9 @@ Drop the database first, or use a different `-Database` name.
 
 **`Cannot obtain the required interface ("IID_IColumnsInfo") from OLE DB provider "BULK"` (error 7301)**
 A CSV file no longer has the layout the load script expects. Most often its line endings changed: the files end each line with a line feed only (`ROWTERMINATOR = '0x0a'`), and a copy or an editor that writes Windows line endings leaves a carriage return in the last column. Copy the dataset again without converting it (for git, mark `*.csv` as `-text`).
+
+**`Keyword or statement option 'CODEPAGE' is not supported on the 'Linux' platform` (error 16202)**
+The packaged load scripts were run by hand on SQL Server for Linux. Use the importer, which leaves the option out there, or remove the `CODEPAGE = '65001',` lines. This needs SQL Server 2025 for Linux; see [SQL Server for Linux needs version 2025](#sql-server-for-linux-needs-version-2025).
 
 **`BULK INSERT` fails with code-page errors**
 Generated CSVs are UTF-8. The generated `BULK INSERT` statements use `CODEPAGE = '65001'`, and columns with accents or symbols (product, place and currency names, addresses) are `NVARCHAR`, so they load correctly under any collation. Datasets generated before this change use `VARCHAR` there and show `₹` as `?`; generate them again to fix it.

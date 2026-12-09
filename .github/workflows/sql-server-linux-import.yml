@@ -1,6 +1,6 @@
 name: SQL Server for Linux import
 
-# Imports a small generated dataset into SQL Server for Linux running in a
+# Imports a small generated dataset into SQL Server 2025 for Linux running in a
 # container, the way a Mac or Linux user would. SQL Server reads the files
 # through the container's own folder (/data/...), given with --server-data-path,
 # and the connection uses ODBC Driver 18 with --trust-server-certificate.
@@ -90,7 +90,7 @@ jobs:
             -e ACCEPT_EULA=Y -e MSSQL_PID=Developer -e MSSQL_SA_PASSWORD \
             -p 1433:1433 \
             -v "$GITHUB_WORKSPACE/generated_datasets:/data:ro" \
-            mcr.microsoft.com/mssql/server:2022-latest
+            mcr.microsoft.com/mssql/server:2025-latest
 
       - name: Wait until SQL Server accepts connections
         run: |

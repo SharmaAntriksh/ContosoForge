@@ -574,6 +574,42 @@ def _split_load_statements(sql_text: str) -> list[tuple[str, str]]:
     return result
 
 
+_CODEPAGE_RE = re.compile(
+    r"\bCODEPAGE\s*=\s*'[^']*'\s*,\s*|,\s*CODEPAGE\s*=\s*'[^']*'", flags=re.IGNORECASE
+)
+_LINUX_RE = re.compile(r"\bon Linux\b")
+_RELEASE_YEARS = {14: 2017, 15: 2019, 16: 2022, 17: 2025}
+
+
+def without_codepage(sql_text: str) -> str:
+    """Remove ``CODEPAGE`` from BULK INSERT options.
+
+    SQL Server for Linux refuses the option; SQL Server 2025 for Linux reads
+    the UTF-8 files correctly without it.
+    """
+    return _CODEPAGE_RE.sub("", sql_text)
+
+
+def check_linux_server(version: str, major: int | None) -> bool:
+    """Return True for SQL Server for Linux; refuse versions that garble text.
+
+    ``version`` is ``@@VERSION``, ``major`` the product major version. SQL Server
+    2017, 2019 and 2022 for Linux reject ``CODEPAGE`` and, without it, read the
+    UTF-8 files' accents and symbols (``é``, ``₹``) into NVARCHAR columns wrongly.
+    """
+    if not _LINUX_RE.search(version or ""):
+        return False
+    if major is not None and major < 17:
+        release = _RELEASE_YEARS.get(major, f"version {major}")
+        raise SqlServerImportError(
+            f"SQL Server {release} for Linux cannot read the dataset's UTF-8 files into "
+            "NVARCHAR columns: names with accents or symbols such as ₹ would load garbled. "
+            "Use SQL Server 2025 for Linux (container image "
+            "mcr.microsoft.com/mssql/server:2025-latest), or SQL Server on Windows."
+        )
+    return True
+
+
 def _execute_load_with_progress(
     cursor,
     sql_file: Path,
@@ -582,6 +618,7 @@ def _execute_load_with_progress(
     load_workers: int = 1,
     run_dir: Path | None = None,
     server_data_path: str | None = None,
+    linux: bool = False,
 ) -> None:
     """Execute a load script with a live spinner, aggregating per table.
 
@@ -596,6 +633,7 @@ def _execute_load_with_progress(
 
     ``run_dir`` is the dataset whose files are loaded and ``server_data_path``
     the same folder as the server sees it; see ``rebase_load_paths``.
+    ``linux`` leaves out ``CODEPAGE``, which SQL Server for Linux refuses.
     """
     time = _time
     threading = _threading
@@ -603,6 +641,8 @@ def _execute_load_with_progress(
     sql_text = _read_sql_text(sql_file)
     if run_dir is not None:
         sql_text = rebase_load_paths(sql_text, run_dir, server_data_path)
+    if linux:
+        sql_text = without_codepage(sql_text)
     statements = _split_load_statements(sql_text)
 
     if not statements:
@@ -1142,6 +1182,13 @@ def import_sql_server(
             _try_disable_query_timeout(conn)
             cursor = conn.cursor()
 
+            version, major = cursor.execute(
+                "SELECT @@VERSION, CAST(SERVERPROPERTY('ProductMajorVersion') AS int)"
+            ).fetchone()
+            linux = check_linux_server(version, major)
+            if linux:
+                _log("INFO", "  Platform: Linux (loading UTF-8 without CODEPAGE)")
+
             db_existed = database_exists(cursor, database)
             if db_existed:
                 raise SqlServerImportError(
@@ -1280,6 +1327,7 @@ def import_sql_server(
                         load_workers=file_workers,
                         run_dir=run_dir,
                         server_data_path=server_data_path,
+                        linux=linux,
                     )
                     # Release any outer-cursor work between load files.
                     conn.commit()
