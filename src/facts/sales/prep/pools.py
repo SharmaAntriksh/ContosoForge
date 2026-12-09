@@ -86,6 +86,7 @@ class CustomerPool:
     customer_first_eff_start_by_key: Optional[np.ndarray]
     customer_last_eff_end_by_key: Optional[np.ndarray]
     customer_loyalty_tier_by_key: Optional[np.ndarray]
+    customer_end_day_by_any_key: Optional[np.ndarray]   # every version; epoch day, max = open
     customer_income_score_by_key: Optional[np.ndarray]
     customer_is_organization_by_key: Optional[np.ndarray]
     customer_org_scale_score_by_key: Optional[np.ndarray]
@@ -108,6 +109,7 @@ class ProductPool:
     shopping: ProductShopping
     product_target_gender: Optional[np.ndarray]   # 0 anyone, 1 male, 2 female
     product_delivery_kind: Optional[np.ndarray]   # 0 normal, 1 too large to take along, 2 download
+    product_is_download_by_key: Optional[np.ndarray]   # int8 by ProductKey, every version
     product_popularity: Optional[np.ndarray]
     product_seasonality: Optional[np.ndarray]
     product_return_risk_by_key: Optional[np.ndarray]

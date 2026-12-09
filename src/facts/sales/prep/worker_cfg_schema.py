@@ -41,6 +41,7 @@ class SalesWorkerCfg(TypedDict, total=False):
     product_defect_risk_by_key: Optional[np.ndarray]
     product_target_gender: Optional[np.ndarray]
     product_delivery_kind: Optional[np.ndarray]
+    product_is_download_by_key: Optional[np.ndarray]
     product_subcat_pos: np.ndarray
     product_base_weight: np.ndarray
     product_extra_units: np.ndarray
@@ -104,6 +105,7 @@ class SalesWorkerCfg(TypedDict, total=False):
     customer_first_eff_start_by_key: Optional[np.ndarray]
     customer_last_eff_end_by_key: Optional[np.ndarray]
     customer_loyalty_tier_by_key: Optional[np.ndarray]
+    customer_end_day_by_any_key: Optional[np.ndarray]
     customer_gender_code_by_key: np.ndarray
     customer_digital_access_by_key: Optional[np.ndarray]
     digital_access_shares: Tuple[float, float]
@@ -247,6 +249,7 @@ SHARED_FIELDS: List[str] = [
     "customer_first_eff_start_by_key",
     "customer_last_eff_end_by_key",
     "customer_loyalty_tier_by_key",
+    "customer_end_day_by_any_key",
     "customer_income_score_by_key",
     "customer_is_organization_by_key",
     "customer_org_scale_score_by_key",
@@ -259,6 +262,7 @@ SHARED_FIELDS: List[str] = [
     "customer_digital_access_by_key",
     "product_target_gender",
     "product_delivery_kind",
+    "product_is_download_by_key",
     "product_subcat_pos",
     "product_base_weight",
     "product_extra_units",

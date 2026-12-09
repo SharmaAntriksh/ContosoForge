@@ -164,7 +164,8 @@ def _friction_delivery_offset(n, has_orders, order_ids_int, line_numbers,
 def compute_dates(n, product_keys, order_ids_int, order_dates,
                    *, channel_keys=None, channel_fulfillment_days=None,
                    unique_orders=None, inv_idx=None,
-                   line_numbers=None, fulfillment_cfg=None, handed_over=None):
+                   line_numbers=None, fulfillment_cfg=None, handed_over=None,
+                   data_end=None):
     """
     Compute due dates, delivery dates, delivery status, and order delay flag.
 
@@ -184,6 +185,9 @@ def compute_dates(n, product_keys, order_ids_int, order_dates,
     - fulfillment_cfg enabled → friction-driven early/on-time/delayed bucketing
       with an explicit named delay-magnitude distribution. When absent/disabled,
       deliveries arrive on the due date (no early/late variation).
+    - data_end (last day of the data) → lines that arrive after it and are not
+      yet due on that day are "In Transit" and not delayed; lines already past
+      their due date stay "Delayed". DeliveryDate keeps the planned arrival.
 
     Returns dict of numpy arrays:
       due_date: datetime64[D]
@@ -281,13 +285,20 @@ def compute_dates(n, product_keys, order_ids_int, order_dates,
     codes = np.zeros(n, dtype=np.int32)
     codes[effective_offset < 0] = 1
     codes[effective_offset > 0] = 2
-    labels = np.array(["On Time", "Early Delivery", "Delayed"], dtype="U15")
+    delayed_line = effective_offset > 0
+    if data_end is not None:
+        end_day = np.datetime64(data_end, "D")
+        # A line due after the last day is under way, not late. One already
+        # overdue on that day stays Delayed, as IsOrderDelayed says.
+        not_yet_due = due_date > end_day
+        codes[(delivery_date > end_day) & not_yet_due] = 3
+        delayed_line &= ~not_yet_due
+    labels = np.array(["On Time", "Early Delivery", "Delayed", "In Transit"], dtype="U15")
     delivery_status = labels[codes]
 
     # ------------------------------------------------------------
     # Order delayed flag (order-level coherence when has order ids)
     # ------------------------------------------------------------
-    delayed_line = effective_offset > 0
 
     if has_orders:
         # Any delayed line → order delayed

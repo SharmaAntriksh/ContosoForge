@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import glob
 import os
 from dataclasses import dataclass
 from pathlib import Path
@@ -202,6 +203,34 @@ class OutputPaths:
 
         if self.file_format == "deltaparquet":
             os.makedirs(self.delta_parts_dir(table), exist_ok=True)
+
+    def remove_stale_outputs(self, table: str) -> None:
+        """Delete chunk files an earlier run left for *table*.
+
+        Assembly and packaging pick up every chunk file in the table's folder,
+        so a chunk left by an interrupted run would ship as duplicate rows. A
+        file that cannot be removed stops the run instead.
+        """
+        spec = self.spec(table)
+        out_dir = self.table_out_dir(table)
+        stale = []
+        for ext in ("csv", "parquet"):
+            stale += glob.glob(os.path.join(out_dir, f"{spec.chunk_prefix}*.{ext}"))
+        merged = self.merged_path(table)
+        if os.path.dirname(os.path.abspath(merged)) == os.path.abspath(out_dir):
+            stale.append(merged)
+        if self.file_format == "deltaparquet":
+            stale += glob.glob(os.path.join(self.delta_parts_dir(table), "delta_part_*.parquet"))
+        for path in stale:
+            if not os.path.isfile(path):
+                continue
+            try:
+                os.remove(path)
+            except OSError as exc:
+                raise SalesError(
+                    f"Cannot remove {path} left by an earlier run: {exc}. "
+                    "Close any program using it, or delete it, and run again."
+                ) from exc
 
 
 def build_output_paths_from_sales_cfg(sales_cfg) -> OutputPaths:

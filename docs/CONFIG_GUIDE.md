@@ -90,7 +90,7 @@ Sales return fact table. Generates return events linked to original sales orders
 | Key | Description | Example |
 |-----|-------------|---------|
 | `returns.enabled` | Master toggle. When `false`, no returns are generated. | `true` |
-| `returns.return_rate` | Fraction of sales rows that generate a return event. 0.08 = 8% of sales are returned. | `0.08` |
+| `returns.return_rate` | Fraction of sales rows that generate a return event. 0.08 = 8% of sales are returned. Online orders come back more often than store purchases, and downloads rarely; see [MODELS_GUIDE.md](MODELS_GUIDE.md#returns). | `0.08` |
 | `returns.min_days_after_sale` | Minimum days between sale date and return date. | `1` |
 | `returns.max_days_after_sale` | Maximum days between sale date and return date. The Date dimension must cover the resulting event through `dates.post_sale_tail_days`. | `60` |
 

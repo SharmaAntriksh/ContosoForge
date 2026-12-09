@@ -21,7 +21,7 @@ against the part that owns them instead of following them.
 | ✅ | 6 | [Dates, currency, promotions and lookups](#part-6-dates-currency-promotions-and-lookups) | Dimensions | 3,600 |
 | ✅ | 7 | [Sales: planning](#part-7-sales-planning) | Facts | 4,600 |
 | ✅ | 8 | [Sales: building the rows](#part-8-sales-building-the-rows) | Facts | 7,600 |
-| | 9 | [Sales: workers, returns and writing](#part-9-sales-workers-returns-and-writing) | Facts | 5,400 |
+| ✅ | 9 | [Sales: workers, returns and writing](#part-9-sales-workers-returns-and-writing) | Facts | 5,400 |
 | ✅ | 10 | [Budget, inventory, wishlists and complaints](#part-10-budget-inventory-wishlists-and-complaints) | Facts | 6,000 |
 | ✅ | 11 | [Packaging, Power BI and quality report](#part-11-packaging-power-bi-and-quality-report) | Output | 4,700 |
 | ✅ | 12 | [SQL scripts and database import](#part-12-sql-scripts-and-database-import) | Output | 6,500 |

@@ -909,6 +909,7 @@ def init_sales_worker(worker_cfg: SalesWorkerCfg) -> None:
             # clamps OrderDate backward inside a customer's churn day.
             "customer_last_eff_end_by_key": worker_cfg.get("customer_last_eff_end_by_key"),
             "customer_loyalty_tier_by_key": worker_cfg.get("customer_loyalty_tier_by_key"),
+            "customer_end_day_by_any_key": worker_cfg.get("customer_end_day_by_any_key"),
             "customer_income_score_by_key": customer_income_score_by_key,
             "customer_is_organization_by_key": customer_is_organization_by_key,
             "customer_org_scale_score_by_key": customer_org_scale_score_by_key,
@@ -977,6 +978,7 @@ def init_sales_worker(worker_cfg: SalesWorkerCfg) -> None:
             "product_popularity": worker_cfg.get("product_popularity"),
             "product_seasonality": worker_cfg.get("product_seasonality"),
             "product_return_risk_by_key": worker_cfg.get("product_return_risk_by_key"),
+            "product_is_download_by_key": worker_cfg.get("product_is_download_by_key"),
             "product_defect_risk_by_key": worker_cfg.get("product_defect_risk_by_key"),
             "product_category_key": worker_cfg.get("product_category_key"),
 

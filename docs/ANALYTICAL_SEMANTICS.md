@@ -78,6 +78,11 @@ runs, not a currency-correct measure.
 - `OrderDate` defines sale cohorts. `DueDate` and `DeliveryDate` measure line
   fulfillment. A line is late when `DeliveryDate > DueDate`. `IsOrderDelayed`
   marks an entire order when any line was late.
+- `DeliveryStatus` is the state on the last day of the data. A line that
+  arrives after it and is not yet due on that day is `In Transit`: its
+  `DeliveryDate` is the planned arrival, and it is not late in
+  `IsOrderDelayed`. A line already past its due date on that day is `Delayed`.
+  Leave `In Transit` lines out of delivery times and on-time shares.
 - `DueDate = OrderDate` marks exactly the lines handed over at once: purchases
   in a store or at a kiosk, except large items delivered to the home, and
   downloads. Shipped lines arrive at least one day after the order, so
@@ -87,6 +92,14 @@ runs, not a currency-correct measure.
   `Damaged in shipping` requires that the line was shipped, and is independent of
   lateness. When none of the configured
   reasons with positive weight is eligible for a line, the reason is `Other`.
+  A line returned on several days keeps one reason for all of its events.
+- Returns follow how the item was bought. Lines ordered online, in the app, on
+  a marketplace or through social media come back about twice as often as
+  lines bought in a store, company orders about half as often, and downloads
+  rarely. Orders from 15 November to 24 December come back more often, and most
+  of their returns arrive after Christmas, so January has the most returns.
+- No return is dated after the customer's `CustomerEndDate`, or on or after the
+  `ClosingDate` of the store where the line was sold.
 - `ReturnDate` defines return-event activity and can extend beyond the final
   sales date. Cohort measures follow the selected sold lines to their later
   events under an explicit observation cutoff. Recent cohorts can have less
@@ -95,16 +108,17 @@ runs, not a currency-correct measure.
   after the last sales date (inside the Date dimension's post-sale tail). A
   sale-month cohort is **mature** when the as-of date is at least *L* days past
   the cohort's last day, where *L* is the longest return lag,
-  `max(ReturnDate − OrderDate)`, in the dataset: 87 days at seed 42 with the
+  `max(ReturnDate − OrderDate)`, in the dataset: 86 days at seed 42 with the
   checked-in configuration. The generator places a return at most
   `returns.max_days_after_sale` + (`max_splits` − 1) × `split_max_gap` days after
   `DeliveryDate` (60 + 2 × 20 = 100 with the checked-in files; the last two
-  settings are in the `models.yaml` returns block), so re-derive *L*
-  when those settings change. Compare return rates with thresholds on mature
-  cohorts only, and show immature cohorts separately. At seed 42 (end date
-  2025-12-31), 1.6% of return events fall after the end date (lag median 18
-  days); as of 2025-12-31 the December 2025 cohort shows a 3.4% unit return
-  rate against an eventual 8.0%, and November 7.5% against 7.9%.
+  settings are in the `models.yaml` returns block). Gift returns of orders from
+  15 November to 24 December stay within the same limit. Re-derive *L* when
+  those settings change. Compare return rates with thresholds on mature cohorts
+  only, and show immature cohorts separately. At seed 42 (end date 2025-12-31),
+  3.0% of return events fall after the end date (lag median 20 days); as of
+  2025-12-31 the December 2025 cohort shows a 2.7% unit return rate against an
+  eventual 9.2%, and November 6.6% against 8.8%.
 
 | Measure | Calculation |
 |---|---|
@@ -501,7 +515,7 @@ seeds 1–12 in `docs/realism/results/sensitivity_matrix.jsonl`.
 | Discount rate (lowest–highest year) | 5.4% (5.1–5.7%) | 5.2% (4.9–5.7%) |
 | Lines over the discount cap, lowest category | 0% (Clothing & Apparel, cap 0.40) | |
 | Lines over the discount cap, highest category | 6.8% (Food & Beverage) | |
-| Subcategories over the return threshold, full period (per sale year) | 18 of 85 (17–21) | |
+| Subcategories over the return threshold, full period (per sale year) | 26 of 85 (26–33) | |
 | Subcategories meeting the assortment target | 38 of 85 | |
 | Stocked subcategories over the coverage target, December 2021 → 2025 | 48/71, 49/79, 42/73, 44/80, 39/76 | |
 | Sold products past their clearance threshold at 2025-12-31 | 32% | 32% (32–33%) |

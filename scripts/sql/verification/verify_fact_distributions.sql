@@ -362,7 +362,8 @@ BEGIN
     FROM Sales
     GROUP BY DeliveryStatus
     ORDER BY LineItems DESC;
-    -- EXPECTED: mostly "Delivered", small % "Pending"/"In Transit"/"Cancelled"
+    -- EXPECTED: mostly "On Time", a few % "Early Delivery" and "Delayed",
+    -- and "In Transit" only for lines due after the last order date
 END
 ELSE IF @has_header = 1
 BEGIN
@@ -373,7 +374,8 @@ BEGIN
     FROM OrderDetail
     GROUP BY DeliveryStatus
     ORDER BY LineItems DESC;
-    -- EXPECTED: mostly "Delivered", small % "Pending"/"In Transit"/"Cancelled"
+    -- EXPECTED: mostly "On Time", a few % "Early Delivery" and "Delayed",
+    -- and "In Transit" only for lines due after the last order date
 END
 
 -- 5b. Delayed orders should be a minority

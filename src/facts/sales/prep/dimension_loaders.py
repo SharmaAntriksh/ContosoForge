@@ -185,6 +185,20 @@ def _load_customers(
         customer_loyalty_tier_by_key = np.zeros(int(_all_keys.max()) + 1, dtype=np.int32)
         customer_loyalty_tier_by_key[_all_keys] = _as_np(cust_df_full["LoyaltyTierKey"], np.int32)
 
+    # End day per CustomerKey for every version (epoch day; max = still a customer).
+    # Returns dated after it are dropped: the customer kept the item.
+    customer_end_day_by_any_key = None
+    if "CustomerEndDate" in cust_df_full.columns:
+        _all_keys = _as_np(cust_df_full["CustomerKey"], np.int32)
+        _end_any = pd.to_datetime(cust_df_full["CustomerEndDate"], errors="coerce")
+        customer_end_day_by_any_key = np.full(
+            int(_all_keys.max()) + 1, np.iinfo(np.int64).max, dtype=np.int64,
+        )
+        _has_end_any = _end_any.notna().to_numpy()
+        customer_end_day_by_any_key[_all_keys[_has_end_any]] = (
+            _end_any[_has_end_any].values.astype("datetime64[D]").astype(np.int64)
+        )
+
     # Free the full DataFrame — cust_df now holds the filtered pool
     del cust_df_full
 
@@ -426,6 +440,7 @@ def _load_customers(
         customer_first_eff_start_by_key=customer_first_eff_start_by_key,
         customer_last_eff_end_by_key=customer_last_eff_end_by_key,
         customer_loyalty_tier_by_key=customer_loyalty_tier_by_key,
+        customer_end_day_by_any_key=customer_end_day_by_any_key,
         customer_income_score_by_key=customer_income_score_by_key,
         customer_is_organization_by_key=customer_is_organization_by_key,
         customer_org_scale_score_by_key=customer_org_scale_score_by_key,
@@ -637,6 +652,7 @@ def _load_products(
     product_seasonality = None
     product_target_gender = None
     product_delivery_kind = None
+    product_is_download_by_key = None
     product_return_risk_by_key = None
     product_defect_risk_by_key = None
 
@@ -698,6 +714,12 @@ def _load_products(
                     _ship.isin(HOME_DELIVERY_SHIPPING_CLASSES), 1,
                     np.where(_ship.eq(DOWNLOAD_SHIPPING_CLASS), 2, 0),
                 ).astype(np.int8)
+                # Every ProductKey, old versions included: downloads are rarely returned.
+                _pp_keys = _pp_df["ProductKey"].to_numpy(dtype=np.int64)
+                product_is_download_by_key = np.zeros(int(_pp_keys.max()) + 1, dtype=np.int8)
+                product_is_download_by_key[_pp_keys] = (
+                    _pp_df["ShippingClass"].eq(DOWNLOAD_SHIPPING_CLASS).to_numpy(dtype=np.int8)
+                )
             shopping = _shopping()
 
             # ProductProfile risk fields are meaningful as relative signals, not
@@ -822,6 +844,7 @@ def _load_products(
         shopping=shopping,
         product_target_gender=product_target_gender,
         product_delivery_kind=product_delivery_kind,
+        product_is_download_by_key=product_is_download_by_key,
         product_popularity=product_popularity,
         product_seasonality=product_seasonality,
         product_return_risk_by_key=product_return_risk_by_key,

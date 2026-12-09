@@ -1330,6 +1330,11 @@ def build_chunk_table(
                 None if State.product_delivery_kind is None
                 else np.asarray(State.product_delivery_kind)[prod_idx],
             ),
+            # Status as on the last day of the data.
+            data_end=(
+                None if State.date_pool is None
+                else np.asarray(State.date_pool).astype("datetime64[D]").max()
+            ),
         )
         
         # --------------------------------------------------------

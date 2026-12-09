@@ -258,6 +258,9 @@ def _maybe_build_returns(
         product_defect_risk_by_key=getattr(
             State, "product_defect_risk_by_key", None,
         ),
+        product_is_download_by_key=getattr(State, "product_is_download_by_key", None),
+        customer_end_day_by_key=getattr(State, "customer_end_day_by_any_key", None),
+        store_close_day_by_key=getattr(State, "store_close_day", None),
     )
 
 

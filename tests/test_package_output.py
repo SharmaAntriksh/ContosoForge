@@ -19,6 +19,7 @@ tests (a few seconds each).
 """
 from __future__ import annotations
 
+import shutil
 from pathlib import Path
 
 import pytest
@@ -118,6 +119,26 @@ class TestParquetPackaging:
         chunks = list(sales_dir.glob("sales_chunk*.parquet"))
         assert chunks, f"no unmerged sales chunks packaged under {sales_dir}"
         assert _is_sales_parquet(chunks[0])
+
+
+    def test_chunks_left_by_an_earlier_run_are_not_shipped(self, dims_dir, tmp_path):
+        """A chunk an interrupted run left in scratch must not double the rows."""
+        first = _run(dims_dir, tmp_path / "a", fmt="parquet", sales_output="sales")
+        rows = pq.read_metadata(first / "sales.parquet").num_rows
+
+        work = tmp_path / "b"
+        scratch, final = work / "scratch", work / "final"
+        leftover = scratch / "parquet" / "sales"
+        leftover.mkdir(parents=True)
+        final.mkdir(parents=True)
+        shutil.copy(first / "sales.parquet", leftover / "sales_chunk0099.parquet")
+        cfg = _make_cfg(dims_dir, scratch, final, fmt="parquet")
+        cfg["packaging"] = {"reset_scratch_fact_out": False, "clean_scratch_fact_out": False}
+        sales_gen.run_pipeline_stage(work, cfg, only="sales")
+
+        assert not (leftover / "sales_chunk0099.parquet").exists()
+        packaged = _packaged_facts_dir(final) / "sales.parquet"
+        assert pq.read_metadata(packaged).num_rows == rows
 
 
 class TestCSVPackaging:

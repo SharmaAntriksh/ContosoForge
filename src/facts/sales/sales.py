@@ -649,6 +649,7 @@ def generate_sales_fact(
 
     for t in tables:
         output_paths.ensure_dirs(t)
+        output_paths.remove_stale_outputs(t)
 
     def _empty_manifest() -> SalesRunManifest:
         """Build an empty manifest for early-exit paths."""

@@ -142,6 +142,7 @@ class State:
     customer_last_eff_end_by_key = None     # dense key -> exact end epoch day; max=open
     customer_new_promo_end_by_key = None    # dense key -> exact promotion deadline
     customer_loyalty_tier_by_key = None     # dense key -> LoyaltyTierKey (0=unknown)
+    customer_end_day_by_any_key = None      # every version's key -> end epoch day; max=open
     customer_gender_code_by_key = None       # dense key -> 0 neutral, 1 male, 2 female
     customer_digital_access_by_key = None    # dense key -> bit 1 online account, bit 2 app
     digital_access_shares = (1.0, 1.0)       # share of customers with an account, with the app
@@ -337,6 +338,7 @@ class State:
     product_popularity = None
     product_seasonality = None
     product_return_risk_by_key = None
+    product_is_download_by_key = None   # int8 by ProductKey (every version): 1 = download
     product_defect_risk_by_key = None
     promo_salience_all = None
     _channel_to_elig_group = None

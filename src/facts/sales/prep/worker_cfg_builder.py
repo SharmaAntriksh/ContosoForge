@@ -21,6 +21,14 @@ from src.utils.config_helpers import (
     int_or as _int_or,
     str_or as _str_or,
 )
+from src.defaults import (
+    RETURN_GIFT_SHARE,
+    RETURN_GIFT_SPREAD_DAYS,
+    RETURN_HOLIDAY_ORDER_WINDOW,
+    RETURN_HOLIDAY_RATE_FACTOR,
+    RETURN_RATE_BY_CHANNEL,
+    RETURN_RATE_DOWNLOAD_FACTOR,
+)
 from src.utils.logging_utils import debug, info
 
 from .dimension_loaders import _build_promo_rules, _compute_promo_salience
@@ -109,6 +117,12 @@ def build_returns_policy(
         product_defect_reason_strength=(
             float(_risk.get("defect_reason_strength", 1.0)) if _risk_on else 0.0
         ),
+        channel_rate_factors=tuple(RETURN_RATE_BY_CHANNEL),
+        download_rate_factor=float(RETURN_RATE_DOWNLOAD_FACTOR),
+        holiday_rate_factor=float(RETURN_HOLIDAY_RATE_FACTOR),
+        gift_share=float(RETURN_GIFT_SHARE),
+        gift_spread_days=int(RETURN_GIFT_SPREAD_DAYS),
+        holiday_order_window=RETURN_HOLIDAY_ORDER_WINDOW,
     )
 
 
@@ -211,6 +225,7 @@ def _build_worker_cfg(
         customer_first_eff_start_by_key=cust.customer_first_eff_start_by_key,
         customer_last_eff_end_by_key=cust.customer_last_eff_end_by_key,
         customer_loyalty_tier_by_key=cust.customer_loyalty_tier_by_key,
+        customer_end_day_by_any_key=cust.customer_end_day_by_any_key,
         customer_gender_code_by_key=cust.customer_gender_code_by_key,
         customer_digital_access_by_key=cust.customer_digital_access_by_key,
         digital_access_shares=cust.digital_access_shares,
@@ -285,6 +300,7 @@ def _build_worker_cfg(
         product_defect_risk_by_key=prod.product_defect_risk_by_key,
         product_target_gender=prod.product_target_gender,
         product_delivery_kind=prod.product_delivery_kind,
+        product_is_download_by_key=prod.product_is_download_by_key,
         product_subcat_pos=prod.shopping.product_subcat_pos,
         product_base_weight=prod.shopping.product_base_weight,
         product_extra_units=prod.shopping.product_extra_units,

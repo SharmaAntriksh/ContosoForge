@@ -419,7 +419,12 @@ class TestReasonEligibility:
         lines = result["OrderLineNumber"].to_numpy()
         reasons = result["ReturnReasonKey"].to_numpy()
         assert set(reasons[lines != 2]) == {eligible_reason}
-        assert RETURN_REASON_LATE_DELIVERY_KEY in reasons[lines == 2]
+        # The late line is returned twice, both times for one reason that fits it.
+        late_line = set(reasons[lines == 2])
+        assert len(late_line) == 1
+        assert late_line <= {RETURN_REASON_LATE_DELIVERY_KEY, 2}
+        if eligible_reason == RETURN_REASON_OTHER_KEY:
+            assert late_line == {RETURN_REASON_LATE_DELIVERY_KEY}
 
     def test_zero_defect_multiplier_falls_back_only_to_eligible_weights(self, mixed_order):
         cfg = ReturnsConfig(

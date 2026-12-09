@@ -1705,6 +1705,41 @@ if abs(float(_rr_weights.sum()) - 1.0) > 1e-6:
     )
 del _rr_weights
 
+# Relative chance that a line is returned, by ChannelKey (index = key; 0 unknown).
+# Items bought online come back about twice as often as items bought in a store,
+# companies return little. The mix is rescaled so that returns.return_rate stays
+# the share of all lines returned.
+#                                 ? Store Onl  Mkt  B2B  Call Web  App  Soc  Part Kiosk
+RETURN_RATE_BY_CHANNEL: Tuple[float, ...] = (1.0, 1.0, 2.0, 2.0, 0.6, 1.5, 2.0, 2.0, 2.3, 1.0, 1.0)
+# Downloads can rarely be returned once they have been delivered.
+RETURN_RATE_DOWNLOAD_FACTOR: float = 0.15
+# Orders placed from 15 November to 24 December include gifts: they are returned
+# a little more often, and this share of their returns waits until after
+# Christmas, from 26 December over the next RETURN_GIFT_SPREAD_DAYS days.
+RETURN_HOLIDAY_ORDER_WINDOW: Tuple[Tuple[int, int], Tuple[int, int]] = ((11, 15), (12, 24))
+RETURN_HOLIDAY_RATE_FACTOR: float = 1.3
+RETURN_GIFT_SHARE: float = 0.6
+RETURN_GIFT_SPREAD_DAYS: int = 24
+
+for _name, _vals in (
+    ("RETURN_RATE_BY_CHANNEL", RETURN_RATE_BY_CHANNEL),
+    ("RETURN_RATE_DOWNLOAD_FACTOR", (RETURN_RATE_DOWNLOAD_FACTOR,)),
+    ("RETURN_HOLIDAY_RATE_FACTOR", (RETURN_HOLIDAY_RATE_FACTOR,)),
+):
+    if not all(np.isfinite(v) and v > 0 for v in _vals):
+        raise ValidationError(f"defaults.{_name} must hold positive numbers, got {_vals}")
+(_hw_m0, _hw_d0), (_hw_m1, _hw_d1) = RETURN_HOLIDAY_ORDER_WINDOW
+if not (1 <= _hw_m0 <= 12 and 1 <= _hw_m1 <= 12 and 1 <= _hw_d0 <= 31 and 1 <= _hw_d1 <= 31
+        and (_hw_m0, _hw_d0) <= (_hw_m1, _hw_d1) and _hw_m1 == 12 and _hw_d1 <= 25):
+    raise ValidationError(
+        "defaults.RETURN_HOLIDAY_ORDER_WINDOW must run from a (month, day) to a later "
+        f"(month, day) in December up to the 25th of one year, got {RETURN_HOLIDAY_ORDER_WINDOW}"
+    )
+del _hw_m0, _hw_d0, _hw_m1, _hw_d1
+if not 0.0 <= RETURN_GIFT_SHARE <= 1.0 or RETURN_GIFT_SPREAD_DAYS < 1:
+    raise ValidationError("defaults.RETURN_GIFT_SHARE must lie in [0, 1] and RETURN_GIFT_SPREAD_DAYS be >= 1")
+del _name, _vals
+
 
 # =================================================================
 #  PRODUCT TAXONOMY POLICY — descriptive planning attributes appended to

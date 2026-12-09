@@ -295,13 +295,21 @@ The shares below are shares of shipped lines. With the default settings, 5% of a
 
 Controls the return reason distribution, timing, and quantity behavior. The overall return rate is set in `config.yaml` (`returns.return_rate`); this section controls the *characteristics* of those returns.
 
+Some rules are fixed in `src/defaults.py` and keep the overall rate unchanged:
+
+- Lines ordered online, in the app, on a marketplace or through social media come back about twice as often as lines bought in a store or at a kiosk; call-center orders 1.5 times as often, and company (B2B) orders about half as often (`RETURN_RATE_BY_CHANNEL`).
+- Downloads come back about a seventh as often as other products (`RETURN_RATE_DOWNLOAD_FACTOR`).
+- Orders placed from 15 November to 24 December are returned 1.3 times as often, and 60% of their returns wait until after Christmas, from 26 December over the next 24 days (`RETURN_HOLIDAY_*`, `RETURN_GIFT_*`), but never later than `returns.max_days_after_sale` after delivery. January has the most returns of the year.
+- The share of lines returned stays `returns.return_rate`, also when a high rate gives some lines a chance of 100%.
+- No return is dated after the customer's `CustomerEndDate` or on or after the `ClosingDate` of the store of the sale; such returns are left out.
+
 | Key | Description | Example |
 |-----|-------------|---------|
 | `returns.enabled` | Master toggle for the returns model. When `false`, returns use default reason distribution. | `true` |
 
 ### Reasons
 
-A weighted list of return reasons. Each return event picks one reason based on the weights. Weights must sum to 1.0. Labels and categories are defined in `defaults.py` — only the `key` and `weight` are set here.
+A weighted list of return reasons. Each returned line picks one reason based on the weights; when the line comes back over several days, every event keeps that reason. Weights must sum to 1.0. Labels and categories are defined in `defaults.py` — only the `key` and `weight` are set here.
 
 ```yaml
 returns.reasons:
