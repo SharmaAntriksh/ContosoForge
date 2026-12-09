@@ -105,19 +105,19 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--only",
         choices=["dimensions", "sales"],
-        help="Run only a specific pipeline",
+        help="Run only a specific pipeline (sales needs dimensions built with the same settings)",
     )
 
     parser.add_argument(
         "--clean",
         action="store_true",
-        help="Delete FINAL output folders before running",
+        help="Delete earlier FINAL outputs once this run has succeeded",
     )
 
     parser.add_argument(
         "--dry-run",
         action="store_true",
-        help="Print resolved configuration and exit",
+        help="Check all settings, print the resolved configuration and exit",
     )
 
     parser.add_argument(

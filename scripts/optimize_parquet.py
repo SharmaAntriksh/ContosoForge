@@ -3,6 +3,18 @@
 Applies per-table type downcasting, row-group sorting, dictionary encoding,
 and configurable compression to reduce file size and improve query performance.
 
+Every value is kept exactly: integers are narrowed only when they fit, and a
+float column is stored as float32 only when every value survives the round
+trip (money such as 19.99 never does, so prices keep full precision).
+
+Delta Lake tables are skipped: their transaction log records each data file's
+size, so rewriting a file in place makes the table unreadable. Use
+scripts/optimize_delta.py for Delta output.
+
+Without --in-place, every parquet file of the dataset is written to the
+``optimized/`` subfolder (rewritten when smaller, copied otherwise), so that
+folder holds the complete data.
+
 Usage:
     python scripts/optimize_parquet.py <dataset_folder>
     python scripts/optimize_parquet.py <dataset_folder> --compression zstd --level 3
@@ -13,7 +25,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
-import os
+import shutil
 import sys
 import time
 from pathlib import Path
@@ -70,11 +82,11 @@ _INT_DOWNCASTS: dict[str, pa.DataType] = {
     "VariantIndex":         pa.int32(),
     "VersionNumber":        pa.int32(),
     "IsCurrent":            pa.bool_(),
-    # Employees
-    "StoreKey":             pa.int32(),
 }
 
-# ── Columns to convert from float64 → float32 ──
+# ── Candidate float64 columns for float32 ──
+# A column is narrowed only when every value in the file survives the round
+# trip exactly (see _lossless_float32_cols); otherwise it stays float64.
 _FLOAT32_COLS = {
     "NetPrice", "UnitCost", "ListPrice", "DiscountAmount",
     "ReturnNetPrice", "PeriodPrice",
@@ -83,6 +95,10 @@ _FLOAT32_COLS = {
     "CustomerLifetimeValue", "DistanceToNearestStoreKm", "CreditScore",
     "Latitude", "Longitude", "YearlyIncome",
 }
+
+# Files under this size are not rewritten (not worth the effort); without
+# --in-place they are copied unchanged into optimized/.
+_MIN_SIZE = 2 * 1024 * 1024
 
 # ── Per-table sort orders (improves compression via value clustering) ──
 # Tables not listed here get no sort.
@@ -139,9 +155,28 @@ def _apply_downcasts(table: pa.Table) -> pa.Table:
     return table
 
 
-def _apply_float32(table: pa.Table) -> pa.Table:
-    """Convert float64 columns to float32 where configured."""
-    for col_name in _FLOAT32_COLS:
+def _lossless_float32_cols(pf: pq.ParquetFile) -> set[str]:
+    """Candidate float64 columns whose every value is exactly representable as float32."""
+    names = [
+        f.name for f in pf.schema_arrow
+        if f.name in _FLOAT32_COLS and f.type == pa.float64()
+    ]
+    keep = set(names)
+    for i in range(pf.metadata.num_row_groups):
+        if not keep:
+            break
+        group = pf.read_row_group(i, columns=sorted(keep))
+        for name in list(keep):
+            col = group.column(name)
+            back = col.cast(pa.float32()).cast(pa.float64())
+            if not col.equals(back):
+                keep.discard(name)
+    return keep
+
+
+def _apply_float32(table: pa.Table, cols: set[str]) -> pa.Table:
+    """Convert the given float64 columns to float32 (callers pass lossless ones only)."""
+    for col_name in sorted(cols):
         if col_name not in table.schema.names:
             continue
         if table.schema.field(col_name).type != pa.float64():
@@ -193,6 +228,7 @@ def optimize_file(
     total_rows = pf.metadata.num_rows
     table_key = _table_key(input_path)
     sort_cols = _SORT_ORDERS.get(table_key, [])
+    float32_cols = _lossless_float32_cols(pf)
 
     write_args: dict = dict(
         compression=compression,
@@ -210,7 +246,7 @@ def optimize_file(
     for i in range(pf.metadata.num_row_groups):
         chunk = pf.read_row_group(i)
         chunk = _apply_downcasts(chunk)
-        chunk = _apply_float32(chunk)
+        chunk = _apply_float32(chunk, float32_cols)
 
         if buffer is not None:
             chunk = pa.concat_tables([buffer, chunk])
@@ -261,14 +297,37 @@ def optimize_dataset(
     dry_run: bool = False,
     in_place: bool = False,
 ):
-    """Optimize all parquet files in a dataset folder."""
-    parquet_files = sorted(
+    """Optimize all parquet files in a dataset folder.
+
+    Returns the number of files that belong to Delta tables and were skipped.
+    """
+    # A folder inside a Delta table (such as one partition) has no _delta_log
+    # below it, so look upwards as well.
+    resolved = dataset_dir.resolve()
+    owner = next((a for a in resolved.parents if (a / "_delta_log").is_dir()), None)
+    if owner is not None:
+        inside = sum(1 for _ in dataset_dir.rglob("*.parquet"))
+        print(f"{dataset_dir} is inside the Delta table {owner}: rewriting its "
+              f"{inside} file(s) would break the Delta log. Use scripts/optimize_delta.py.")
+        return inside
+
+    delta_roots = {d.parent for d in dataset_dir.rglob("_delta_log") if d.is_dir()}
+
+    def in_delta_table(path: Path) -> bool:
+        return any(root == path or root in path.parents for root in delta_roots)
+
+    candidates = sorted(
         p for p in dataset_dir.rglob("*.parquet")
         if "optimized" not in p.relative_to(dataset_dir).parts
     )
+    parquet_files = [p for p in candidates if not in_delta_table(p)]
+    delta_skipped = len(candidates) - len(parquet_files)
+    if delta_skipped:
+        print(f"Skipping {delta_skipped} file(s) in {len(delta_roots)} Delta table(s): "
+              "rewriting them would break the Delta log. Use scripts/optimize_delta.py.")
     if not parquet_files:
-        print(f"No parquet files found in {dataset_dir}")
-        return
+        print(f"No plain parquet files found in {dataset_dir}")
+        return delta_skipped
 
     print(f"Dataset: {dataset_dir.name}")
     print(f"Files:   {len(parquet_files)}")
@@ -284,21 +343,23 @@ def optimize_dataset(
             size_mb = p.stat().st_size / 1e6
             print(f"  {rel}  ({meta.num_rows:,} rows, {size_mb:.1f} MB)")
         print("\n(dry run — no files modified)")
-        return
+        return delta_skipped
 
     total_original = 0
     total_new = 0
     t_start = time.perf_counter()
 
-    _MIN_SIZE = 2 * 1024 * 1024  # skip files under 2 MB (not worth the effort)
     skipped = 0
     no_savings = []
 
+    optimized_dir = dataset_dir / "optimized"
     for p in parquet_files:
         rel = p.relative_to(dataset_dir)
         file_size = p.stat().st_size
         if file_size < _MIN_SIZE:
             skipped += 1
+            if not in_place:
+                _copy_unchanged(p, optimized_dir / rel)
             continue
         meta = pq.read_metadata(str(p))
 
@@ -319,7 +380,6 @@ def optimize_dataset(
                 tmp.unlink(missing_ok=True)
                 new = orig
         else:
-            optimized_dir = dataset_dir / "optimized"
             out_path = optimized_dir / rel
             out_path.parent.mkdir(parents=True, exist_ok=True)
             orig, new, file_elapsed = optimize_file(
@@ -330,7 +390,7 @@ def optimize_dataset(
                 label=file_label,
             )
             if new >= orig:
-                out_path.unlink(missing_ok=True)
+                _copy_unchanged(p, out_path)
                 new = orig
 
         # Clear progress line if file was large enough to show progress
@@ -353,13 +413,21 @@ def optimize_dataset(
     elapsed = time.perf_counter() - t_start
     pct_total = (1 - total_new / total_original) * 100 if total_original > 0 else 0
     if no_savings:
-        print(f"\nSkipped {len(no_savings)} file(s) with no savings: {', '.join(no_savings)}")
+        kept = "left unchanged" if in_place else "copied unchanged"
+        print(f"\n{len(no_savings)} file(s) had no savings and were {kept}: {', '.join(no_savings)}")
     if skipped:
         print(f"Skipped {skipped} file(s) under {_MIN_SIZE // (1024 * 1024)} MB")
     print(f"Total: {total_original/1e6:.1f} MB -> {total_new/1e6:.1f} MB ({pct_total:.1f}% smaller) in {elapsed:.1f}s")
 
     if not in_place:
-        print(f"Optimized files written to: {dataset_dir / 'optimized'}")
+        print(f"All {len(parquet_files)} parquet file(s) written to: {optimized_dir}")
+    return delta_skipped
+
+
+def _copy_unchanged(src: Path, dst: Path) -> None:
+    """Copy a file that was not rewritten, so the output folder stays complete."""
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(src, dst)
 
 
 def main():

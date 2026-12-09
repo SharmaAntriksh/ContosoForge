@@ -3,16 +3,18 @@
 # ---------------------------------------------------------
 from __future__ import annotations
 
+import json
 from collections import deque
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
-from src.exceptions import DimensionError
+from src.exceptions import ConfigError, DimensionError
 from src.utils.config_precedence import _is_random_mode
-from src.utils.logging_utils import info, stage
+from src.utils.logging_utils import info, stage, warn
 from src.versioning import delete_version
+from src.versioning.version_store import _compute_hash
 
 from src.dimensions.geography import run_geography
 from src.dimensions.customers import run_customers
@@ -26,6 +28,20 @@ from src.dimensions.employees import run_employees, run_employee_store_assignmen
 from src.dimensions.warehouses import run_warehouses
 from src.dimensions.dates import run_time_table
 from src.dimensions.return_reasons import run_return_reasons
+
+from src.dimensions.customers.generator import CUSTOMERS_SCHEMA_VERSION
+from src.dimensions.customers.subscriptions.runner import SUBSCRIPTIONS_SCHEMA_VERSION
+from src.dimensions.dates.runner import DATES_SCHEMA_VERSION
+from src.dimensions.employees.employee_store_assignments import ASSIGNMENTS_SCHEMA_VERSION
+from src.dimensions.employees.runner import EMPLOYEES_SCHEMA_VERSION
+from src.dimensions.exchange_rates.exchange_rates import EXCHANGE_RATES_SCHEMA_VERSION
+from src.dimensions.geography import GEOGRAPHY_SCHEMA_VERSION
+from src.dimensions.products.generator import PRODUCTS_SCHEMA_VERSION
+from src.dimensions.products.suppliers import SUPPLIERS_SCHEMA_VERSION
+from src.dimensions.products.taxonomy_policy import TAXONOMY_POLICY_VERSION
+from src.dimensions.promotions import PROMOTIONS_SCHEMA_VERSION
+from src.dimensions.stores.runner import STORES_SCHEMA_VERSION
+from src.dimensions.warehouses.runner import WAREHOUSES_SCHEMA_VERSION
 
 from src.dimensions.lookups import (
     run_sales_channels,
@@ -111,6 +127,9 @@ class DimensionSpec:
       - if provided, we monitor these files (all are monitored; changes indicate regen)
     force_also:
       - extra forced dims to include when this dim is forced (special-cases like products -> suppliers)
+    schema_version:
+      - version of the rules that build the table, the same as in its version key;
+        --only sales refuses tables built by other rules
     """
     name: str
     cfg_key: str
@@ -122,6 +141,7 @@ class DimensionSpec:
     outputs_any: Tuple[str, ...] = ()
     outputs_all: Tuple[str, ...] = ()
     force_also: Tuple[str, ...] = ()
+    schema_version: Any = 1  # a JSON value
     regenerated_from_return_key: Optional[str] = None  # e.g. "_regenerated" for products
 
 
@@ -131,6 +151,7 @@ DIM_SPECS: List[DimensionSpec] = [
         name="geography",
         cfg_key="geography",
         run_fn=run_geography,
+        schema_version=GEOGRAPHY_SCHEMA_VERSION,
         outputs_all=("geography.parquet",),
     ),
 
@@ -144,6 +165,7 @@ DIM_SPECS: List[DimensionSpec] = [
         name="customers",
         cfg_key="customers",
         run_fn=run_customers,
+        schema_version=CUSTOMERS_SCHEMA_VERSION,
         deps=("geography",),
         date_dependent=True,
         inject_global_dates=True,
@@ -155,6 +177,7 @@ DIM_SPECS: List[DimensionSpec] = [
         name="subscriptions",
         cfg_key="subscriptions",
         run_fn=run_subscriptions,
+        schema_version=SUBSCRIPTIONS_SCHEMA_VERSION,
         deps=("customers",),
         date_dependent=True,
         inject_global_dates=True,
@@ -167,6 +190,7 @@ DIM_SPECS: List[DimensionSpec] = [
         name="stores",
         cfg_key="stores",
         run_fn=run_stores,
+        schema_version=STORES_SCHEMA_VERSION,
         deps=("geography",),
         date_dependent=True,
         inject_global_dates=True,
@@ -180,6 +204,7 @@ DIM_SPECS: List[DimensionSpec] = [
         name="warehouses",
         cfg_key="warehouses",
         run_fn=run_warehouses,
+        schema_version=WAREHOUSES_SCHEMA_VERSION,
         deps=("stores", "geography"),
         outputs_all=("warehouses.parquet",),
     ),
@@ -189,6 +214,7 @@ DIM_SPECS: List[DimensionSpec] = [
         name="employees",
         cfg_key="employees",
         run_fn=run_employees,
+        schema_version=EMPLOYEES_SCHEMA_VERSION,
         deps=("stores", "warehouses"),
         date_dependent=True,
         inject_global_dates=True,
@@ -200,6 +226,7 @@ DIM_SPECS: List[DimensionSpec] = [
         name="employee_store_assignments",
         cfg_key="employee_store_assignments",
         run_fn=run_employee_store_assignments,
+        schema_version=ASSIGNMENTS_SCHEMA_VERSION,
         deps=("stores", "employees"),
         date_dependent=True,
         inject_global_dates=True,
@@ -211,9 +238,11 @@ DIM_SPECS: List[DimensionSpec] = [
         name="promotions",
         cfg_key="promotions",
         run_fn=run_promotions,
+        schema_version=PROMOTIONS_SCHEMA_VERSION,
         # Promotions are scoped to product categories, so they run after
-        # products and rebuild when products regenerate.
-        deps=("products",),
+        # products and rebuild when products regenerate. Holidays of one country
+        # need the countries of the dataset.
+        deps=("products", "geography"),
         date_dependent=True,
         inject_global_dates=True,
         outputs_all=("promotions.parquet",),
@@ -234,6 +263,7 @@ DIM_SPECS: List[DimensionSpec] = [
         name="suppliers",
         cfg_key="suppliers",
         run_fn=run_suppliers,
+        schema_version=SUPPLIERS_SCHEMA_VERSION,
         outputs_all=("suppliers.parquet",),
     ),
 
@@ -242,6 +272,7 @@ DIM_SPECS: List[DimensionSpec] = [
         name="products",
         cfg_key="products",
         run_fn=run_products,
+        schema_version=[PRODUCTS_SCHEMA_VERSION, TAXONOMY_POLICY_VERSION],
         deps=("suppliers",),
         force_also=("suppliers",),
         # The product cache keys on resolved dates. Explicit product rebuilds
@@ -255,6 +286,7 @@ DIM_SPECS: List[DimensionSpec] = [
         name="dates",
         cfg_key="dates",
         run_fn=run_dates,
+        schema_version=DATES_SCHEMA_VERSION,
         date_dependent=True,
         inject_global_dates=True,
         outputs_all=("dates.parquet",),
@@ -275,6 +307,7 @@ DIM_SPECS: List[DimensionSpec] = [
         name="exchange_rates",
         cfg_key="exchange_rates",
         run_fn=run_exchange_rates,
+        schema_version=EXCHANGE_RATES_SCHEMA_VERSION,
         deps=("dates", "currency"),
         date_dependent=True,
         inject_global_dates=True,
@@ -289,6 +322,126 @@ DIM_SPECS: List[DimensionSpec] = [
         outputs_all=("time.parquet",),
     ),
 ]
+
+
+# Names --regen-dimensions also accepts (the web UI sends these).
+_REGEN_ALIASES: Dict[str, Tuple[str, ...]] = {
+    "return_reasons": ("return_reason",),
+    "lookups": ("sales_channels", "loyalty_tiers", "customer_acquisition_channels"),
+}
+
+
+def resolve_regen_names(names: Optional[Iterable[str]]) -> Set[str]:
+    """Expand aliases in a --regen-dimensions list; unknown names are an error."""
+    known = {s.name for s in DIM_SPECS} | {"all"}
+    resolved: Set[str] = set()
+    unknown: List[str] = []
+    for name in names or ():
+        if name in known:
+            resolved.add(name)
+        elif name in _REGEN_ALIASES:
+            resolved.update(_REGEN_ALIASES[name])
+        else:
+            unknown.append(str(name))
+    if unknown:
+        raise ConfigError(
+            f"Unknown dimension(s) to regenerate: {', '.join(sorted(unknown))}. "
+            f"Choose from: {', '.join(sorted(known | set(_REGEN_ALIASES)))}"
+        )
+    return resolved
+
+
+# =========================================================
+# Settings stamp (guards --only sales)
+# =========================================================
+
+STAMP_FILE = "_dimensions_stamp.json"
+
+# Settings inside dimension sections that only the sales stage reads. Changing
+# them between --only dimensions and --only sales is fine.
+_SALES_ONLY_KEYS: Dict[str, Tuple[str, ...]] = {
+    "products": ("active_ratio",),
+    "promotions": ("new_customer_window_months",),
+    "stores": ("assortment",),
+}
+
+
+def _settings_stamp(cfg) -> Dict[str, Any]:
+    """Fingerprint the settings and rules the dimension tables are built from."""
+    sections: Dict[str, Optional[str]] = {}
+    for spec in DIM_SPECS:
+        if not spec.enabled(cfg):
+            sections[spec.name] = None
+            continue
+        section = getattr(cfg, spec.cfg_key, None)
+        values = section.model_dump() if hasattr(section, "model_dump") else dict(section or {})
+        for key in _SALES_ONLY_KEYS.get(spec.name, ()):
+            values.pop(key, None)
+        if spec.name == "products":
+            values["_inventory_enabled"] = bool(cfg.inventory.enabled)
+        sections[spec.name] = _compute_hash(values)
+    return {
+        "dates": cfg.defaults.dates.model_dump(),
+        "seed": [cfg.defaults.seed, cfg.defaults.random],
+        "sections": sections,
+        "versions": {spec.name: spec.schema_version for spec in DIM_SPECS if spec.enabled(cfg)},
+    }
+
+
+def check_dimensions_match(cfg, parquet_dims_folder: Path) -> None:
+    """Stop --only sales when the saved dimensions were built from other settings.
+
+    Sales reads the trend, dates and entity settings again, so combining them
+    with dimensions from a different config gives numbers no full run produces.
+    The same goes for dimensions built before an update that changed them.
+    """
+    path = Path(parquet_dims_folder) / STAMP_FILE
+    try:
+        saved = json.loads(path.read_text(encoding="utf-8"))
+        if saved.get("complete") is False:
+            raise ConfigError(
+                "The last dimension build did not finish, so the saved dimensions may "
+                "not belong together. Run once without --only sales; finished "
+                "dimensions are reused."
+            )
+        saved_sections = dict(saved["sections"])
+        saved_dates, saved_seed = saved["dates"], saved["seed"]
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        warn(
+            "Cannot confirm that the saved dimensions match the current settings "
+            "(they were made by an older version). "
+            "Run once without --only sales to be sure."
+        )
+        return
+
+    current = _settings_stamp(cfg)
+    changed = [
+        name for name, digest in current["sections"].items()
+        if digest is not None and saved_sections.get(name) != digest
+    ]
+    if saved_dates != current["dates"]:
+        changed.insert(0, "dates range")
+    if changed:
+        raise ConfigError(
+            "The saved dimensions were built with different settings for: "
+            f"{', '.join(changed)}. --only sales would mix old dimensions with new "
+            "settings (the trend preset also shapes customers). Run once without "
+            "--only sales; unchanged dimensions are reused."
+        )
+    # Stamps from before versions were recorded have none, so every table counts.
+    saved_versions = saved.get("versions") or {}
+    outdated = [name for name, v in current["versions"].items() if saved_versions.get(name) != v]
+    if outdated:
+        raise ConfigError(
+            "The saved dimensions were built by another version of the generator"
+            + (f" ({', '.join(outdated)} changed)" if saved_versions else "")
+            + ". Run once without --only sales; unchanged dimensions are reused."
+        )
+    if saved_seed != current["seed"]:
+        warn(
+            "The saved dimensions were built with a different seed. The dataset is "
+            "valid, but a full run with this config will not reproduce it."
+        )
 
 
 # =========================================================
@@ -409,6 +562,11 @@ def generate_dimensions(
     if global_dates is not None:
         info(f"Using global dates: start={getattr(global_dates, 'start', None)} end={getattr(global_dates, 'end', None)}")
 
+    # Marked unfinished until every dimension is done, so --only sales refuses
+    # what an interrupted build leaves behind.
+    stamp_path = parquet_dims_folder / STAMP_FILE
+    stamp_path.write_text(json.dumps({"complete": False}), encoding="utf-8")
+
     specs_ordered = _stable_toposort(DIM_SPECS)
     by_name = {s.name: s for s in DIM_SPECS}
     known = set(by_name.keys())
@@ -466,7 +624,7 @@ def generate_dimensions(
                 f.unlink()
 
         for n in sorted(force_set):
-            delete_version(n)
+            delete_version(n, parquet_dims_folder)
 
     regenerated: Dict[str, bool] = {}
 
@@ -493,6 +651,14 @@ def generate_dimensions(
                 regen = bool(io_regen) if io_regen is not None else False
 
             regenerated[spec.name] = bool(regen)
+            if regen:
+                # Drop dependents' versions now, not just in the propagation pass:
+                # if the run stops here, the next one must not treat tables built
+                # from the old upstream as up to date. Stores already wrote the
+                # matching warehouses and their version.
+                for dep in sorted(dependents[spec.name]):
+                    if (spec.name, dep) != ("stores", "warehouses"):
+                        delete_version(dep, parquet_dims_folder)
 
         # stores co-produces warehouses.parquet in its single write (WarehouseKey
         # stamped inline), so a stores regen already refreshed the warehouse
@@ -514,12 +680,14 @@ def generate_dimensions(
             if not any(regenerated.get(dep) for dep in spec.deps):
                 continue
             info(f"{spec.name} re-running: an upstream dependency regenerated")
-            delete_version(spec.name)
+            delete_version(spec.name, parquet_dims_folder)
             cfg_run = _cfg_for_dimension(cfg, spec.cfg_key)
             if spec.inject_global_dates:
                 _inject_global_dates(cfg_run, spec.cfg_key, global_dates)
             spec.run_fn(cfg_run, parquet_dims_folder)
             regenerated[spec.name] = True
+
+    stamp_path.write_text(json.dumps(_settings_stamp(cfg), indent=2), encoding="utf-8")
 
     return {
         "global_dates": global_dates,

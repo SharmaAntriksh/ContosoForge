@@ -56,16 +56,15 @@ def _apply_store_closure_reassignments(
     Employee generation decides which people are retained after a closure by
     leaving their employment window open. This bridge-layer pass expresses the
     operational consequence: the source assignment ends the day before closure
-    and a new assignment begins at an open physical store. Employees selected
+    and a new assignment begins at an open store of the same country that has
+    room, first at the store that replaces this one. Employees selected
     for termination already end before the closing date and are untouched.
     """
-    from src.dimensions.employees.assignment_core import split_primary_assignment
-    from src.dimensions.stores.lifecycle import (
-        build_region_store_map,
-        build_store_region_lookup,
-        build_store_date_maps,
-        store_open_through_window,
+    from src.dimensions.employees.assignment_core import (
+        StaffingLevels,
+        split_primary_assignment,
     )
+    from src.dimensions.stores.lifecycle import build_store_date_maps
 
     if assignments.empty:
         return assignments
@@ -76,14 +75,16 @@ def _apply_store_closure_reassignments(
         )
         return assignments
 
-    open_dates, close_dates, _, _ = build_store_date_maps(stores)
+    _, close_dates, _, _ = build_store_date_maps(stores)
     if not close_dates:
         return assignments
 
-    physical = stores[is_physical_store_key(stores["StoreKey"])]
-    physical_keys = physical["StoreKey"].astype(int).tolist()
-    region_store_map = build_region_store_map(stores)
-    region_map = build_store_region_lookup(stores)
+    successors: dict[int, int] = {}
+    if "SuccessorStoreKey" in stores.columns:
+        moved = stores[stores["SuccessorStoreKey"].notna()]
+        successors = dict(zip(
+            moved["StoreKey"].astype(int), moved["SuccessorStoreKey"].astype(int),
+        ))
     close_reason_map: dict[int, str] = {}
     if "CloseReason" in stores.columns:
         close_reason_map = {
@@ -105,39 +106,32 @@ def _apply_store_closure_reassignments(
     same_region_pref = float(np.clip(same_region_pref, 0.0, 1.0))
     keep_rows = assignments[~affected]
     new_rows: list[dict] = []
+    levels = StaffingLevels(assignments, stores)
 
-    for row in assignments[affected].itertuples(index=False):
+    in_order = assignments[affected].assign(_close=assignment_close[affected])
+    in_order = in_order.sort_values(["_close", "EmployeeKey"], kind="stable").drop(columns="_close")
+    for row in in_order.itertuples(index=False):
         row_d = dict(row._asdict())
         source_key = int(row.StoreKey)
         close_date = close_dates[source_key]
         assignment_start = pd.Timestamp(row.StartDate).normalize()
         assignment_end = pd.Timestamp(row.EndDate).normalize()
 
-        candidates = [
-            sk for sk in physical_keys
-            if sk != source_key
-            and store_open_through_window(
-                sk, max(close_date, assignment_start), assignment_end,
-                open_dates, close_dates,
-            )
-        ]
-        if not candidates:
+        move_date = max(close_date, assignment_start)
+        destination_key = levels.choose_placement(
+            rng, source_key, move_date, assignment_end,
+            same_region_pref=same_region_pref,
+            first_choice=successors.get(source_key),
+            renovated=True,  # the renovation step follows and splits the stay
+        )
+        if destination_key is None:
             raise DimensionError(
                 "Cannot reassign retained employee "
                 f"{int(row.EmployeeKey)} when store {source_key} closes on "
-                f"{close_date.date()}: no physical store remains open through "
-                f"{assignment_end.date()}"
+                f"{close_date.date()}: no physical store in the same country "
+                f"remains open through {assignment_end.date()}"
             )
-
-        source_region = region_map.get(source_key, "")
-        regional_keys = set(region_store_map.get(source_region, []))
-        regional = [sk for sk in candidates if sk in regional_keys]
-        pool = (
-            regional
-            if regional and rng.random() < same_region_pref
-            else candidates
-        )
-        destination_key = int(rng.choice(np.asarray(pool, dtype=np.int32)))
+        levels.move(source_key, destination_key, move_date, assignment_end)
         reason = close_reason_map.get(source_key, "Closure")
         transfer_reason = f"Store Closure: {reason}"
 
@@ -195,20 +189,18 @@ def _apply_renovation_reassignments(
 
     A renovation is modelled as one or two forced hops through the shared
     ``split_primary_assignment`` primitive: the home assignment is displaced to
-    a nearby open store for the window and — unless the store closed permanently
-    — returns home when the renovation ends. Each affected assignment becomes up
+    an open store of the same country for the window, in the region if one has
+    room, and returns home when the renovation ends. Each affected assignment becomes up
     to three rows (pre-renovation home, temporary store, post-renovation home);
     superseded segments are non-primary ``Transferred`` and the latest segment
     carries the employee's original status, exactly as a voluntary transfer.
     Assignments fully outside the window are left unchanged.
     """
-    from src.dimensions.stores.lifecycle import (
-        build_region_store_map,
-        build_store_region_lookup,
-        build_store_date_maps,
-        store_open_through_window,
+    from src.dimensions.stores.lifecycle import build_store_date_maps
+    from src.dimensions.employees.assignment_core import (
+        StaffingLevels,
+        split_primary_assignment,
     )
-    from src.dimensions.employees.assignment_core import split_primary_assignment
 
     if "RenovationStartDate" not in stores.columns or "RenovationEndDate" not in stores.columns:
         warn(
@@ -217,35 +209,15 @@ def _apply_renovation_reassignments(
         )
         return assignments
 
-    # Date-window openness, not the Status label. Status is an as-of-dataset-end
-    # snapshot: a store that reopened after its own renovation, or one that opens
-    # later in the window, both read "Open" today even though neither was open
-    # during a past temp window. The dates are the truth — a valid temp store
-    # must have opened on or before the window start and not closed before its
-    # end (store_open_through_window enforces exactly that).
-    open_dates, close_dates, reno_start_dates, reno_end_dates = build_store_date_maps(stores)
+    # Openness comes from the dates, not the Status label, which is an
+    # as-of-dataset-end snapshot: a store that reopened after its own renovation,
+    # or one that opens later in the window, both read "Open" today.
+    _, _, reno_start_dates, reno_end_dates = build_store_date_maps(stores)
     reno_keys = set(reno_start_dates.keys())
     if not reno_keys:
         return assignments
 
     rng = np.random.default_rng(seed)
-
-    # Stores that closed permanently for renovation have no return phase.
-    closed_reno_keys = {k for k in reno_keys if k in close_dates}
-
-    physical = stores[is_physical_store_key(stores["StoreKey"])]
-    candidates = physical.loc[~physical["StoreKey"].isin(reno_keys), "StoreKey"].astype(int).to_numpy()
-    if candidates.size == 0:
-        return assignments
-
-    # Build region→[store_keys] map for same-region preference
-    region_store_map = build_region_store_map(stores)
-    region_map = build_store_region_lookup(stores)
-    candidates_set = set(candidates.tolist())
-    region_candidates = {
-        r: np.array([sk for sk in sks if sk in candidates_set], dtype=np.int32)
-        for r, sks in region_store_map.items()
-    }
 
     # Safety net: online employees must never be reassigned to physical stores.
     # Identify them by their (online) home store rather than an EmployeeKey range.
@@ -257,6 +229,7 @@ def _apply_renovation_reassignments(
     keep_rows = assignments[~affected]
     new_rows: list[dict] = []
     one_day = pd.Timedelta(days=1)
+    levels = StaffingLevels(assignments, stores)
 
     for row in assignments[affected].itertuples(index=False):
         row_d = dict(row._asdict())
@@ -270,38 +243,17 @@ def _apply_renovation_reassignments(
             new_rows.append(row_d)
             continue
 
-        store_closed_permanently = sk in closed_reno_keys
         temp_start = max(a_start, rs)
-        # If the store closed permanently, the employee stays at the temp
-        # store for the rest of their assignment (no return phase).
-        temp_end = a_end if store_closed_permanently else min(a_end, re - one_day)
+        temp_end = min(a_end, re - one_day)
 
-        # Choose a temp store open for the entire [temp_start, temp_end] window,
-        # preferring the same region. If nothing qualifies, the employee stays at
-        # their (renovating) home store rather than being sent to a store that was
-        # not open then.
-        src_region = region_map.get(sk, "")
-        regional = region_candidates.get(src_region)
-        regional_open = (
-            np.array(
-                [s for s in regional.tolist()
-                 if store_open_through_window(int(s), temp_start, temp_end, open_dates, close_dates)],
-                dtype=np.int32,
-            )
-            if regional is not None and regional.size > 0
-            else np.array([], dtype=np.int32)
-        )
-        if regional_open.size > 0:
-            temp_sk = int(rng.choice(regional_open))
-        else:
-            global_open = np.array(
-                [s for s in candidates.tolist()
-                 if store_open_through_window(int(s), temp_start, temp_end, open_dates, close_dates)],
-                dtype=np.int32,
-            )
-            temp_sk = int(rng.choice(global_open)) if global_open.size > 0 else sk
+        # If no other store of the country is open then, the employee stays at
+        # their (renovating) home store.
+        temp_sk = levels.choose_placement(rng, sk, temp_start, temp_end)
+        if temp_sk is None:
+            temp_sk = sk
+        levels.move(sk, temp_sk, temp_start, temp_end)
 
-        has_return = (not store_closed_permanently) and (re <= a_end)
+        has_return = re <= a_end
         orig_status = row_d["AssignmentStatus"]
         orig_is_current = bool(row_d["IsCurrentAssignment"])
 
@@ -520,6 +472,14 @@ def generate_employee_store_assignments(
 # Runner
 # ---------------------------------------------------------------------------
 
+# Raise when the generated table changes for the same settings.
+# Closure and renovation moves run through the shared split primitive:
+# superseded segments are Transferred and key columns stay int32.
+# v28: people move within their country, to stores that have room for them, and
+# not away from a store that will close.
+ASSIGNMENTS_SCHEMA_VERSION = 28
+
+
 def run_employee_store_assignments(cfg: AppConfig, parquet_folder: Path, out_path: Path = None) -> None:
     """Generate and write the EmployeeStoreAssignments bridge table."""
     if out_path is None:
@@ -551,13 +511,22 @@ def run_employee_store_assignments(cfg: AppConfig, parquet_folder: Path, out_pat
     _stores_cols = [
         "StoreKey", "StoreType", "Status", "StoreRegion", "StoreRegionId",
         "OpeningDate", "ClosingDate", "CloseReason", "EmployeeCount",
-        "RenovationStartDate", "RenovationEndDate",
+        "RenovationStartDate", "RenovationEndDate", "GeographyKey", "SuccessorStoreKey",
     ]
     if stores_path.exists():
         try:
             stores_df = pd.read_parquet(stores_path, columns=_stores_cols)
         except (KeyError, ValueError):
             stores_df = pd.read_parquet(stores_path)
+
+        # People only move within a country.
+        geo_path = parquet_folder / "geography.parquet"
+        if "GeographyKey" in stores_df.columns and geo_path.exists():
+            geo = pd.read_parquet(geo_path)
+            if "Country" in geo.columns:
+                stores_df["Country"] = stores_df["GeographyKey"].map(
+                    dict(zip(geo["GeographyKey"], geo["Country"].astype(str)))
+                )
 
     # Transfer config
     transfers_cfg = emp_cfg.transfers
@@ -571,10 +540,7 @@ def run_employee_store_assignments(cfg: AppConfig, parquet_folder: Path, out_pat
     base_seed = resolve_seed(cfg, as_dict(emp_cfg), fallback=42)
 
     version_cfg = dict(sa_cfg)
-    # Closure and renovation moves run through the shared split primitive:
-    # superseded segments are Transferred and key columns stay int32.
-    # v26: consume planned headcount for causal transfer classification.
-    version_cfg["schema_version"] = 26
+    version_cfg["schema_version"] = ASSIGNMENTS_SCHEMA_VERSION
     version_cfg["seed"] = int(base_seed)
     version_cfg["_stores_cfg"] = dict(cfg.stores)
     version_cfg["_transfers"] = as_dict(transfers_cfg)
@@ -584,7 +550,7 @@ def run_employee_store_assignments(cfg: AppConfig, parquet_folder: Path, out_pat
     # which two different employee frames could collide on.
     version_cfg["_employees_sig"] = frame_content_hash(employees, _ESA_EMP_READ_COLS)
     version_cfg["_stores_sig"] = (
-        frame_content_hash(stores_df, _stores_cols)
+        frame_content_hash(stores_df, [*_stores_cols, "Country"])
         if stores_df is not None
         else "missing"
     )

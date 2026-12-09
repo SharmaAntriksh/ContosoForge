@@ -28,7 +28,7 @@ def load_dimension(name, parquet_dims_path, expected_config):
     df = pq.read_table(path).to_pandas()
 
     # Version check
-    prev_version = load_version(name)
+    prev_version = load_version(name, parquet_dims_path)
 
     # If no version file exists → changed
     if prev_version is None:

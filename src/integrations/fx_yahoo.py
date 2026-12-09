@@ -5,9 +5,9 @@ import pandas as pd
 from pathlib import Path
 from datetime import timedelta
 
-from src.utils.logging_utils import info
+from src.utils.logging_utils import info, warn
 from src.exceptions import DimensionError
-from src.defaults import CURRENCY_BASE, CURRENCY_DEFAULT_LIST
+from src.defaults import CURRENCY_BASE, CURRENCY_DEFAULT_LIST, CURRENCY_PEGS
 
 
 # ---------------------------------------------------------
@@ -17,12 +17,18 @@ from src.defaults import CURRENCY_BASE, CURRENCY_DEFAULT_LIST
 # currency's own long-run drift (shrunk toward neutral and capped) and whose
 # day-to-day jitter is that currency's own historical volatility. This keeps
 # trends diverging per currency without letting any estimate run away.
-_FX_DRIFT_WINDOW_YEARS = 10     # trailing history used to estimate the trend
+_FX_HISTORY_WINDOW_YEARS = 10   # trailing history used for trend and volatility
 _FX_DRIFT_SHRINK = 0.6          # trust 60% of the measured long-run trend
 _FX_DRIFT_CAP = 0.06            # hard speed limit: +/-6%/yr on the trend
 _FX_VOL_FLOOR = 2e-4            # min daily jitter (avoid dead-flat paths)
 _FX_VOL_CAP = 0.04             # max daily jitter (avoid absurd swings)
 _FX_MIN_HISTORY = 250           # rows needed to estimate drift from history
+# A quote this far (log) from both neighbours, while the neighbours agree, is a
+# data error: Yahoo publishes such quotes a few times per currency.
+_FX_BAD_QUOTE = 0.06
+# Failed downloads in a row after which the other currencies are not tried. One
+# failure can be a currency Yahoo has no data for; several mean no connection.
+_FX_MAX_FAILURES = 3
 
 
 def _currency_seed(base_seed: int, cur: str) -> int:
@@ -30,6 +36,13 @@ def _currency_seed(base_seed: int, cur: str) -> int:
     fully reproducible future path."""
     h = hashlib.sha256(f"{int(base_seed)}:{cur}".encode()).hexdigest()
     return int(h[:16], 16)
+
+
+def _recent_history(hist: pd.DataFrame) -> pd.DataFrame:
+    """The trailing window of *hist* the projection learns from."""
+    cutoff = hist["Date"].max() - pd.DateOffset(years=_FX_HISTORY_WINDOW_YEARS)
+    recent = hist[hist["Date"] >= cutoff]
+    return recent if len(recent) >= _FX_MIN_HISTORY else hist
 
 
 def _estimate_daily_vol(rates: pd.Series) -> float:
@@ -61,15 +74,9 @@ def _estimate_annual_drift(dates: pd.Series, rates: pd.Series, *, fallback: floa
     if len(rates) < _FX_MIN_HISTORY:
         return float(np.clip(fallback, -_FX_DRIFT_CAP, _FX_DRIFT_CAP))
 
-    cutoff = dates.max() - pd.DateOffset(years=_FX_DRIFT_WINDOW_YEARS)
-    mask = (dates >= cutoff).to_numpy()
-    d = dates[mask]
-    r = rates[mask]
-    if len(r) < _FX_MIN_HISTORY:
-        d, r = dates, rates
-
-    t_years = (d.to_numpy() - d.to_numpy()[0]) / np.timedelta64(1, "D") / 365.25
-    y = np.log(np.clip(r.to_numpy(dtype="float64"), 1e-12, None))
+    d = dates.to_numpy()
+    t_years = (d - d[0]) / np.timedelta64(1, "D") / 365.25
+    y = np.log(np.clip(rates.to_numpy(dtype="float64"), 1e-12, None))
     slope = np.polyfit(t_years, y, 1)[0]          # change in log(rate) per year
     annual = float(np.expm1(slope)) * _FX_DRIFT_SHRINK
     return float(np.clip(annual, -_FX_DRIFT_CAP, _FX_DRIFT_CAP))
@@ -94,9 +101,72 @@ def _project_future_rates(future_dates, anchor_rate, mu_annual, sigma_d, rng):
     return anchor_rate * np.exp(np.cumsum(incr))
 
 
+class _RatePaths:
+    """Daily rates per currency: the real history, then an estimated path.
+
+    Paths always start the day after the last real rate, so a date's estimate
+    does not depend on the requested window.
+    """
+
+    def __init__(self, master: pd.DataFrame, end: pd.Timestamp, annual_drift: float, seed: int):
+        self._history = {
+            cur: grp[["Date", "Rate"]].sort_values("Date").reset_index(drop=True)
+            for cur, grp in master.groupby("ToCurrency")
+        }
+        self._end = end
+        self._annual_drift = annual_drift
+        self._seed = seed
+        self._paths: dict[str, pd.Series] = {}
+
+    def get(self, cur: str) -> "pd.Series | None":
+        """Rates indexed by day, or None when *cur* has no history."""
+        hist = self._history.get(cur)
+        if hist is None:
+            return None
+        if cur not in self._paths:
+            real = hist.set_index("Date")["Rate"]
+            last = real.index[-1]
+            days = pd.date_range(real.index[0], max(last, self._end), freq="D")
+            path = real.reindex(days).ffill()
+            future = days[days > last]
+            if len(future):
+                path.loc[future] = self._estimate(cur, hist, future)
+            self._paths[cur] = path
+        return self._paths[cur]
+
+    def _estimate(self, cur: str, hist: pd.DataFrame, future: pd.DatetimeIndex) -> np.ndarray:
+        last, rate = hist["Date"].iloc[-1], float(hist["Rate"].iloc[-1])
+        peg = CURRENCY_PEGS.get(cur)
+        if peg == CURRENCY_BASE:
+            return np.full(len(future), rate)
+        anchor = self.get(peg) if peg else None
+        if anchor is not None and anchor.index[0] <= last:
+            return rate * anchor.loc[future].to_numpy() / float(anchor.loc[last])
+        recent = _recent_history(hist)
+        return _project_future_rates(
+            pd.Series(future), rate,
+            _estimate_annual_drift(recent["Date"], recent["Rate"], fallback=self._annual_drift),
+            _estimate_daily_vol(recent["Rate"]),
+            np.random.default_rng(_currency_seed(self._seed, cur)),
+        )
+
+
 # ---------------------------------------------------------
 # Download single currency history (USD -> CUR)
 # ---------------------------------------------------------
+def _drop_bad_quotes(data: pd.DataFrame) -> pd.DataFrame:
+    """Remove single quotes that jump away and straight back."""
+    data = data.dropna(subset=["Rate"]).sort_values("Date").reset_index(drop=True)
+    if len(data) < 3:
+        return data
+    y = np.log(data["Rate"].to_numpy(dtype="float64"))
+    before, after = y[1:-1] - y[:-2], y[1:-1] - y[2:]
+    size = np.minimum(np.abs(before), np.abs(after))
+    bad = np.zeros(len(y), dtype=bool)
+    bad[1:-1] = (size > _FX_BAD_QUOTE) & (before * after > 0) & (np.abs(y[2:] - y[:-2]) < size / 2)
+    return data[~bad].reset_index(drop=True)
+
+
 def download_history(currency, start_date, end_date):
     """
     Download historical FX data and return rates as:
@@ -110,6 +180,7 @@ def download_history(currency, start_date, end_date):
     # at module scope pulled it into every spawned sales worker via the dimensions
     # import chain. Workers never download FX, so defer the cost to actual use.
     import yfinance as yf
+    from yfinance.exceptions import YFException
 
     # Normalize input dates to Timestamps (safe for yfinance + pd.date_range)
     start_ts = pd.to_datetime(start_date).normalize()
@@ -124,14 +195,17 @@ def download_history(currency, start_date, end_date):
     fallback = f"{currency}{CURRENCY_BASE}=X"  # may represent USD per 1 CUR, invert to get CUR per 1 USD
 
     def _download(ticker: str) -> pd.DataFrame:
-        data = yf.download(
-            ticker,
-            start=start_ts - timedelta(days=3),
-            end=end_ts + timedelta(days=3),
-            auto_adjust=False,
-            progress=False,
-        )
-        return data
+        try:
+            return yf.download(
+                ticker,
+                start=start_ts - timedelta(days=3),
+                end=end_ts + timedelta(days=3),
+                auto_adjust=False,
+                progress=False,
+            )
+        # Connection errors of requests and curl are OSErrors.
+        except (YFException, OSError) as exc:
+            raise DimensionError(f"FX download failed for {currency}: {exc}") from exc
 
     invert = False
     data = _download(primary)
@@ -158,7 +232,7 @@ def download_history(currency, start_date, end_date):
             break
 
     if rate_col is None:
-        raise ValueError(f"No 'Close' column found for {currency}. Found: {list(data.columns)}")
+        raise DimensionError(f"No 'Close' column found for {currency}. Found: {list(data.columns)}")
 
     data = data[[rate_col]].rename(columns={rate_col: "Rate"}).reset_index()
 
@@ -170,10 +244,10 @@ def download_history(currency, start_date, end_date):
         data = data.rename(columns={data.columns[0]: "Date"})
         data["Date"] = pd.to_datetime(data["Date"])
 
+    if (data["Rate"] <= 0).any():
+        raise DimensionError(f"Non-positive FX rates downloaded for {currency}.")
     # Invert if fallback ticker used (to get USD -> CUR)
     if invert:
-        if (data["Rate"] <= 0).any():
-            raise ValueError(f"Non-positive FX rates encountered for {currency} before inversion.")
         data["Rate"] = 1.0 / data["Rate"]
 
     return data[["Date", "Rate"]]
@@ -222,6 +296,38 @@ def fill_missing_days(df, start_date, end_date):
     return pd.DataFrame({"Date": window, "Rate": window_rates})
 
 
+def _download_days(currency, start, end, saved=None):
+    """Download rates for every day from *start* to *end*, without bad quotes.
+
+    *saved* is the last saved rate, of the day before *start*. The first new quotes
+    are compared with it, and days before the first quote repeat it. A newest quote
+    that jumps too far is left out, with the days after it: the next download
+    confirms or drops it. The result can therefore end before *end*.
+    """
+    quotes = download_history(currency, start, end)
+    quotes["Date"] = pd.to_datetime(quotes["Date"]).dt.normalize()
+    if saved is not None:
+        last_saved = pd.DataFrame({"Date": [start - pd.Timedelta(days=1)], "Rate": [float(saved)]})
+        quotes = pd.concat([last_saved, quotes[quotes["Date"] >= start]], ignore_index=True)
+    quotes = _drop_bad_quotes(quotes)
+    if len(quotes) > 1 and abs(np.log(quotes["Rate"].iloc[-1] / quotes["Rate"].iloc[-2])) > _FX_BAD_QUOTE:
+        newest = quotes["Date"].iloc[-1]
+        quotes = quotes.iloc[:-1]
+        if newest <= end:
+            warn(
+                f"The {currency} rate of {newest.date()} differs too much from the one before. "
+                "It is left out until a newer rate confirms it."
+            )
+            end = newest - pd.Timedelta(days=1)
+    if end < start:
+        return pd.DataFrame({"Date": pd.DatetimeIndex([]), "Rate": pd.Series([], dtype="float64")})
+    return fill_missing_days(quotes, start, end)
+
+
+def _last_rate(rates: pd.DataFrame) -> float:
+    return float(rates.loc[rates["Date"].idxmax(), "Rate"])
+
+
 # ---------------------------------------------------------
 # Refresh master FX store to today
 # ---------------------------------------------------------
@@ -235,6 +341,8 @@ def refresh_fx_master(out_path):
 
     Intended to be run on-demand (e.g. via --refresh-fx-master CLI flag) so
     the bundled file stays current without triggering a full pipeline run.
+    A currency that cannot be downloaded keeps its saved rates; the others are
+    still saved. Raises when every download fails.
     """
     out_path = Path(out_path)
     if not out_path.exists():
@@ -249,6 +357,9 @@ def refresh_fx_master(out_path):
 
     currencies_in_master = master["ToCurrency"].unique().tolist()
     updates = []
+    failed = []
+    failures_in_a_row = 0
+    download_error = None
 
     for cur in currencies_in_master:
         df_cur = master[master["ToCurrency"] == cur]
@@ -258,14 +369,31 @@ def refresh_fx_master(out_path):
             info(f"FX for {cur} already up to date ({last_date.date()}); skipping.")
             continue
 
+        if failures_in_a_row >= _FX_MAX_FAILURES:
+            failed.append(cur)
+            continue
+
         gap_start = last_date + pd.Timedelta(days=1)
         info(f"Refreshing FX for {cur}: {gap_start.date()} -> {today.date()}")
-        df_gap = download_history(cur, gap_start, today)
-        df_gap = fill_missing_days(df_gap, gap_start, today)
+        try:
+            df_gap = _download_days(cur, gap_start, today, saved=_last_rate(df_cur))
+        except DimensionError as exc:
+            download_error = exc
+            failures_in_a_row += 1
+            failed.append(cur)
+            continue
+        failures_in_a_row = 0
+        if df_gap.empty:
+            continue
         df_gap["FromCurrency"] = CURRENCY_BASE
         df_gap["ToCurrency"] = cur
         updates.append(df_gap)
 
+    if failed:
+        message = f"No newer exchange rates for {', '.join(failed)} ({download_error})."
+        if not updates:
+            raise DimensionError(message)
+        warn(f"{message} Their saved rates are unchanged.")
     if not updates:
         info("FX master already up to date - nothing downloaded.")
         return master
@@ -299,13 +427,17 @@ def build_or_update_fx(start_date, end_date, out_path, currencies=None, annual_d
 
     Date is kept as datetime64[ns] throughout.
 
-    For dates beyond the last real data point (i.e. future dates), each currency
-    is projected as a seeded random walk: its average trend is its own long-run
-    drift (estimated from history, shrunk and capped), its day-to-day jitter is
-    its own historical volatility, and weekends stay flat. *seed* makes the paths
-    reproducible; *annual_drift* is the fallback trend for currencies with too
-    little history to estimate one. Projected values are NOT written back to the
-    master file.
+    For dates beyond the last real data point (future dates, or recent ones when
+    the download fails), each currency is projected as a seeded random walk: its
+    average trend is its own long-run drift (estimated from history, shrunk and
+    capped), its day-to-day jitter is its own historical volatility, and weekends
+    stay flat. Pegged currencies (``CURRENCY_PEGS``) follow their anchor. *seed*
+    makes the paths reproducible; *annual_drift* is the fallback trend for
+    currencies with too little history to estimate one. Projected values are NOT
+    written back to the master file.
+
+    ``attrs["not_updated"]`` of the result lists the currencies with estimates for
+    days that already have a real rate, which a later run can download.
     """
     if annual_drift <= -1.0:
         raise ValueError(
@@ -332,6 +464,10 @@ def build_or_update_fx(start_date, end_date, out_path, currencies=None, annual_d
     today = pd.Timestamp.now().normalize()
     updates = []
     cached_currencies = []
+    not_updated: dict[str, pd.Timestamp] = {}
+    unconfirmed = []
+    failures_in_a_row = 0
+    download_error = None
 
     for cur in curr_list:
         if master.empty:
@@ -363,13 +499,38 @@ def build_or_update_fx(start_date, end_date, out_path, currencies=None, annual_d
             for gap_start, gap_end in gaps:
                 if gap_start > gap_end:
                     continue
+                # Newer rates can be estimated from the saved ones, so a run also
+                # works offline.
+                can_estimate = cur_existing_end is not None and gap_start > cur_existing_end
+                if can_estimate and failures_in_a_row >= _FX_MAX_FAILURES:
+                    not_updated[cur] = cur_existing_end
+                    continue
                 info(f"Downloading FX for {cur}: {gap_start.date()} -> {gap_end.date()}")
-                df_gap = download_history(cur, gap_start, gap_end)
-                df_gap = fill_missing_days(df_gap, gap_start, gap_end)
+                try:
+                    df_gap = _download_days(
+                        cur, gap_start, gap_end, saved=_last_rate(df_cur) if can_estimate else None)
+                except DimensionError as exc:
+                    if not can_estimate:
+                        raise
+                    download_error = exc
+                    failures_in_a_row += 1
+                    not_updated[cur] = cur_existing_end
+                    continue
+                failures_in_a_row = 0
+                if df_gap.empty or df_gap["Date"].iloc[-1] < gap_end:
+                    unconfirmed.append(cur)
+                if df_gap.empty:
+                    continue
                 df_gap["FromCurrency"] = CURRENCY_BASE
                 df_gap["ToCurrency"] = cur
                 updates.append(df_gap)
 
+    if not_updated:
+        warn(
+            f"Newer exchange rates could not be downloaded ({download_error}). "
+            f"Rates after {min(not_updated.values()).date()} are estimated for: "
+            f"{', '.join(not_updated)}."
+        )
     if cached_currencies:
         info(f"FX cached (already covered): {', '.join(cached_currencies)}")
 
@@ -388,49 +549,22 @@ def build_or_update_fx(start_date, end_date, out_path, currencies=None, annual_d
     else:
         master_updated = master.copy()
 
-    # Build the return DataFrame for the full requested range.
-    # Real-data gaps (weekends/holidays) are filled via ffill within the master.
-    # Future dates (beyond the last real rate) are projected as a per-currency
-    # seeded random walk. Projected values are NOT written back to the master.
+    # Real rates where the master has them (gaps filled forward), estimates after.
+    # Estimates are NOT written back to the master.
     full_range = pd.date_range(start=start_ts, end=end_ts, freq="D")
+    paths = _RatePaths(master_updated, end_ts, annual_drift, seed)
     parts = []
     for cur in curr_list:
-        df_cur = master_updated[master_updated["ToCurrency"] == cur].sort_values("Date").copy()
-        if df_cur.empty:
+        path = paths.get(cur)
+        if path is None:
             continue
+        parts.append(pd.DataFrame({
+            "Date": full_range,
+            "FromCurrency": CURRENCY_BASE,
+            "ToCurrency": cur,
+            "Rate": path.reindex(full_range).bfill().to_numpy(),
+        }))
 
-        full = pd.DataFrame({"Date": full_range})
-        merged = full.merge(df_cur, on="Date", how="left")
-
-        # Fill weekends/holidays within the real data range
-        merged["Rate"] = merged["Rate"].ffill().bfill()
-
-        # Project future dates beyond the last real anchor
-        anchor_date = df_cur["Date"].max()
-        future_mask = merged["Date"] > anchor_date
-        if future_mask.any():
-            # Derive anchor_rate from the ffill'd merged frame when possible.
-            # When the entire requested range is beyond anchor_date (e.g. a fully
-            # future date window), historical within the merged frame is empty —
-            # fall back to the last real rate from df_cur directly.
-            historical = merged.loc[~future_mask, "Rate"]
-            if not historical.empty and not historical.iloc[-1:].isna().all():
-                anchor_rate = historical.iloc[-1]
-            else:
-                anchor_rate = df_cur["Rate"].iloc[-1]
-            # Per-currency realistic projection: long-run drift (shrunk + capped)
-            # plus that currency's own historical volatility, as an independent
-            # seeded random walk. Trends diverge per currency and cross-pairs are
-            # no longer dead-flat.
-            mu_annual = _estimate_annual_drift(df_cur["Date"], df_cur["Rate"], fallback=annual_drift)
-            sigma_d = _estimate_daily_vol(df_cur["Rate"])
-            rng = np.random.default_rng(_currency_seed(seed, cur))
-            merged.loc[future_mask, "Rate"] = _project_future_rates(
-                merged.loc[future_mask, "Date"], anchor_rate, mu_annual, sigma_d, rng
-            )
-
-        merged["FromCurrency"] = CURRENCY_BASE
-        merged["ToCurrency"] = cur
-        parts.append(merged[["Date", "FromCurrency", "ToCurrency", "Rate"]])
-
-    return pd.concat(parts, ignore_index=True) if parts else master_updated
+    result = pd.concat(parts, ignore_index=True) if parts else master_updated
+    result.attrs["not_updated"] = [*not_updated, *unconfirmed]
+    return result

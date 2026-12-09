@@ -36,39 +36,41 @@ _CATEGORY_MAP = {
 }
 
 # Base plan definitions: (PlanName, PlanType, BaseMonthlyPrice, Tier, MaxUsers, HasFreeTrial, LaunchDayOffset)
+# The offset counts from the first day of the data. Well-known plans exist before
+# it, the others are launched during the first year.
 _BASE_PLANS: List[Tuple[str, str, float, str, int, int, int]] = [
     # Streaming — Netflix
-    ("Netflix",                 "Streaming",      15.49, "Standard", 2, 1,   0),
-    ("Netflix Premium",         "Streaming",      22.99, "Premium",  4, 1,   0),
+    ("Netflix",                 "Streaming",      15.49, "Standard", 2, 1, -2500),
+    ("Netflix Premium",         "Streaming",      22.99, "Premium",  4, 1, -1900),
     # Music — Spotify
-    ("Spotify",                 "Music",          10.99, "Standard", 1, 1,  30),
-    ("Spotify Family",          "Music",          16.99, "Premium",  6, 0, 120),
+    ("Spotify",                 "Music",          10.99, "Standard", 1, 1, -1700),
+    ("Spotify Family",          "Music",          16.99, "Premium",  6, 0,  -900),
     # Cloud storage — Dropbox
-    ("Dropbox Plus",            "Cloud Storage",  11.99, "Standard", 1, 1,   0),
-    ("Dropbox Business",        "Cloud Storage",  20.00, "Premium",  5, 0,  90),
+    ("Dropbox Plus",            "Cloud Storage",  11.99, "Standard", 1, 1, -2100),
+    ("Dropbox Business",        "Cloud Storage",  20.00, "Premium",  5, 0, -1400),
     # Fitness — Peloton
-    ("Peloton",                 "Fitness",        12.99, "Standard", 1, 1,  15),
-    ("Peloton All-Access",      "Fitness",        44.00, "Premium",  2, 1, 300),
+    ("Peloton",                 "Fitness",        12.99, "Standard", 1, 1,  -700),
+    ("Peloton All-Access",      "Fitness",        44.00, "Premium",  2, 1,   300),
     # Gaming — Xbox Game Pass
-    ("Xbox Game Pass",          "Gaming",         10.99, "Standard", 1, 1,  60),
-    ("Xbox Game Pass Ultimate", "Gaming",         19.99, "Premium",  1, 1, 365),
+    ("Xbox Game Pass",          "Gaming",         10.99, "Standard", 1, 1,  -800),
+    ("Xbox Game Pass Ultimate", "Gaming",         19.99, "Premium",  1, 1,   365),
     # News & media — NYT
-    ("NYT Digital",             "News & Media",    5.00, "Basic",    1, 1,   0),
-    ("NYT All Access",          "News & Media",   12.50, "Premium",  5, 0, 180),
+    ("NYT Digital",             "News & Media",    5.00, "Basic",    1, 1, -2600),
+    ("NYT All Access",          "News & Media",   12.50, "Premium",  5, 0,  -600),
     # Education — Coursera / LinkedIn Learning
-    ("Coursera Plus",           "Education",      59.00, "Standard", 1, 1, 150),
-    ("LinkedIn Learning",       "Education",      29.99, "Premium", 10, 0, 365),
+    ("Coursera Plus",           "Education",      59.00, "Standard", 1, 1,   150),
+    ("LinkedIn Learning",       "Education",      29.99, "Premium", 10, 0,   365),
     # Productivity — Microsoft 365
-    ("Microsoft 365",           "Productivity",    6.99, "Standard", 1, 0,  45),
-    ("Microsoft 365 Business",  "Productivity",   12.50, "Premium", 25, 0, 210),
+    ("Microsoft 365",           "Productivity",    6.99, "Standard", 1, 0, -2000),
+    ("Microsoft 365 Business",  "Productivity",   12.50, "Premium", 25, 0, -1500),
     # VPN — NordVPN
-    ("NordVPN",                 "VPN",            11.99, "Standard", 6, 1, 200),
+    ("NordVPN",                 "VPN",            11.99, "Standard", 6, 1,   200),
     # Password manager — 1Password
-    ("1Password Families",      "Password Manager", 4.99, "Standard", 5, 1, 300),
+    ("1Password Families",      "Password Manager", 4.99, "Standard", 5, 1,   300),
     # Audiobooks — Audible
-    ("Audible",                 "Audiobooks",     14.95, "Standard", 1, 1, 100),
+    ("Audible",                 "Audiobooks",     14.95, "Standard", 1, 1,   100),
     # Meal kit — HelloFresh
-    ("HelloFresh",              "Meal Kit",       49.99, "Standard", 4, 0, 250),
+    ("HelloFresh",              "Meal Kit",       49.99, "Standard", 4, 0,   250),
 ]
 
 # Which billing cycles each base plan supports
@@ -128,6 +130,19 @@ _PLAN_TYPE_WEIGHT = {
     "Password Manager": 1.5,
     "Audiobooks": 2.0,
     "Meal Kit": 1.0,
+}
+
+# Plans that only companies take. People choose from all other plans.
+BUSINESS_PLANS = ("Dropbox Business", "Microsoft 365 Business")
+
+# Companies choose only from these plans, by type and with these weights.
+COMPANY_PLANS = (*BUSINESS_PLANS, "LinkedIn Learning", "NordVPN", "NYT Digital", "NYT All Access")
+_COMPANY_PLAN_TYPE_WEIGHT = {
+    "Productivity": 5.0,
+    "Cloud Storage": 4.0,
+    "Education": 2.0,
+    "VPN": 2.0,
+    "News & Media": 1.0,
 }
 
 PAYMENT_METHODS = ["Credit Card", "Debit Card", "PayPal", "Bank Transfer"]

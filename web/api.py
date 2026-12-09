@@ -15,15 +15,17 @@ import os
 import re
 from contextlib import asynccontextmanager
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import HTMLResponse, Response
+from fastapi.responses import HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 
 from src import __version__
+from src.exceptions import ConfigError
 from web.routes.config_routes import router as config_router
 from web.routes.models_routes import router as models_router
 from web.routes.generation_routes import (
@@ -32,7 +34,7 @@ from web.routes.generation_routes import (
 )
 from web.routes.presets_routes import router as presets_router
 from web.routes.data_routes import router as data_router
-from web.routes.import_routes import router as import_router
+from web.routes.import_routes import router as import_router, shutdown_import
 
 # ---------------------------------------------------------------------------
 # FastAPI app
@@ -41,7 +43,11 @@ from web.routes.import_routes import router as import_router
 @asynccontextmanager
 async def _lifespan(app: FastAPI):
     yield
-    await asyncio.to_thread(shutdown_generation)
+    # Stop both kinds of child process together, each with its grace window.
+    await asyncio.gather(
+        asyncio.to_thread(shutdown_generation),
+        asyncio.to_thread(shutdown_import),
+    )
 
 
 app = FastAPI(
@@ -49,6 +55,13 @@ app = FastAPI(
     version=__version__,
     lifespan=_lifespan,
 )
+
+
+@app.exception_handler(ConfigError)
+def _config_error(request: Request, exc: ConfigError) -> JSONResponse:
+    """An invalid config file is the user's to fix: show the message, not a 500."""
+    return JSONResponse({"detail": str(exc)}, status_code=400)
+
 
 _DEFAULT_CORS_ORIGINS = [
     "http://localhost:8502",
@@ -90,6 +103,63 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
 
 
 app.add_middleware(SecurityHeadersMiddleware)
+
+
+def _host_name(netloc: str) -> str | None:
+    """Lower-case host name of a Host header or URL authority, without port."""
+    try:
+        return urlsplit("//" + netloc.strip()).hostname
+    except ValueError:
+        return None
+
+
+def _allowed_hosts() -> set[str]:
+    """Host names the server answers to: this computer, the CORS origins, and
+    WEB_ALLOWED_HOSTS for someone who serves the UI on purpose under another name."""
+    names = {"localhost", "127.0.0.1", "::1"}
+    names.update(urlsplit(origin).hostname or "" for origin in _cors_origins)
+    extra = os.environ.get("WEB_ALLOWED_HOSTS", "")
+    names.update(name.strip().lower() for name in extra.split(",") if name.strip())
+    names.discard("")
+    return names
+
+
+_ALLOWED_HOSTS = _allowed_hosts()
+_SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
+
+
+class LocalRequestMiddleware(BaseHTTPMiddleware):
+    """Answer only requests meant for this computer, and changes only from its own pages.
+
+    The Host check stops DNS rebinding: a website whose name points at
+    127.0.0.1 still sends its own name. The Origin check stops other websites
+    from changing state with simple requests (a POST without a body needs no
+    CORS preflight). Browsers send Origin with every POST; scripts and the
+    command line send none and are not affected.
+    """
+
+    async def dispatch(self, request: Request, call_next):
+        host = request.headers.get("host", "")
+        if _host_name(host) not in _ALLOWED_HOSTS:
+            return JSONResponse(
+                {"detail": "This server only answers requests for localhost. "
+                           "Set WEB_ALLOWED_HOSTS to serve it under another name."},
+                status_code=400,
+            )
+        if request.method not in _SAFE_METHODS:
+            origin = request.headers.get("origin")
+            if origin is not None and origin not in _cors_origins:
+                parts = urlsplit(origin)
+                if parts.scheme not in ("http", "https") or parts.netloc.lower() != host.lower():
+                    return JSONResponse(
+                        {"detail": "Requests from other websites are not accepted."},
+                        status_code=403,
+                    )
+        return await call_next(request)
+
+
+# Added last, so it runs first.
+app.add_middleware(LocalRequestMiddleware)
 
 # ---------------------------------------------------------------------------
 # Include routers — backward-compatible paths (no prefix)

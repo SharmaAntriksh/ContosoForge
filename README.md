@@ -227,8 +227,8 @@ uv run python main.py \
 See the [CLI reference](docs/cli-reference.md) for every flag and precedence
 rule.
 
-> `--clean` deletes previous final output folders before generation. Use it only
-> when you intentionally want to remove those generated datasets.
+> `--clean` deletes previous final output folders once the new run has succeeded.
+> Use it only when you intentionally want to remove those generated datasets.
 
 ### Level 2: Shape and scale in `config.yaml`
 
@@ -360,7 +360,8 @@ so dimension pricing and sales-time pricing remain synchronized.
 uv run python main.py --refresh-fx-master
 ```
 
-Exchange-rate dates follow the global dataset date range.
+Exchange rates cover the global dataset date range and the months after it in
+which returns arrive.
 
 ### Performance controls
 
@@ -471,6 +472,11 @@ uv run python -m uvicorn web.api:app --port 8502
 ```
 
 Then open `http://127.0.0.1:8502`.
+
+The server only answers requests for `localhost` and `127.0.0.1`, and accepts
+changes only from its own pages, so other websites cannot use it. To serve it
+under another name on purpose, list that name in `WEB_ALLOWED_HOSTS`
+(comma-separated) and its address in `CORS_ORIGINS`.
 
 Both SQL Server (`pyodbc`) and PostgreSQL (`psycopg[binary]`) Python drivers
 are included in the default dependencies:
@@ -585,6 +591,7 @@ rebuild automatically while working; see the
 | Product category/subcategory targets and DAX teaching examples | [Product taxonomy DAX examples](docs/PRODUCT_TAXONOMY_DAX_EXAMPLES.md) |
 | Generator realism experiments and modernization plan | [Realism results](docs/realism/README.md), [roadmap](docs/GENERATOR_REALISM_ROADMAP.md) |
 | Pipeline architecture | [Pipeline flowchart](docs/PIPELINE_FLOWCHART.md) |
+| Reviewing the generator one part at a time | [Review map](docs/REVIEW_MAP.md) |
 | Parquet, Delta, and database operations | [Operations guides](docs/operations/) |
 
 ## License

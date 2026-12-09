@@ -167,3 +167,12 @@ relationship b0000003-0000-4000-8000-000000000003
 relationship b0000004-0000-4000-8000-000000000004
 	fromColumn: Returns.EmployeeKey
 	toColumn: Employee.EmployeeKey
+
+relationship a636d035-fe8e-5023-a8cb-609d17b27e41
+	fromColumn: PromotionCategoryScope.PromotionKey
+	toColumn: Promotion.PromotionKey
+
+relationship e15208b4-3561-5794-8f39-c688fcf12704
+	fromColumn: PromotionCategoryScope.CategoryKey
+	toColumn: ProductCategory.CategoryKey
+

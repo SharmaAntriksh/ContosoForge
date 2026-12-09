@@ -11,6 +11,9 @@ from pathlib import Path
 from typing import Dict, Optional
 
 import numpy as np
+import pandas as pd
+
+from src.defaults import NAME_LANGUAGES_BY_COUNTRY, NAME_LEGAL_FORMS_BY_COUNTRY
 
 
 # ======================================================================================
@@ -106,8 +109,10 @@ def resolve_org_names_file(
 def load_org_names(org_names_file: str) -> np.ndarray:
     """
     Load org names (one per line). Cached.
+
+    Kept as written: title-casing would turn 'GmbH' into 'Gmbh' and 'LLC' into 'Llc'.
     """
-    return load_list(org_names_file)
+    return load_list(org_names_file, normalize=False)
 
 
 def slugify_domain_label(s: str) -> str:
@@ -138,10 +143,14 @@ def assign_org_names(
     org_pool: np.ndarray,
     seed: int,
     salt: int = 424242,
+    country: Optional[np.ndarray] = None,
 ) -> np.ndarray:
     """
     Deterministic org-name assignment by key (stable, low-clumping).
     Returns object array length N with None for non-org rows.
+
+    With ``country``, the legal form at the end of the name ('GmbH', 'Inc') is
+    replaced by one that is used in that country. Unknown countries keep theirs.
     """
     keys_u64 = np.asarray(keys, dtype=np.uint64)
     is_org = np.asarray(is_org, dtype=bool)
@@ -152,7 +161,84 @@ def assign_org_names(
     if np.any(is_org):
         h = hash_u64(keys_u64, int(seed), int(salt))
         out[is_org] = pick_masked(np.asarray(org_pool, dtype=object), h, is_org, add_salt=7)
+        if country is not None:
+            u = _uniform(keys_u64, seed, salt + 1)
+            for i in np.flatnonzero(is_org):
+                forms = NAME_LEGAL_FORMS_BY_COUNTRY.get(country[i])
+                if forms:
+                    out[i] = f"{_LEGAL_FORM_RE.sub('', out[i])} {forms[int(u[i] * len(forms))]}"
     return out
+
+# ======================================================================================
+# Names by language and country
+# ======================================================================================
+
+NAMES_BY_LANGUAGE_FILE = "names_by_language.csv"
+
+_LEGAL_FORM_RE = re.compile(r" (?:Pte Ltd|Ltd|LLC|SAS|SA|AG|PLC|Inc|BV|GmbH|Corp|Co)$")
+
+
+@lru_cache(maxsize=8)
+def load_names_by_language(path: str) -> Dict[str, RegionNamePool]:
+    """Load {language: pool} from rows of ``language,kind,name|name|...``."""
+    lists: Dict[str, Dict[str, np.ndarray]] = {}
+    lines = Path(path).read_text(encoding="utf-8-sig").splitlines()
+    for line in lines[1:]:
+        if line.strip():
+            language, kind, names = line.split(",", 2)
+            lists.setdefault(language, {})[kind] = np.asarray(names.split("|"), dtype=object)
+    return {
+        language: RegionNamePool(
+            male_first=kinds["male_first"], female_first=kinds["female_first"],
+            male_last=kinds["last"],
+            female_last=np.asarray([fit_last_name(n, GENDER_FEMALE) for n in kinds["last"]], dtype=object)
+            if language == "Polish" else kinds["last"],
+        )
+        for language, kinds in lists.items()
+    }
+
+
+def fit_last_name(name: str, gender: str) -> str:
+    """Polish surnames in -ski/-cki end in -a for women: Kowalski, Kowalska."""
+    if gender == GENDER_FEMALE and name.endswith(("ski", "cki", "dzki")):
+        return name[:-1] + "a"
+    if gender == GENDER_MALE and name.endswith(("ska", "cka", "dzka")):
+        return name[:-1] + "i"
+    return name
+
+
+def _uniform(keys: np.ndarray, seed: int, salt: int) -> np.ndarray:
+    """Uniform [0, 1) values per key (SplitMix64), independent between salts."""
+    with np.errstate(over="ignore"):
+        h = np.asarray(keys, dtype=np.uint64) * np.uint64(0x9E3779B97F4A7C15)
+        h ^= np.uint64((int(seed) * 0xD6E8FEB86659FD93 + int(salt) * 0xA0761D6478BD642F) % 2**64)
+        h = (h ^ (h >> np.uint64(30))) * np.uint64(0xBF58476D1CE4E5B9)
+        h = (h ^ (h >> np.uint64(27))) * np.uint64(0x94D049BB133111EB)
+        h ^= h >> np.uint64(31)
+    return (h >> np.uint64(11)) * 2.0**-53
+
+
+def _assign_country_names(first, last, *, keys, country, gender, rows, path, seed) -> None:
+    """Overwrite first/last names of ``rows`` whose country has its own lists."""
+    pools = load_names_by_language(path)
+    u_language, u_first, u_last = (_uniform(keys, seed, salt) for salt in (101, 102, 103))
+    country = np.asarray(country, dtype=object)
+    for name in pd.unique(country[rows]):
+        mix = NAME_LANGUAGES_BY_COUNTRY.get(name)
+        if not mix:
+            continue
+        here = np.flatnonzero(rows & (country == name))
+        cdf = np.cumsum(list(mix.values()))
+        cdf[-1] = 1.0
+        spoken = np.searchsorted(cdf, u_language[here], side="right")
+        for i, language in enumerate(mix):
+            pool = pools[language]
+            for label, firsts, lasts in ((GENDER_MALE, pool.male_first, pool.male_last),
+                                         (GENDER_FEMALE, pool.female_first, pool.female_last)):
+                who = here[(spoken == i) & (gender[here] == label)]
+                first[who] = firsts[(u_first[who] * firsts.size).astype(np.int64)]
+                last[who] = lasts[(u_last[who] * lasts.size).astype(np.int64)]
+
 
 # ======================================================================================
 # File reading + normalization
@@ -419,6 +505,7 @@ def assign_person_names(
     seed: int,
     include_middle: bool = False,
     default_region: str = REGION_US,
+    country: Optional[np.ndarray] = None,
 ) -> tuple[np.ndarray, np.ndarray, Optional[np.ndarray]]:
     """
     Assign (FirstName, LastName, MiddleName?) based on:
@@ -426,6 +513,8 @@ def assign_person_names(
       - region: 'US'/'EU'/'IN'/'AS' (or anything; falls back)
       - gender: 'Male'/'Female' (others fall back to any_first)
       - is_org: if True -> name fields are None/empty (you decide downstream)
+      - country: optional; people in a country with its own language lists get
+        names from those instead of the regional lists
 
     Returns arrays dtype=object.
     """
@@ -483,6 +572,12 @@ def assign_person_names(
         if np.any(other_mask):
             first[other_mask] = pick_masked(rp.any_first(), h_first, other_mask, add_salt=salt_base + 13)
 
+    if country is not None:
+        _assign_country_names(
+            first, last, keys=keys_u64, country=country, gender=gender, rows=~is_org,
+            path=str(Path(pools.folder) / NAMES_BY_LANGUAGE_FILE), seed=int(seed),
+        )
+
     # Org rows => None (caller can turn into blanks)
     first[is_org] = None
     last[is_org] = None
@@ -512,6 +607,8 @@ __all__ = [
     "pick_masked",
     "middle_initial",
     "assign_person_names",
+    "load_names_by_language",
+    "fit_last_name",
     "resolve_org_names_file",
     "load_org_names",
     "slugify_domain_label",

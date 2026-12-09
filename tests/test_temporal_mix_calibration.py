@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from src.engine.config.config_schema import MacroDemandConfig
+from src.engine.config.config_schema import MacroDemandConfig, ModelsInnerConfig
 from src.facts.sales.prep.temporal_mix_plan import (
     TEMPORAL_MIX_LAYER_INTENSITY,
     build_customer_temporal_mix_plan,
@@ -19,7 +19,8 @@ from src.facts.sales.sales_models.temporal_mix_diagnostics import (
     RankPersistenceMetrics,
     rank_persistence_metrics,
 )
-from src.utils.trend_presets import get_trend_defaults
+from src.utils.trend_presets import resolve_trend_preset
+from tests import sales_gen
 
 
 @dataclass(frozen=True)
@@ -70,12 +71,10 @@ _TREND_FAMILIES = {
 
 
 def _resolved_trend(name: str) -> MacroDemandConfig:
-    raw = get_trend_defaults(name)
-    raw.pop("lifecycle", None)
-    raw.pop("customers", None)
-    if isinstance(raw.get("monthly_seasonality"), str):
-        raw.pop("monthly_seasonality")
-    return MacroDemandConfig.model_validate(raw)
+    raw = sales_gen.models_config()["models"]
+    models = ModelsInnerConfig.model_validate({**raw, "macro_demand": {"trend": name}})
+    resolve_trend_preset(models)
+    return models.macro_demand
 
 
 def _annual_metrics(axis_name: str, fixture: _AxisFixture, trend_name: str) -> RankPersistenceMetrics:
@@ -189,7 +188,7 @@ def test_large_customer_and_product_plans_remain_compact() -> None:
         product_color_by_pool=np.asarray(
             [f"Color {value:02d}" for value in product_rows % 20], dtype=object
         ),
-        product_popularity=np.linspace(1.0, 100.0, product_count),
+        shopping=SimpleNamespace(product_base_weight=np.linspace(1.0, 100.0, product_count)),
     )
 
     started = time.perf_counter()

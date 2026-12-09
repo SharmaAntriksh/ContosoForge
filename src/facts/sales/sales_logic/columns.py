@@ -301,7 +301,7 @@ def build_extra_columns(ctx: Dict[str, Any]) -> Dict[str, Any]:
     # Pre-compute order-level unique mapping once (reused by ChannelKey + TimeKey)
     _oid_first_idx = _oid_inv = None
     if order_ids_int is not None:
-        oid = np.asarray(order_ids_int, dtype=np.int32)
+        oid = np.asarray(order_ids_int, dtype=np.int64)
         _, _oid_first_idx, _oid_inv = np.unique(
             oid, return_index=True, return_inverse=True,
         )

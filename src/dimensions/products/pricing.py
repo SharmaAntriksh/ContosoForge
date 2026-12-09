@@ -5,6 +5,9 @@ import pandas as pd
 
 from src.exceptions import DimensionError
 from src.utils.config_helpers import bool_or, float_or
+from src.utils.price_grid import close_cost, ending_offset, price_point
+
+from .families import key_uniform
 
 
 def _opt_float(x):
@@ -20,14 +23,12 @@ def _opt_float(x):
         return None
 
 
-# Fine-grained bands for SCD2 drift snapping.  The initial catalog uses
-# coarser step=5 bands (from _expand_products_pricing / models.yaml) to
-# set nice round price points ($19.99, $24.99).  Year-over-year
-# repricing uses $2 steps for retail prices (giving $29.99, $31.99,
-# $33.99) and $2.50 steps for wholesale costs (giving $20, $22.50, $25)
-# — matching real supplier contract renegotiations.
-DEFAULT_PRICE_BANDS = [(100.0, 2.0), (500.0, 5.0), (2000.0, 10.0), (5000.0, 25.0), (1e18, 50.0)]
-DEFAULT_COST_BANDS = [(100.0, 2.50), (500.0, 5.0), (2000.0, 10.0), (10000.0, 25.0), (1e18, 50.0)]
+# Bands for SCD2 drift snapping. Year-over-year repricing uses $2 steps for
+# retail prices (giving $29.99, $31.99, $33.99) and $2.50 steps for wholesale
+# costs (giving $20, $22.50, $25) — matching real supplier contract
+# renegotiations. Cheap items need much finer steps.
+DEFAULT_PRICE_BANDS = [(10.0, 0.10), (100.0, 2.0), (500.0, 5.0), (2000.0, 10.0), (5000.0, 25.0), (1e18, 50.0)]
+DEFAULT_COST_BANDS = [(10.0, 0.05), (25.0, 0.25), (100.0, 2.50), (500.0, 5.0), (2000.0, 10.0), (10000.0, 25.0), (1e18, 50.0)]
 DEFAULT_PRICE_ENDING = 0.99
 
 
@@ -109,14 +110,43 @@ def _snap_unit_price_to_points(unit_price: np.ndarray, bands, ending: float) -> 
     ending = float(np.clip(float(ending), 0.0, 0.99))
     step = _step_for_value(p, bands)
 
-    base = np.round(p / step) * step
-    if ending <= 0.0:
-        snapped = base
-    else:
-        snapped = base - (1.0 - ending)
+    offset = ending_offset(step, ending)
+    units = np.round((p + offset) / step)
+    return np.where(p == 0.0, 0.0, price_point(p, units, step, offset))
 
-    snapped = np.maximum(snapped, 0.0)
-    return snapped
+
+def _limit_point(limit: float, bands, ending: float, *, up: bool) -> float:
+    """First price point at or above (*up*), or at or below, a price limit."""
+    point = float(limit)
+    # Moving into the next band changes the step, so repeat until it settles.
+    for _ in range(len(bands) + 1):
+        step = float(_step_for_value(point, bands))
+        offset = float(ending_offset(step, ending))
+        units = (point + offset) / step
+        units = np.ceil(units - 1e-6) if up else np.floor(units + 1e-6)
+        if units < 1:
+            return float(limit)
+        moved = round(float(units * step - offset), 4)
+        if abs(moved - point) < 1e-6:
+            break
+        point = moved
+    return point
+
+
+def _snap_within(price: np.ndarray, bands, ending: float, lo: float | None, hi: float | None) -> np.ndarray:
+    """Snap to the price points inside [lo, hi]; None means no limit.
+
+    Limits are rarely price points themselves. A product listed at exactly
+    $20.00 would be sold at $19.99, so it moves to $20.99 instead.
+    """
+    lo = 0.0 if lo is None else lo
+    hi = np.inf if hi is None else hi
+    snapped = _snap_unit_price_to_points(np.clip(price, lo, hi), bands, ending)
+    if (snapped < lo).any():
+        snapped = np.where(snapped < lo, _limit_point(lo, bands, ending, up=True), snapped)
+    if (snapped > hi).any():
+        snapped = np.where(snapped > hi, _limit_point(hi, bands, ending, up=False), snapped)
+    return np.clip(snapped, lo, hi)
 
 
 def _round_to_step(x: np.ndarray, bands) -> np.ndarray:
@@ -147,6 +177,9 @@ def snap_drifted_prices(
     because coarser steps erase small year-over-year drift.  Reads
     ``pricing_cfg["appearance"]["price_ending"]`` if available.
 
+    A drifted price stays inside the configured price range, and the cost moves
+    with it.
+
     Note: SCD2 drift itself is margin-preserving (it scales list price and
     cost by the same factor), but snapping list price (to .99 points) and cost
     (to clean steps) *independently* nudges each version's margin off its launch
@@ -161,13 +194,19 @@ def snap_drifted_prices(
     pcfg = pricing_cfg if isinstance(pricing_cfg, Mapping) else {}
     app = pcfg.get("appearance", None)
     app = app if isinstance(app, Mapping) else {}
-    price_ending = float_or(app.get("price_ending"), DEFAULT_PRICE_ENDING) or DEFAULT_PRICE_ENDING
+    price_ending = float_or(app.get("price_ending"), DEFAULT_PRICE_ENDING)
 
-    lp = _snap_unit_price_to_points(
-        np.asarray(list_prices, dtype=np.float64), DEFAULT_PRICE_BANDS, price_ending)
-    uc = _round_to_step(
-        np.asarray(unit_costs, dtype=np.float64), DEFAULT_COST_BANDS)
-    return lp, uc
+    base = pcfg.get("base", None)
+    base = base if isinstance(base, Mapping) else {}
+    lo = _opt_float(base.get("min_unit_price")) or 0.0
+    hi = _opt_float(base.get("max_unit_price")) or np.inf
+
+    drifted = np.asarray(list_prices, dtype=np.float64)
+    raw_lp = np.clip(drifted, lo, hi)
+    raw_uc = np.asarray(unit_costs, dtype=np.float64) * np.divide(
+        raw_lp, drifted, out=np.ones_like(drifted), where=drifted > 0)
+    lp = _snap_within(raw_lp, DEFAULT_PRICE_BANDS, price_ending, lo, hi)
+    return lp, close_cost(raw_uc, _round_to_step(raw_uc, DEFAULT_COST_BANDS), lp, raw_lp)
 
 
 def _sanitize_unit_price(out: pd.DataFrame, min_price: float | None, max_price: float | None) -> None:
@@ -222,11 +261,22 @@ def _sample_margin_per_base(
     return base_margins[inv]
 
 
+def _keyed_margin(keys: np.ndarray, seed: int, min_margin: float, max_margin: float) -> np.ndarray:
+    """One margin per key, the same whatever other products are in the catalog."""
+    u = key_uniform(keys, seed, 0x3C3C3C3C)
+    return min_margin + u * (max_margin - min_margin)
+
+
 def _resolve_base_keys(out: pd.DataFrame) -> np.ndarray | None:
-    """Return BaseProductID as int64 array, or None if column missing."""
-    if "BaseProductID" not in out.columns:
+    """Key shared by products that must cost the same, or None if missing.
+
+    ``FamilyKey`` groups the colors of one product; frames without it fall back
+    to BaseProductID, which groups generated variants.
+    """
+    col = next((c for c in ("FamilyKey", "BaseProductID") if c in out.columns), None)
+    if col is None:
         return None
-    arr = pd.to_numeric(out["BaseProductID"], errors="coerce")
+    arr = pd.to_numeric(out[col], errors="coerce")
     if arr.isna().any():
         return None
     return arr.to_numpy(dtype=np.int64, copy=False)
@@ -483,8 +533,7 @@ def apply_product_pricing(df: pd.DataFrame, pricing_cfg: dict, seed: int | None 
 
     if snap_unit_price:
         up = out["ListPrice"].to_numpy(dtype=np.float64, copy=False)
-        up = _snap_unit_price_to_points(up, price_bands, price_ending)
-        out["ListPrice"] = up
+        out["ListPrice"] = _snap_within(up, price_bands, price_ending, min_price, max_price)
         _sanitize_unit_price(out, min_price, max_price)
 
     # ----------------------------
@@ -511,7 +560,10 @@ def apply_product_pricing(df: pd.DataFrame, pricing_cfg: dict, seed: int | None 
             raise DimensionError("products.pricing.cost: min_margin_pct and max_margin_pct must be provided for mode=margin")
         if not (0.0 < float(min_margin) < float(max_margin) < 1.0):
             raise DimensionError("products.pricing.cost: require 0 < min_margin_pct < max_margin_pct < 1")
-        m = _sample_margin_per_base(rng, base_keys, len(out), float(min_margin), float(max_margin))
+        if base_keys is None:
+            m = _sample_margin(rng, len(out), float(min_margin), float(max_margin))
+        else:
+            m = _keyed_margin(base_keys, int(seed or 0), float(min_margin), float(max_margin))
         out["UnitCost"] = out["ListPrice"].to_numpy(dtype=np.float64, copy=False) * (1.0 - m)
     else:
         # Keep-but-scale: cost tracks ListPrice changes (scale/rescale/brand/snap)
@@ -534,8 +586,7 @@ def apply_product_pricing(df: pd.DataFrame, pricing_cfg: dict, seed: int | None 
     # ----------------------------
     if round_unit_cost:
         uc = out["UnitCost"].to_numpy(dtype=np.float64, copy=False)
-        uc = _round_to_step(uc, cost_bands)
-        out["UnitCost"] = uc
+        out["UnitCost"] = close_cost(uc, _round_to_step(uc, cost_bands), out["ListPrice"].to_numpy(dtype=np.float64))
 
     # ----------------------------
     # Final invariants

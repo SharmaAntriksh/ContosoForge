@@ -8,11 +8,13 @@ the channel-aware hour weighting.
 """
 from __future__ import annotations
 
-import numpy as np
-import pytest
+from types import SimpleNamespace
 
-from src.facts.sales.sales_logic import chunk_builder as cb
-from src.facts.sales.sales_logic.columns import _timekey_by_channel_counter
+import numpy as np
+
+from src.facts.sales.sales_logic.columns import _CHANNEL_SALT, _timekey_by_channel_counter
+from src.facts.sales.sales_logic.core.store_choice import choose_channels
+from src.utils.hashing import hash_u01
 
 
 # ---------------------------------------------------------------------------
@@ -69,50 +71,26 @@ def test_timekey_empty():
 
 
 # ---------------------------------------------------------------------------
-# _apply_store_channel_correlation
+# choose_channels
 # ---------------------------------------------------------------------------
-def _orders_to_lines(orders, lines_per=2):
-    """Expand [(order_number, store), ...] into per-line arrays + grouping."""
-    onum, store, line_num = [], [], []
-    for oid, sk in orders:
-        for j in range(lines_per):
-            onum.append(oid)
-            store.append(sk)
-            line_num.append(j + 1)
-    onum = np.asarray(onum, dtype=np.int64)
-    store = np.asarray(store, dtype=np.int64)
-    line_num = np.asarray(line_num, dtype=np.int64)
-    order_starts = line_num == 1
-    order_idx = np.cumsum(order_starts.astype(np.int64)) - 1
-    n_unique = int(order_idx.max() + 1)
-    return onum, store, order_starts, order_idx, n_unique, len(onum)
-
-
-_STORE_CH_KEYS = [None, np.array([10, 11], dtype=np.int32), np.array([20, 21, 22], dtype=np.int32)]
-_CH_PROB = [None, np.array([0.5, 0.5]), np.array([0.3, 0.3, 0.4])]
-
-
-def _channel_per_order(orders):
-    onum, store, order_starts, order_idx, n_unique, _ = _orders_to_lines(orders)
-    # Counter-based: the helper takes no RNG at all.
-    line_ch = cb._apply_store_channel_correlation(
-        store, order_idx, order_starts,
-        _STORE_CH_KEYS, _CH_PROB, order_numbers=onum,
-    )
-    # Collapse to per-order (channel is order-constant -> first line per order).
-    return {int(orders[i][0]): int(line_ch[np.flatnonzero(order_starts)[i]]) for i in range(n_unique)}
-
-
 def test_channel_is_pure_function_of_order_and_store():
-    orders = [(500, 1), (501, 2), (502, 1), (503, 2), (504, 1)]
-    m1 = _channel_per_order(orders)
+    state = SimpleNamespace(
+        store_channel_keys=[None, np.array([1, 2]), np.array([3, 4, 5])],
+        channel_prob_by_store=[None, np.array([0.5, 0.5]), np.array([0.3, 0.3, 0.4])],
+        customer_digital_access_by_key=None,
+    )
+    orders = np.arange(500, 1500)
+    stores = orders % 2 + 1
 
-    # Same orders in a different arrangement -> each OrderNumber keeps its channel.
-    shuffled = [orders[i] for i in (3, 0, 4, 1, 2)]
-    m2 = _channel_per_order(shuffled)
-    assert m1 == m2
+    def channels(index):
+        return choose_channels(
+            state, stores[index], np.zeros(index.size, int), np.zeros(index.size, bool),
+            hash_u01(_CHANNEL_SALT, orders[index]),
+        )
 
-    # Every channel respects its store's channel set.
-    for oid, sk in orders:
-        assert m1[oid] in set(_STORE_CH_KEYS[sk].tolist())
-
+    index = np.arange(orders.size)
+    first = channels(index)
+    shuffled = np.random.default_rng(0).permutation(index)
+    assert np.array_equal(channels(shuffled), first[shuffled])
+    for store in (1, 2):
+        assert set(first[stores == store]) == set(state.store_channel_keys[store])

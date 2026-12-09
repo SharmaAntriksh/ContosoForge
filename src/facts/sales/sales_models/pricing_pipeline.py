@@ -2,7 +2,7 @@
 Sales pricing pipeline (single-pass).
 
 The sole pricing transform for Sales rows:
-  base price → inflation drift → appearance snap → markdown draw → round
+  base price → last price change → appearance snap → discount → round
 
 Config source: models.yaml -> models.pricing
 Runtime state:  State.models_cfg  (the inner "models" dict)
@@ -13,11 +13,13 @@ from collections.abc import Mapping
 
 import numpy as np
 
+from src.defaults import PRICE_CHANGE_INTERVALS
 from src.exceptions import SalesError
 from src.facts.sales.sales_logic import State
 from src.facts.sales.sales_logic.weights import cdf_from_probs, normalize_cdf, pick_from_cdf
 from src.utils.logging_utils import warn
 from src.utils.hashing import hash_u01
+from src.utils.price_grid import close_cost, ending_offset, price_point
 
 
 # ===============================================================
@@ -126,7 +128,7 @@ def _choose_step(x: np.ndarray, band_max: np.ndarray, band_step: np.ndarray) -> 
 def _quantize(x: np.ndarray, step: np.ndarray, rounding: str) -> np.ndarray:
     """Quantize values to the nearest step boundary."""
     if rounding == "floor":
-        return np.floor(x / step) * step
+        return np.floor(x / step + 1e-9) * step
     return np.round(x / step) * step
 
 
@@ -308,7 +310,8 @@ def _load_appearance_cfg() -> dict:
         up_round = "floor"
     up_max, up_step = _parse_bands(
         up_cfg.get("bands", None),
-        default=[(100.0, 50.0), (1e18, 100.0)],
+        default=[(10.0, 0.10), (100.0, 1.0), (500.0, 5.0),
+                 (2000.0, 10.0), (5000.0, 25.0), (1e18, 50.0)],
     )
     up_end_vals, up_end_w = _parse_endings(
         up_cfg.get("endings", None), default_if_missing=True)
@@ -320,7 +323,7 @@ def _load_appearance_cfg() -> dict:
         uc_round = "nearest"
     uc_max, uc_step = _parse_bands(
         uc_cfg.get("bands", None),
-        default=[(100.0, 1.0), (500.0, 2.0), (2000.0, 5.0),
+        default=[(10.0, 0.05), (25.0, 0.25), (100.0, 1.0), (500.0, 2.0), (2000.0, 5.0),
                  (10000.0, 25.0), (1e18, 50.0)],
     )
     uc_end_vals, uc_end_w = _parse_endings(
@@ -333,7 +336,7 @@ def _load_appearance_cfg() -> dict:
         d_round = "floor"
     d_max, d_step = _parse_bands(
         d_cfg.get("bands", None),
-        default=[(10.0, 0.5), (100.0, 1.0), (1000.0, 5.0),
+        default=[(1.0, 0.05), (10.0, 0.5), (100.0, 1.0), (1000.0, 5.0),
                  (10000.0, 25.0), (1e18, 50.0)],
     )
 
@@ -360,27 +363,57 @@ def _load_appearance_cfg() -> dict:
 # ===============================================================
 # Deterministic posted-price hashing
 # ===============================================================
-# SplitMix64 keyed by (product_id, month): same key -> same uniform, so the
-# stochastic snap resolves to the same UnitPrice for every line of a
-# (product, month). Distinct salts give independent draws for the round vs the
-# price/cost endings.
+# SplitMix64 keyed by product_id: a product keeps its rounding threshold and its
+# endings, so a price only moves to another price point when it really changes,
+# and a rising price never moves to a lower one. Distinct salts give independent
+# draws.
 _UP_ROUND_SALT = np.uint64(0x50A1C0DE00000001)
 _UP_END_SALT = np.uint64(0x50A1C0DE00000002)
 _UC_END_SALT = np.uint64(0x50A1C0DE00000003)
+
+# When a product changes its price, and by how much more or less than inflation.
+# Spaced far apart because the volatility seed is the second key.
+_CHANGE_INTERVAL_SALT = np.uint64(0x50A1C0DF00000000)
+_CHANGE_PHASE_SALT = np.uint64(0x50A1C0E000000000)
+_CHANGE_SIZE_SALT = np.uint64(0x50A1C0E100000000)
 
 # Markdown discount draw, keyed on the per-line entity (OrderNumber, line) — a
 # distinct salt so it is independent of the posted-price snap on the same line.
 _MARKDOWN_SALT = np.uint64(0x5A1EC0DE00000010)
 
 
-def _price_hash_u01(product_ids, months, salt) -> np.ndarray:
-    """Uniform double in [0, 1) keyed by (product_id, month)."""
-    return hash_u01(salt, product_ids, months)
+def _price_change_factor(
+    product_ids, months_since_start, annual_rate, sigma, clip_lo, clip_hi, seed,
+) -> np.ndarray:
+    """Price relative to the list price after each product's last price change.
+
+    Every product has its own rhythm (``PRICE_CHANGE_INTERVALS``) and its own
+    months. It starts at the list price and stays there until its first change.
+    Each change catches up with inflation, give or take ``sigma``. Depends only
+    on the product and the months since the start of the data.
+    """
+    pid = np.asarray(product_ids, dtype=np.int64)
+    month = np.asarray(months_since_start, dtype=np.int64)
+    intervals = np.array(list(PRICE_CHANGE_INTERVALS), dtype=np.int64)
+    cdf = normalize_cdf(np.array(list(PRICE_CHANGE_INTERVALS.values()), dtype=np.float64))
+    pick = np.searchsorted(cdf, hash_u01(_CHANGE_INTERVAL_SALT, pid, seed), side="right")
+    interval = intervals[np.minimum(pick, intervals.size - 1)]
+    phase = (hash_u01(_CHANGE_PHASE_SALT, pid, seed) * interval).astype(np.int64)
+    change = (month + phase) // interval          # 0 = still the list price
+    changed_at = np.maximum(change * interval - phase, 0)
+
+    factor = (1.0 + annual_rate) ** (changed_at / 12.0)
+    if sigma > 0.0:
+        # A uniform spread with standard deviation sigma has no extreme changes.
+        u = hash_u01(_CHANGE_SIZE_SALT, pid, int(seed) * 100_003 + change)
+        factor = np.where(change > 0, factor * (1.0 + sigma * np.sqrt(3.0) * (2.0 * u - 1.0)), factor)
+    factor = np.where(np.isfinite(factor), factor, 1.0)
+    return np.clip(factor, clip_lo, clip_hi)
 
 
 def _pick_ending(end_vals: np.ndarray, end_w: np.ndarray, hash_u: np.ndarray) -> np.ndarray:
     """Choose a per-row price ending by a deterministic inverse-CDF pick keyed
-    on ``hash_u`` (uniform [0,1) per (product, month))."""
+    on ``hash_u`` (uniform [0,1) per product)."""
     cdf = normalize_cdf(np.asarray(end_w, dtype=np.float64))
     if cdf.size == 0 or cdf[-1] <= 0.0:
         return end_vals[np.zeros(hash_u.shape[0], dtype=np.int64)]
@@ -396,40 +429,41 @@ def _snap_unit_price(up: np.ndarray, acfg: dict, *,
                      hash_round: np.ndarray, hash_end: np.ndarray) -> np.ndarray:
     """Snap unit prices to banded increments with configurable endings.
 
-    Uses stochastic rounding when mode is 'floor': the probability of
-    rounding up equals the fractional position within the step, so prices
-    transition gradually as inflation pushes them through a band rather
-    than jumping all at once after a multi-year plateau.
+    When mode is 'floor', each product rounds up from its own threshold within
+    the step. The share of products that round up equals the position within
+    the step, so prices transition gradually as inflation pushes them through a
+    band rather than all at once after a multi-year plateau.
 
-    ``hash_round`` / ``hash_end`` (uniforms keyed by (product, month)) resolve
-    the stochastic round and the ending deterministically, so every line of a
-    (product, month) gets the same UnitPrice. See CLAUDE.md gotcha #26.
+    The points are the catalog's (see ``src.utils.price_grid``), so a price that
+    has not drifted is posted at its ListPrice, and on average the snap neither
+    raises nor lowers prices.
+
+    ``hash_round`` is that threshold and ``hash_end`` picks the ending, both
+    uniforms keyed by product.
     """
     if not acfg.get("enabled", False):
         return up
 
     up = np.maximum(_as_f64(up), 0.0)
-    step = np.maximum(_choose_step(up, acfg["up_band_max"], acfg["up_band_step"]), 1.0)
+    step = _choose_step(up, acfg["up_band_max"], acfg["up_band_step"])
+    ending = _pick_ending(acfg["up_end_vals"], acfg["up_end_w"], hash_end)
+    offset = ending_offset(step, ending)
+    ratio = (up + offset) / step
 
     if acfg["up_round"] == "floor":
-        # Stochastic rounding: round up with probability = fractional part
-        ratio = up / step
-        floor_val = np.floor(ratio)
-        frac = ratio - floor_val
-        anchor = np.where(hash_round < frac, (floor_val + 1) * step, floor_val * step)
+        # Round up when the position within the step passes the threshold
+        units = np.floor(ratio + 1e-9)
+        units = units + (hash_round < ratio - units)
     else:
-        anchor = _quantize(up, step, acfg["up_round"])
+        units = np.round(ratio)
 
-    ending = _pick_ending(acfg["up_end_vals"], acfg["up_end_w"], hash_end)
-
-    return np.maximum(anchor + ending, 0.01)
+    return price_point(up, units, step, offset)
 
 
 def _snap_cost(uc: np.ndarray, acfg: dict, *, hash_end: np.ndarray) -> np.ndarray:
     """Snap unit costs to banded increments.
 
-    The anchor is a deterministic quantize; only the (optional) ending is
-    stochastic. ``hash_end`` makes that pick deterministic per (product, month).
+    ``hash_end`` (a uniform per product) picks the optional ending.
     """
     if not acfg.get("enabled", False):
         return uc
@@ -455,14 +489,20 @@ def _snap_cost(uc: np.ndarray, acfg: dict, *, hash_end: np.ndarray) -> np.ndarra
     return snapped
 
 
+def _snap_down_to_cents(snapped: np.ndarray, disc: np.ndarray) -> np.ndarray:
+    """*snapped*, or *disc* in whole cents where the step is too coarse for it."""
+    return np.where(snapped > 0.0, snapped, np.floor(disc * 100.0 + 1e-6) / 100.0)
+
+
 def _snap_discount(disc: np.ndarray, up: np.ndarray, acfg: dict) -> np.ndarray:
-    """Snap discount amounts to banded increments.
+    """Snap discounts drawn from the markdown ladder to banded increments.
 
     The snap step is chosen from the discount *magnitude* (the value being
     snapped), not from UnitPrice. Keying it to price floored a small markdown on
     a high-priced item down to a price-scaled step and zeroed it, silently
     breaking the reconcile guarantee that a promoted line carries a real
-    markdown. ``up`` is still used only to cap the snapped discount at the price.
+    markdown. For the same reason, a discount smaller than the first step stays
+    as it is, in cents. ``up`` is only used to cap the discount at the price.
     """
     if not acfg.get("enabled", False):
         return disc
@@ -470,8 +510,8 @@ def _snap_discount(disc: np.ndarray, up: np.ndarray, acfg: dict) -> np.ndarray:
     disc = np.maximum(_as_f64(disc), 0.0)
     up = np.maximum(_as_f64(up), 0.0)
 
-    step = np.maximum(_choose_step(disc, acfg["d_band_max"], acfg["d_band_step"]), 1.0)
-    snapped = _quantize(disc, step, acfg["d_round"])
+    step = _choose_step(disc, acfg["d_band_max"], acfg["d_band_step"])
+    snapped = _snap_down_to_cents(_quantize(disc, step, acfg["d_round"]), disc)
     return np.clip(snapped, 0.0, up)
 
 
@@ -490,12 +530,9 @@ def _load_inflation_cfg():
 
     clip = infl.get("factor_clip", None)
     if not (isinstance(clip, (list, tuple)) and len(clip) == 2):
-        # Default range: allow deflation down to 0.50× if annual_rate < 0,
-        # otherwise floor at 1.0 (no price decrease).
-        if annual_rate < 0:
-            clip = [0.50, 1.25]
-        else:
-            clip = [1.00, 1.25]
+        # Allow deflation down to 0.50× if annual_rate < 0, otherwise floor at
+        # 1.0 (no price below the list price).
+        clip = [0.50 if annual_rate < 0 else 1.00, 3.00]
     lo, hi = float(clip[0]), float(clip[1])
     if hi < lo:
         lo, hi = hi, lo
@@ -508,44 +545,6 @@ def _load_inflation_cfg():
     return annual_rate, month_sigma, lo, hi, vol_seed, apply_with_scd2
 
 
-# ===============================================================
-# Month noise (cached, deterministic per month+seed)
-# ===============================================================
-_MONTH_NOISE_CACHE: dict = {}
-_MONTH_NOISE_MAX_SIZE = 500  # prevent unbounded growth across runs
-
-
-def _month_noise(month_int: int, seed: int, sigma: float) -> float:
-    """
-    Deterministic per-month multiplicative noise factor (lognormal, mean≈1).
-    Cached to ensure consistency across repeated calls within a run.
-    """
-    if sigma <= 0.0:
-        return 1.0
-
-    key = (int(seed), float(sigma), int(month_int))
-    cached = _MONTH_NOISE_CACHE.get(key)
-    if cached is not None:
-        return cached
-
-    # LRU-style eviction: drop oldest half when cache is full.
-    # Full clear would discard entries that may be re-requested in
-    # the same run, forcing regeneration with the same seed (correct
-    # but wasteful).
-    if len(_MONTH_NOISE_CACHE) >= _MONTH_NOISE_MAX_SIZE:
-        keys = list(_MONTH_NOISE_CACHE.keys())
-        for k in keys[: len(keys) // 2]:
-            del _MONTH_NOISE_CACHE[k]
-
-    s = (int(seed) ^ (int(month_int) * 1000003)) & 0xFFFFFFFF
-    rng = np.random.default_rng(s)
-    mu = -0.5 * (sigma ** 2)
-    v = float(rng.lognormal(mean=mu, sigma=sigma))
-
-    _MONTH_NOISE_CACHE[key] = v
-    return v
-
-
 def _reset_caches() -> None:
     """Reset all module-level caches.  Called from init_sales_worker() and tests."""
     global _MD_CFG_VERSION, _MD_CFG_CACHE
@@ -554,7 +553,6 @@ def _reset_caches() -> None:
     _MD_CFG_CACHE = None
     _APPEAR_CFG_VERSION = -1
     _APPEAR_CFG_CACHE = None
-    _MONTH_NOISE_CACHE.clear()
     _START_MONTH_CACHE.clear()
 
 
@@ -602,18 +600,20 @@ def build_prices(order_dates, qty, price, *, promo_keys=None,
     """
     Single-pass sales pricing pipeline.
 
-    Fully deterministic — no RNG. Both stochastic draws are counter-based: the
-    posted UnitPrice/UnitCost snap is hashed on (product_id, month), and the
+    Fully deterministic — no RNG. All draws are counter-based: the posted
+    UnitPrice/UnitCost is a function of the product and the month, and the
     markdown discount is hashed on the per-line entity key
     (OrderNumber, OrderLineNumber). A line's price and discount are therefore a
     pure function of its identity, independent of chunk_size, worker count, or
     any other stage's draws.
 
     Takes base product prices and applies:
-      1. Inflation drift (compound annual rate)
+      1. Price changes: a product changes its price once or twice a year and
+         then catches up with inflation (compound annual rate)
       2. UnitPrice appearance snapping (retail grid)
-      3. UnitCost inflation + snapping
-      4. Markdown discount draw from ladder (none/pct/amt)
+      3. UnitCost: the same change + snapping
+      4. Discount: the promotion's percentage, to the cent. Without promotions,
+         a markdown drawn from the ladder (none/pct/amt)
       5. Discount constraint enforcement
       6. Round to cents
 
@@ -638,9 +638,8 @@ def build_prices(order_dates, qty, price, *, promo_keys=None,
         The "no promotion" sentinel PromotionKey (default 1).
     product_ids : array-like of int
         Per-line product identity (ProductKey, == ProductID under non-SCD2).
-        Required in the non-SCD2 path: the posted price/cost snap is hash-seeded
-        on (product_id, month) so every line for a product-month shares one
-        UnitPrice (see gotcha #26).
+        Required in the non-SCD2 path when prices change or are snapped: every
+        line for a product-month shares one UnitPrice.
     order_numbers, line_numbers : array-like of int or None
         Per-line entity key for the markdown draw. When present the discount is
         hashed on (OrderNumber, OrderLineNumber) so it varies per line; when
@@ -675,55 +674,44 @@ def build_prices(order_dates, qty, price, *, promo_keys=None,
         up = np.maximum(base_up, 0.0)
         uc = np.clip(base_uc, 0.0, up)
     else:
-        # No SCD2: apply runtime inflation + appearance snapping.
-        # Per-line absolute month — the inflation key AND, in deterministic mode,
-        # the posted-price hash key.
-        order_month_i = order_dates.astype("datetime64[M]").astype("int64")
-        if _skip_inflation:
-            factor = np.ones(n, dtype=np.float64)
+        # No SCD2: price changes + appearance snapping, the same for every line
+        # of a product and month.
+        snaps = bool(appearance.get("enabled", False))
+        changes = not _skip_inflation and (annual_rate != 0.0 or month_sigma > 0.0)
+        if (snaps or changes) and product_ids is None:
+            raise SalesError(
+                "build_prices requires product_ids: the posted price depends on "
+                "the product and the month"
+            )
+        if changes:
+            order_month_i = order_dates.astype("datetime64[M]").astype("int64")
+            factor = _price_change_factor(
+                product_ids, order_month_i - _global_start_month_int(),
+                annual_rate, month_sigma, clip_lo, clip_hi, vol_seed,
+            )
         else:
-            uniq_months, inv = np.unique(order_month_i, return_inverse=True)
+            factor = np.ones(n, dtype=np.float64)
 
-            start_m = _global_start_month_int()
-            months_since = (uniq_months.astype(np.int64) - start_m).astype(np.float64)
-
-            infl = (1.0 + annual_rate) ** (months_since / 12.0)
-            infl = np.where(np.isfinite(infl), infl, 1.0)
-
-            if month_sigma > 0.0:
-                noises = np.fromiter(
-                    (_month_noise(int(m), vol_seed, month_sigma) for m in uniq_months),
-                    dtype=np.float64, count=uniq_months.size)
-            else:
-                noises = np.ones_like(infl)
-
-            factor = np.clip(infl * noises, clip_lo, clip_hi)[inv]
-
-        # Posted price/cost are deterministic per (product, month): when the
-        # appearance snap runs, the stochastic round + ending are hash-seeded on
-        # (product_id, month), so every line for a (product, month) carries the
-        # same UnitPrice (see gotcha #26). product_ids is then required.
-        if appearance.get("enabled", False):
-            if product_ids is None:
-                raise SalesError(
-                    "build_prices requires product_ids to hash-seed the "
-                    "posted-price snap deterministically per (product, month)"
-                )
-            _pid = np.asarray(product_ids)
-            _h_up_round = _price_hash_u01(_pid, order_month_i, _UP_ROUND_SALT)
-            _h_up_end = _price_hash_u01(_pid, order_month_i, _UP_END_SALT)
-            _h_uc_end = _price_hash_u01(_pid, order_month_i, _UC_END_SALT)
+        if snaps:
+            _h_up_round = hash_u01(_UP_ROUND_SALT, product_ids)
+            _h_up_end = hash_u01(_UP_END_SALT, product_ids)
+            _h_uc_end = hash_u01(_UC_END_SALT, product_ids)
         else:
             _h_up_round = _h_up_end = _h_uc_end = None
 
-        up = np.maximum(base_up * factor, 0.0)
-        up = _snap_unit_price(up, appearance,
+        raw_up = np.maximum(base_up * factor, 0.0)
+        up = _snap_unit_price(raw_up, appearance,
                               hash_round=_h_up_round, hash_end=_h_up_end)
-        uc = np.minimum(np.maximum(base_uc * factor, 0.0), up)
-        uc = _snap_cost(uc, appearance, hash_end=_h_uc_end)
+        raw_uc = np.maximum(base_uc * factor, 0.0)
+        uc = _snap_cost(raw_uc, appearance, hash_end=_h_uc_end)
+        if snaps:
+            uc = close_cost(raw_uc, uc, up, raw_up)
         uc = np.minimum(uc, up)
 
-    # ---- 4. Draw markdown discount from ladder ----
+    up = np.round(np.where(np.isfinite(up), up, 0.0), 2)
+    uc = np.minimum(np.round(np.where(np.isfinite(uc), uc, 0.0), 2), up)
+
+    # ---- 4. Discount: the promotion's percentage, or a draw from the ladder ----
     (md_enabled, kind_codes, values, probs,
      max_pct, min_net, allow_neg,
      nz_kind_codes, nz_values, nz_probs) = _load_markdown_cfg()
@@ -744,9 +732,9 @@ def build_prices(order_dates, qty, price, *, promo_keys=None,
         _md_month = order_dates.astype("datetime64[M]").astype("int64")
         u_md = hash_u01(_MARKDOWN_SALT, _md_month)
 
-    # With promotion keys, a discount is a consequence of a promotion — only
-    # promoted lines carry one, drawn from the *nonzero* ladder, so a promoted
-    # line always carries a real markdown while a "no promotion" line never does.
+    # With promotion keys, a discount is a consequence of a promotion: only
+    # promoted lines carry one. It is the promotion's percentage, or without
+    # percentages a draw from the *nonzero* ladder.
     _reconcile_target = (
         md_enabled and promo_keys is not None
         and promo_discount_pct is not None
@@ -789,37 +777,31 @@ def build_prices(order_dates, qty, price, *, promo_keys=None,
         disc = np.minimum(disc, np.maximum(up - (uc + 0.01), 0.0))
     disc = np.minimum(disc, up)
 
-    # Snap discount to appearance grid
-    disc = _snap_discount(disc, up, appearance)
-    disc = np.minimum(disc, up)
+    # A markdown from the ladder lands on the appearance grid. The percentage of a
+    # promotion stays exact: 19% off 289.99 is 55.10.
+    if not _reconcile_target:
+        disc = _snap_discount(disc, up, appearance)
 
     # ---- 6. Round to cents ----
-    up = np.round(np.where(np.isfinite(up), up, 0.0), 2)
-    uc = np.round(np.where(np.isfinite(uc), uc, 0.0), 2)
     disc = np.round(np.clip(np.where(np.isfinite(disc), disc, 0.0), 0.0, up), 2)
     net = np.round(np.maximum(up - disc, 0.0), 2)
 
-    uc = np.minimum(uc, up)
     if not allow_neg:
         # Protect positive margin by reducing discount (not distorting cost)
-        margin_violated = net < uc + 0.01
+        margin_violated = net < uc + 0.005
         if margin_violated.any():
             mv = margin_violated
             # Largest discount that still preserves a +0.01 margin.
             safe = np.maximum(up[mv] - uc[mv] - 0.01, 0.0)
-            # SM-1: re-snap the re-fixed discount onto the appearance grid so it
-            # lands on a configured step instead of an arbitrary `up-uc-0.01`
+            # SM-1: re-snap a re-fixed ladder discount onto the appearance grid so
+            # it lands on a configured step instead of an arbitrary `up-uc-0.01`
             # value. Floor (not the configured round mode) so the snapped
             # discount never rises above the margin-safe ceiling and re-violates.
-            if appearance.get("enabled", False):
-                step = np.maximum(
-                    _choose_step(safe, appearance["d_band_max"], appearance["d_band_step"]),
-                    1.0,
-                )
-                safe = np.floor(safe / step) * step
+            if appearance.get("enabled", False) and not _reconcile_target:
+                step = _choose_step(safe, appearance["d_band_max"], appearance["d_band_step"])
+                safe = _snap_down_to_cents(_quantize(safe, step, "floor"), safe)
             disc[mv] = np.round(np.maximum(safe, 0.0), 2)
             net[mv] = np.round(np.maximum(up[mv] - disc[mv], 0.0), 2)
-    uc = np.round(uc, 2)
 
     price["final_unit_price"] = up
     price["final_unit_cost"] = uc

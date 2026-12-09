@@ -205,12 +205,12 @@ BEGIN
             CAST(@sub_date_inv AS VARCHAR) + ' inversions');
 
         DECLARE @first_period_check INT;
-        SELECT @first_period_check = COUNT(*) FROM (
-            SELECT SubscriptionKey FROM dbo.CustomerSubscriptions
-            GROUP BY SubscriptionKey HAVING SUM(CAST(IsFirstPeriod AS INT)) <> 1
-        ) x;
-        INSERT INTO #R VALUES ('Subscriptions', 'Exactly one first period per subscription',
-            'Each SubscriptionKey must have exactly one row with IsFirstPeriod=1',
+        SELECT @first_period_check = COUNT(*) FROM dbo.CustomerSubscriptions
+        WHERE CAST(IsFirstPeriod AS INT) <> CASE WHEN BillingCycleNumber = 1 THEN 1 ELSE 0 END
+          AND (IsFirstPeriod = 1
+               OR PeriodStartDate > (SELECT MIN(PeriodStartDate) FROM dbo.CustomerSubscriptions));
+        INSERT INTO #R VALUES ('Subscriptions', 'First period is billing cycle 1',
+            'IsFirstPeriod=1 exactly in billing cycle 1 (except subscriptions running on the first day)',
             CASE WHEN @first_period_check = 0 THEN 'PASS' ELSE 'FAIL' END,
             CAST(@first_period_check AS VARCHAR) + ' violations');
 

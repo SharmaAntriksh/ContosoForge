@@ -6,8 +6,8 @@ from typing import Dict, Optional
 import numpy as np
 import pandas as pd
 
-from src.utils.logging_utils import debug
 from src.utils.config_helpers import range2
+from src.utils.name_pools import hash_u64
 from src.defaults import (
     STORE_STAFFING_RANGES as _STAFFING_RANGES,
     STORE_STAFFING_DEFAULT as _STAFFING_DEFAULT,
@@ -19,7 +19,8 @@ from src.defaults import (
     STORE_OWNERSHIP_STAFFING_MULTIPLIER as _OWNERSHIP_STAFFING_MULTIPLIER,
     MIN_PHYSICAL_EMPLOYEE_COUNT as _MIN_PHYSICAL_EMP,
     STORE_ISO_TO_ZONE as _ISO_TO_ZONE,
-    STORE_EU_COUNTRY_CODES as _EU_COUNTRY_CODES,
+    STORE_PHONE_FORMATS as _PHONE_FORMATS,
+    STORE_PHONE_FORMAT_DEFAULT as _PHONE_FORMAT_DEFAULT,
     STORE_FORMATS as _STORE_FORMATS,
     STORE_DEFAULT_FORMATS as _DEFAULT_FORMATS,
     STORE_OWNERSHIP_TYPES as _OWNERSHIP_TYPES,
@@ -193,34 +194,51 @@ def _iso_to_zone(iso: str) -> str:
     return _ISO_TO_ZONE.get(str(iso).strip().upper(), "International")
 
 
-def _build_phone(key: int, iso: str) -> str:
-    """Return a country-formatted synthetic phone number for a single store."""
-    iso = str(iso).strip().upper()
-    a = (key * 7 + 131) % 900 + 100       # 3-digit part  (100-999)
-    b = (key * 13 + 271) % 9000 + 1000    # 4-digit part (1000-9999)
-    c = key % 10000                         # 4-digit suffix
+def _build_phone(key: int, country: str) -> str:
+    """Return a made-up phone number in the format of the store's country."""
+    pattern = _PHONE_FORMATS.get(str(country).strip(), _PHONE_FORMAT_DEFAULT)
+    n = pattern.count("#")
+    # The last four digits come from the key, so numbers repeat less often.
+    head = (int(key) * 7_919 + 1_301) % 10 ** (n - 4)
+    digits = iter(f"{head:0{n - 4}d}{int(key) % 10_000:04d}")
+    return "".join(next(digits) if ch == "#" else ch for ch in pattern)
 
-    if iso in ("USD", "CAD", "MXN"):
-        return f"+1 (555) {a:03d}-{c:04d}"
-    if iso == "GBP":
-        return f"+44 {a:03d} {b // 10:03d} {c:04d}"
-    if iso == "EUR":
-        cc = _EU_COUNTRY_CODES[key % len(_EU_COUNTRY_CODES)]
-        return f"+{cc} {a // 10:02d} {b:04d} {c:04d}"
-    if iso == "INR":
-        return f"+91 {a * 10 + b % 10:05d} {c:05d}"
-    if iso == "AUD":
-        return f"+61 {key % 9 + 2} {a:04d} {c:04d}"
-    if iso in ("CNY", "HKD"):
-        return f"+86 {a:03d} {b:04d} {c:04d}"
-    if iso == "JPY":
-        return f"+81 {a % 90 + 10:02d} {b:04d} {c:04d}"
-    if iso == "SGD":
-        return f"+65 {b:04d} {c:04d}"
-    # Generic international fallback for unrecognized currency codes
-    debug(f"No phone format for ISO code {iso!r} (store key={key}); using generic international format")
-    cc = 10 + key % 89
-    return f"+{cc} {a:03d} {b // 10:03d} {c:04d}"
+
+def store_manager_gender(store_keys: np.ndarray) -> np.ndarray:
+    """Gender of each store's manager.
+
+    Stores picks the manager's name by it and Employees publishes it. It depends
+    only on the StoreKey, because the two dimensions can have different seeds.
+    """
+    h = hash_u64(np.asarray(store_keys, dtype=np.uint64), 0, 7001)
+    return np.where((h & np.uint64(1)) == 0, "Male", "Female").astype(object)
+
+
+def _unique_names(
+    prefix: np.ndarray,
+    options: np.ndarray,
+    start: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Return ``(names, options used)`` with every name "prefix option" different.
+
+    Each row begins at its own option and takes the next one while the name is
+    in use. When a prefix has used every option, the names get a number.
+    """
+    used: set[str] = set()
+    names = np.empty(len(prefix), dtype=object)
+    chosen = np.empty(len(prefix), dtype=object)
+    for i, (text, first) in enumerate(zip(prefix, start)):
+        number = 1
+        while names[i] is None:
+            for step in range(len(options)):
+                option = str(options[(int(first) + step) % len(options)])
+                name = f"{text} {option}" if number == 1 else f"{text} {option} {number}"
+                if name not in used:
+                    used.add(name)
+                    names[i], chosen[i] = name, option
+                    break
+            number += 1
+    return names, chosen
 
 
 def _build_store_format(rng: np.random.Generator, store_type: pd.Series) -> np.ndarray:
@@ -245,6 +263,36 @@ def _build_ownership_type(rng: np.random.Generator, store_type: pd.Series) -> np
     return out
 
 
+def _share_out(labels: list[str], size: int) -> list[np.ndarray]:
+    """Split items into groups of at most about ``size`` that fit their countries.
+
+    ``labels`` holds each item's country ("" for an item that already spans
+    several). A country with at least half a group gets groups of its own, of
+    even size. The rest share groups; if they fill less than half a group, they
+    join the smallest one.
+    """
+    lab = np.asarray(labels, dtype=object)
+    minimum = min(size, max(2, (size + 1) // 2))
+
+    def split(idx: np.ndarray) -> list[np.ndarray]:
+        return np.array_split(idx, -(-len(idx) // size))
+
+    groups: list[np.ndarray] = []
+    shared = np.ones(len(lab), dtype=bool)
+    for country in sorted({c for c in labels if c}):
+        idx = np.flatnonzero(lab == country)
+        if len(idx) >= minimum:
+            groups.extend(split(idx))
+            shared[idx] = False
+    rest = np.flatnonzero(shared)
+    if len(rest) and groups and len(rest) < minimum:
+        smallest = min(range(len(groups)), key=lambda i: len(groups[i]))
+        groups[smallest] = np.concatenate([groups[smallest], rest])
+    elif len(rest):
+        groups.extend(split(rest))
+    return groups
+
+
 def _build_hierarchy(
     geo_keys: np.ndarray,
     iso_by_geo: Optional[dict[int, str]],
@@ -257,9 +305,10 @@ def _build_hierarchy(
     Derive (StoreZone, StoreDistrict, StoreRegion, district_id, region_id)
     from GeographyKey + ISOCode.
 
-    Districts and regions are assigned per *country within zone* so stores in
-    different countries (e.g. China vs Australia) never share a district,
-    or a region, even when they belong to the same zone ("Asia Pacific").
+    Districts and regions never cross a zone. Countries with enough stores get
+    districts of their own, and those with enough districts get regions of their
+    own; smaller countries of a zone share, so that a single store does not need
+    its own district and regional manager (see ``_share_out``).
     Within each country, stores are ordered by ``(GeographyKey, StoreKey)`` so
     input row order cannot silently redefine the management hierarchy. Region
     and district IDs remain globally unique integer surrogate identities.
@@ -286,42 +335,30 @@ def _build_hierarchy(
     else:
         zones[:] = "International"
 
-    # Country label per store (used for sub-grouping within a zone)
-    countries = np.empty(n, dtype=object)
-    if country_by_geo:
-        countries = np.array([country_by_geo.get(int(gk), "Unknown") for gk in geo_keys], dtype=object)
-    else:
-        countries[:] = "Unknown"
+    countries = [
+        str(country_by_geo.get(int(gk), "Unknown")) if country_by_geo else "Unknown"
+        for gk in geo_keys
+    ]
 
-    # Assign districts: iterate zone → country within zone → sequential IDs
     district_id = np.zeros(n, dtype=np.int32)
     region_id = np.zeros(n, dtype=np.int32)
     next_did = 1
     next_rid = 1
-    for z in sorted(np.unique(zones)):
-        z_mask = zones == z
-        z_countries = countries[z_mask]
-        z_idx = np.where(z_mask)[0]
-
-        for c in sorted(np.unique(z_countries)):
-            c_local = z_countries == c
-            idx = z_idx[c_local]
-            idx = idx[np.lexsort((store_keys[idx], geo_keys[idx]))]
-            local_did = np.arange(len(idx)) // district_size
-            district_id[idx] = (local_did + next_did).astype(np.int32)
-            n_districts = int(local_did.max()) + 1 if len(idx) > 0 else 0
-            local_rid_by_district = (
-                np.arange(n_districts, dtype=np.int32) // districts_per_region
-            )
-            region_id[idx] = (
-                local_rid_by_district[local_did] + next_rid
-            ).astype(np.int32)
-            next_did += n_districts
-            next_rid += (
-                int(local_rid_by_district.max()) + 1
-                if n_districts > 0
-                else 0
-            )
+    for zone in sorted(set(zones)):
+        stores = np.array(sorted(
+            np.flatnonzero(zones == zone),
+            key=lambda i: (countries[i], geo_keys[i], store_keys[i]),
+        ))
+        districts = [stores[d] for d in _share_out([countries[i] for i in stores], district_size)]
+        spans = [{countries[i] for i in d} for d in districts]
+        for region in _share_out(
+            [next(iter(s)) if len(s) == 1 else "" for s in spans], districts_per_region,
+        ):
+            for d in region:
+                district_id[districts[d]] = next_did
+                region_id[districts[d]] = next_rid
+                next_did += 1
+            next_rid += 1
 
     store_districts = np.char.add("District ", district_id.astype(str))
     store_regions   = np.char.add("Region ", region_id.astype(str))
@@ -350,5 +387,3 @@ def _build_emails(
         np.char.add(np.char.add(area_slug.astype(str), np.char.add(".", sn_arr.astype(str))), np.char.add("@", domains.astype(str))),
     )
     return out
-
-

@@ -8,10 +8,14 @@ import numpy as np
 import pandas as pd
 
 from src.utils.logging_utils import warn
-from src.utils.config_helpers import int_or, rand_dates_between
+from src.utils.config_helpers import int_or
 from src.defaults import (
     EMPLOYEE_PART_TIME_RATE_BY_ROLE,
     EMPLOYEE_PART_TIME_FTE_VALUES,
+    EMPLOYEE_OPENING_TEAM_LEAD_DAYS,
+    EMPLOYEE_RETENTION_ROOM,
+    EMPLOYEE_TENURE_MAX_YEARS,
+    EMPLOYEE_TENURE_MEAN_YEARS,
     ONLINE_SALES_REP_ROLE,
     MID_WINDOW_MANAGER_LEAD_MIN_DAYS,
     MID_WINDOW_MANAGER_LEAD_MAX_DAYS,
@@ -377,6 +381,7 @@ def assign_employment_dates_status(
     store_opening_dates,
     store_closing_dates,
     store_close_reasons=None,
+    retention_room=None,
 ):
     # ------------------------------------------------------------------
     # EmploymentType & FTE — determined at hire based on role
@@ -400,62 +405,31 @@ def assign_employment_dates_status(
     # ------------------------------------------------------------------
     n = len(df)
     ps_role_str = str(primary_sales_role or "Sales Associate")
-
     org_level = pd.to_numeric(df["OrgLevel"], errors="coerce").fillna(0).astype(np.int32)
-    is_sales_associate = (org_level == 6) & (df["Title"].astype(str) == ps_role_str)
-    sa_mask_np = is_sales_associate.to_numpy()
 
-    # Hire dates: SAs hired before their store opens (or dataset start);
-    # everyone else random within the general window.
-    # Static model: all employees hired before global_start
-    hire_start_general = global_start - pd.Timedelta(days=365 * 5)
-    hire_dates = rand_dates_between(rng, hire_start_general, global_start, n)
-
-    n_sa = int(sa_mask_np.sum())
-    if n_sa > 0:
-        if store_opening_dates:
-            # Per-SA upper bound: min(global_start, store_opening_date)
-            sa_store_keys = pd.to_numeric(
-                df.loc[sa_mask_np, "StoreKey"], errors="coerce"
-            ).fillna(0).astype(np.int32).to_numpy()
-            sa_upper = np.array([
-                min(global_start, store_opening_dates.get(int(sk), global_start))
-                for sk in sa_store_keys
-            ], dtype="datetime64[ns]")
-            # Clamp: upper must be >= hire_start_general
-            sa_lower = np.full(n_sa, hire_start_general, dtype="datetime64[ns]")
-            sa_upper = np.maximum(sa_upper, sa_lower + np.timedelta64(1, "D"))
-            # Vectorized random hire dates per-SA
-            lo_i = sa_lower.astype("int64")
-            hi_i = sa_upper.astype("int64")
-            sa_hire_i = rng.integers(lo_i, hi_i + 1, dtype=np.int64)
-            hire_dates.iloc[sa_mask_np] = pd.to_datetime(
-                sa_hire_i, unit="ns"
-            ).normalize().to_numpy()
-        else:
-            sa_hire = rand_dates_between(rng, hire_start_general, global_start, n_sa)
-            hire_dates.iloc[sa_mask_np] = sa_hire.to_numpy()
-
-    # Store managers: hire before their store opens
+    # Static model: everyone is hired before the data begins. How long before is
+    # a draw by org level. A store's people cannot predate the store: whoever
+    # would, belongs to the team that started in the days before it opened.
+    level = org_level.to_numpy()
+    mean_years = np.array([EMPLOYEE_TENURE_MEAN_YEARS.get(int(lv), 3.0) for lv in level])
+    tenure_years = np.minimum(
+        rng.exponential(1.0, size=n) * mean_years, EMPLOYEE_TENURE_MAX_YEARS,
+    )
+    start_day = np.datetime64(pd.Timestamp(global_start).normalize(), "D")
+    hired = start_day - np.maximum(1, tenure_years * 365.25).astype(np.int64)
+    lead_lo, lead_hi = EMPLOYEE_OPENING_TEAM_LEAD_DAYS
+    lead = rng.integers(lead_lo, lead_hi + 1, size=n)
+    mgr_lead = rng.integers(
+        MID_WINDOW_MANAGER_LEAD_MIN_DAYS, MID_WINDOW_MANAGER_LEAD_MAX_DAYS + 1, size=n,
+    )
+    lead = np.where((df["Title"].astype(str) == "Store Manager").to_numpy(), mgr_lead, lead)
     if store_opening_dates:
-        mgr_mask_np = (df["Title"].astype(str) == "Store Manager").to_numpy()
-        n_mgr = int(mgr_mask_np.sum())
-        if n_mgr > 0:
-            mgr_store_keys = pd.to_numeric(
-                df.loc[mgr_mask_np, "StoreKey"], errors="coerce"
-            ).fillna(0).astype(np.int32).to_numpy()
-            mgr_upper = np.array([
-                min(global_end, store_opening_dates.get(int(sk), global_end))
-                for sk in mgr_store_keys
-            ], dtype="datetime64[ns]")
-            mgr_lower = np.full(n_mgr, hire_start_general, dtype="datetime64[ns]")
-            mgr_upper = np.maximum(mgr_upper, mgr_lower + np.timedelta64(1, "D"))
-            lo_i = mgr_lower.astype("int64")
-            hi_i = mgr_upper.astype("int64")
-            mgr_hire_i = rng.integers(lo_i, hi_i + 1, dtype=np.int64)
-            hire_dates.iloc[mgr_mask_np] = pd.to_datetime(
-                mgr_hire_i, unit="ns"
-            ).normalize().to_numpy()
+        opened = pd.to_datetime(df["StoreKey"].map(
+            lambda s: store_opening_dates.get(int(s)) if pd.notna(s) else None
+        )).to_numpy("datetime64[D]")
+        opening_team = ~np.isnat(opened) & (opened <= start_day) & (hired < opened)
+        hired = np.where(opening_team, opened - lead, hired)
+    hire_dates = pd.Series(hired.astype("datetime64[ns]"), index=df.index)
 
     # ------------------------------------------------------------------
     # Mid-window opening ramp — stores that open strictly after global_start
@@ -465,9 +439,7 @@ def assign_employment_dates_status(
     # coverage from the store's first month), and other staff trickle in over
     # [O, O + ramp]. The bridge clamps every start up to O, so managers/sales
     # show at O and other staff spread O..O+ramp. Inert (draws no RNG) when no
-    # store opens mid-window, so the default (shifted) output is byte-identical.
-    # This overrides the hire dates the SA/manager blocks above assigned for
-    # these rows; those blocks still draw so the RNG stream stays aligned.
+    # store opens mid-window. This overrides the hire dates drawn above.
     # ------------------------------------------------------------------
     if store_opening_dates:
         open_per_emp = pd.to_datetime(
@@ -542,7 +514,9 @@ def assign_employment_dates_status(
     # Selection is exact-count and deterministic on this dimension RNG.
     if store_closing_dates:
         sk_all_np = pd.to_numeric(df["StoreKey"], errors="coerce").fillna(0).astype(np.int32).to_numpy()
-        for close_sk, close_date in store_closing_dates.items():
+        for close_sk, close_date in sorted(
+            store_closing_dates.items(), key=lambda kv: (pd.Timestamp(kv[1]), int(kv[0])),
+        ):
             close_date = pd.to_datetime(close_date).normalize()
             if close_date < global_start or close_date > global_end:
                 continue
@@ -568,6 +542,9 @@ def assign_employment_dates_status(
                 len(eligible_idx),
                 max(0, int(round(len(store_idx) * retain_share))),
             )
+            # The other stores of the country must have a place for them.
+            if retention_room is not None:
+                n_retain = retention_room.take(int(close_sk), close_date, n_retain)
             if n_retain > 0:
                 retained_idx = rng.choice(eligible_idx, size=n_retain, replace=False)
                 df.loc[retained_idx, "TerminationDate"] = pd.NaT
@@ -575,21 +552,63 @@ def assign_employment_dates_status(
                 df.loc[retained_idx, "TerminationReason"] = pd.NA
 
 
+class RetentionRoom:
+    """Places left for people who stay with the company when their store closes.
+
+    They can only move to a store in the same country that is open then and stays
+    open. Together these stores take ``EMPLOYEE_RETENTION_ROOM`` of their planned
+    staff.
+    """
+
+    def __init__(self, stores, country_by_geo, opening_dates, closing_dates):
+        physical = stores[~is_online_store_key(stores["StoreKey"])]
+        keys = physical["StoreKey"].astype(int).tolist()
+        self._country = {
+            k: str((country_by_geo or {}).get(int(g), ""))
+            for k, g in zip(keys, physical["GeographyKey"])
+        }
+        counts = pd.to_numeric(physical["EmployeeCount"], errors="coerce").fillna(0)
+        self._planned = dict(zip(keys, counts.astype(int).tolist()))
+        self._opening = opening_dates or {}
+        self._closing = closing_dates or {}
+        self._taken: dict[str, int] = {}
+
+    def take(self, store_key: int, close_date: pd.Timestamp, wanted: int) -> int:
+        """Reserve up to ``wanted`` places and return how many there are."""
+        country = self._country.get(store_key, "")
+        planned = sum(
+            n for k, n in self._planned.items()
+            if k != store_key and self._country[k] == country and k not in self._closing
+            and (k not in self._opening or self._opening[k] <= close_date)
+        )
+        places = int(planned * EMPLOYEE_RETENTION_ROOM)
+        taken = self._taken.get(country, 0)
+        got = max(0, min(wanted, places - taken))
+        self._taken[country] = taken + got
+        return got
+
+
 def finalize_employees(
     df,
     *,
     seed,
     people_pools,
+    work_geo,
     iso_by_geo,
     default_region,
     store_manager_names,
+    country_by_geo=None,
+    store_manager_genders=None,
 ):
     # Names
     _apply_deterministic_names(
         df,
         seed=int(seed),
         people_pools=people_pools,
+        work_geo=work_geo,
         iso_by_geo=iso_by_geo,
+        country_by_geo=country_by_geo,
+        store_manager_genders=store_manager_genders,
         default_region=default_region,
     )
 

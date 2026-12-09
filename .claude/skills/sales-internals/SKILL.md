@@ -40,8 +40,8 @@ in each.
 - **Worker-lifetime caches must be keyed by EVERY variable their value depends on.**
   Workers are reused across chunks and the month loop can skip months, so a cache whose
   key omits a dimension becomes first-writer-wins → chunk/worker-order dependent. This
-  bit `_sample_brand_aware`'s product-CDF cache: keyed by *calendar* month but the brand
-  mix is an *absolute*-month quantity, so it now keys on `m_offset`. Guard:
+  bit an earlier product-CDF cache: keyed by *calendar* month but the brand
+  mix is an *absolute*-month quantity, so such caches key on `m_offset`. Guard:
   `tests/test_sales_determinism_workers.py` (seed 20250701).
 - **The per-month plan is global; chunks only shard the order-id index space.** The
   coordinator computes `State.sales_rows_per_month` (R[m]), `sales_orders_per_month`
@@ -60,17 +60,17 @@ in each.
   (e.g. SplitMix64 of `(OrderNumber, OrderLineNumber)`) so it's identical regardless of
   chunk/worker. The following features have zero/off compatibility paths; check their tests
   rather than assuming every new model has a legacy toggle: elasticity (`models.quantity.elasticity`),
-  promo salience (`models.promotions`), basket theme (`models.basket`), fulfillment
+  promo salience (`models.promotions`), basket companions (`models.basket`), fulfillment
   friction (`models.fulfillment`). Markdown discounts are always reconciled with
   promotions (no toggle). The friction hash is recomputed
-  identically in the separate returns pass — distinct salts keep basket and friction
+  identically in the separate returns pass — distinct salts keep product choice and friction
   independent. Guard: `tests/test_sales_phase3_fidelity.py`.
 - **Deterministic posted price:** `UnitPrice`/`UnitCost` are deterministic per
-  `(product, month)` — the stochastic snap is hash-seeded on `(ProductID, month)`
-  (`_price_hash_u01`), so all lines for a product-month share one list price. Only
-  `DiscountAmount`/`NetPrice` vary per line. Gated by
-  `models.pricing.appearance.deterministic` (default true); the OFF path preserves the
-  legacy per-row snap byte-for-byte. Guards:
+  `(product, month)`, so all lines for a product-month share one price. Only
+  `DiscountAmount`/`NetPrice` vary per line. `_price_change_factor` hashes a product's
+  change months and the size of each change; the price point (rounding threshold and
+  ending) is hashed per product only. Adding the month to that hash would let the price
+  move without a price change. Guards:
   `tests/test_pricing_pipeline.py::TestDeterministicPostedPrice` and
   `tests/test_sales_phase3_fidelity.py`.
 
@@ -85,10 +85,17 @@ hash/counter inputs. Never use Python's process-randomized `hash()` for seeds.
 
 Customer, product, and channel/time sampling have dedicated counter guards:
 `test_customer_temporal_mix.py`, `test_product_temporal_mix.py`,
-`test_temporal_mix.py`, `test_product_sampling_counter.py`, and
+`test_temporal_mix.py`, `test_shopping.py`, and
 `test_channel_time_counter.py`. Use those alongside the worker/chunk/snapshot
 checks when changing sampling. Do not replace counter draws with chunk RNG draws
 merely because a worker-invariance test still passes.
+
+Where people shop and what they buy is split in two: `prep/shopping.py` turns the
+curated tables in `src/defaults.py` (`SHOPPING_KINDS`, `SUBCATEGORY_SHOPPING`,
+`BASKET_GROUPS`) into arrays, and `core/store_choice.py` and `core/product_choice.py`
+draw from them. The store is chosen before the products: later steps must not move a
+line to a product the store does not carry. A new subcategory needs a row in
+`SUBCATEGORY_SHOPPING`.
 
 The worker boundary is typed: coordinator holders in `prep/run_config.py`,
 `SalesWorkerCfg` in `prep/worker_cfg_schema.py`, then a dict on the wire and
@@ -153,7 +160,7 @@ src/facts/sales/
     globals.py                 # State class + bind_globals()
     chunk_builder.py           # per-chunk row assembly (CDF sampling, ID math)
     core/                      # customer_sampling, orders, promotions, allocation,
-                               #   pricing, delivery, basket
+                               #   pricing, delivery, store_choice, product_choice
   sales_models/                # quantity model (Poisson), pricing pipeline
   sales_worker/                # pool, task defs, init_sales_worker
   sales_writer/                # parquet merge / delta / csv writers

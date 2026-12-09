@@ -9,6 +9,12 @@
 .PARAMETER Reload
     Pass -Reload to enable auto-reload during development.
 
+.PARAMETER Host_
+    Address to listen on (default 127.0.0.1). The server answers only requests
+    for localhost, so another address is added to WEB_ALLOWED_HOSTS for this run.
+    With 0.0.0.0 the browser opens 127.0.0.1; to reach the UI from another
+    computer, add this computer's name or address to WEB_ALLOWED_HOSTS.
+
 .EXAMPLE
     .\scripts\run_web.ps1
     .\scripts\run_web.ps1 -Reload
@@ -57,7 +63,16 @@ try {
     }
 
     # Launch
-    $Url = "http://${Host_}:${Port}"
+    # web/api.py answers only requests for localhost: allow the chosen address
+    # too, and open a wildcard bind through 127.0.0.1.
+    $BrowseHost = $Host_
+    if ($Host_ -in @("0.0.0.0", "::", "[::]")) {
+        $BrowseHost = "127.0.0.1"
+    } elseif ($Host_ -notin @("127.0.0.1", "localhost", "::1", "[::1]")) {
+        $Allowed = @(@($env:WEB_ALLOWED_HOSTS -split ",") | Where-Object { $_ -and $_.Trim() })
+        $env:WEB_ALLOWED_HOSTS = (@($Allowed) + $Host_.Trim("[]")) -join ","
+    }
+    $Url = "http://${BrowseHost}:${Port}"
     $UvicornArgs = @("--host", $Host_, "--port", $Port)
     if ($Reload) { $UvicornArgs += "--reload" }
 

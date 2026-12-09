@@ -3,12 +3,10 @@ from __future__ import annotations
 from src.utils.config_helpers import int_or, float_or, str_or
 from .init import (
     init_sales_worker,
-    build_buckets_from_key,
     as_int64,
     as_f64,
     dense_map,
     infer_T_from_date_pool,
-    _build_buckets_from_brand_key,
 )
 from .io import (
     ChunkIOConfig,
@@ -53,7 +51,6 @@ __all__ = [
     "ReturnsConfig",
     "build_sales_returns_from_detail",
 
-    "build_buckets_from_key",
     "int_or",
     "float_or",
     "str_or",
@@ -63,7 +60,6 @@ __all__ = [
     "infer_T_from_date_pool",
 
     # legacy/back-compat names used across older worker code
-    "_build_buckets_from_brand_key",
     "_int_or",
     "_float_or",
     "_str_or",

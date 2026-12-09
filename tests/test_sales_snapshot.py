@@ -131,9 +131,10 @@ _FIXTURES = {
     "scd2": (_fx_scd2, "parquet", "scd2"),
 }
 
-# Shared dimension sets: name -> fixture whose config builds them.
+# Shared dimension sets: name -> fixture whose config builds them. The plain set
+# comes from the returns fixture so return_reasons exists for the run that needs it.
 _DIM_SETS = {
-    "plain": "default",
+    "plain": "returns_both_csv",
     "scd2": "scd2",
 }
 

@@ -192,7 +192,33 @@ class TestGenerateStoreTable:
             "StoreDistrictId", "StoreRegionId",
         ]
         pd.testing.assert_frame_equal(left[cols], right[cols])
-    def test_regions_do_not_cross_country_boundary(self):
+
+    def test_small_countries_share_a_district_within_their_zone(self):
+        country = {
+            **dict.fromkeys(range(1, 13), "Germany"),
+            13: "Norway", 14: "Poland", 15: "Sweden", 16: "Denmark", 17: "Canada",
+        }
+        iso = {
+            **dict.fromkeys(range(1, 13), "EUR"),
+            13: "NOK", 14: "PLN", 15: "SEK", 16: "DKK", 17: "CAD",
+        }
+        zone, _, _, district, region = _build_hierarchy(
+            geo_keys=np.arange(1, 18), store_keys=np.arange(1, 18),
+            iso_by_geo=iso, country_by_geo=country, district_size=6, districts_per_region=4,
+        )
+        out = pd.DataFrame({
+            "Country": list(country.values()), "Zone": zone, "District": district, "Region": region,
+        })
+        # Twelve stores fill two districts of their own; the four others share one.
+        assert out[out["Country"] == "Germany"].groupby("District").size().tolist() == [6, 6]
+        nordic = out[out["Country"].isin(["Norway", "Poland", "Sweden", "Denmark"])]
+        assert nordic["District"].nunique() == 1
+        assert not set(nordic["District"]) & set(out.loc[out["Country"] == "Germany", "District"])
+        assert out.groupby("District")["Zone"].nunique().max() == 1
+        assert out.groupby("Region")["Zone"].nunique().max() == 1
+        assert out.groupby("District")["Region"].nunique().max() == 1
+
+    def test_larger_countries_have_their_own_districts_and_regions(self):
         geo_keys = np.arange(1, 9, dtype=np.int64)
         store_keys = np.arange(101, 109, dtype=np.int32)
         iso_by_geo = {key: "EUR" for key in geo_keys}
@@ -594,7 +620,7 @@ class TestGeneratePromotionsCatalog:
             "PromotionKey", "PromotionLabel", "PromotionName",
             "PromotionDescription", "DiscountPct", "PromotionType",
             "PromotionCategory", "PromotionYear", "PromotionSequence",
-            "StartDate", "EndDate",
+            "StartDate", "EndDate", "PromotionCountry",
         ]
         assert list(df.columns) == expected
 
@@ -691,17 +717,17 @@ class TestGeneratePromotionsCatalog:
         assert len(df) >= 1
 
     def test_last_year_wrapping_holiday_survives(self):
-        """New Year wraps into year+1; on the final year it is clamped to the
-        range end rather than silently dropped (regression)."""
+        """New Year runs over 1 January: the first and the last one are cut to the
+        dates of the data, not dropped."""
         years, windows = self._windows("2023-01-01", "2023-12-31")
         df = generate_promotions_catalog(
             years=years, year_windows=windows,
             seed=42, **_NO_CAMPAIGNS,
         )
         ny = df[df["PromotionName"] == "New Year"]
-        assert len(ny) == 1
-        assert (ny["StartDate"] < ny["EndDate"]).all()
-        assert ny["EndDate"].iloc[0] <= pd.Timestamp("2023-12-31")
+        assert ny["PromotionYear"].tolist() == [2023, 2024]
+        assert ny["StartDate"].iloc[0] == pd.Timestamp("2023-01-01")
+        assert ny["EndDate"].iloc[1] == pd.Timestamp("2023-12-31")
 
 
 # ===================================================================
@@ -1129,7 +1155,7 @@ class TestGenerateEmployeeDimension:
         """Planned closures retain the configured share for reassignment."""
         stores = self._make_stores(n=2)
         stores["StoreType"] = "Supermarket"
-        stores["EmployeeCount"] = 10
+        stores["EmployeeCount"] = [10, 80]  # room for 8 more
         df = generate_employee_dimension(
             stores=stores,
             seed=seed,
@@ -1168,6 +1194,26 @@ class TestGenerateEmployeeDimension:
         retained_keys = set(store_emp.loc[store_emp["IsActive"], "EmployeeKey"])
         assert set(effective.loc[effective["EmployeeKey"].isin(retained_keys), "StoreKey"]) == {2}
         assert store_emp["HomeStoreKey"].eq(1).all()
+
+    def test_store_closure_retains_nobody_without_room_in_the_country(self, people_pools):
+        stores = self._make_stores(n=3)
+        stores["StoreType"] = "Supermarket"
+        stores["EmployeeCount"] = [10, 70, 10]
+        stores["GeographyKey"] = [1, 2, 1]
+
+        def retained(country_by_geo):
+            df = generate_employee_dimension(
+                stores=stores, seed=42,
+                global_start=pd.Timestamp("2021-01-01"), global_end=pd.Timestamp("2025-12-31"),
+                people_pools=people_pools,
+                store_closing_dates={1: pd.Timestamp("2024-07-01")},
+                store_close_reasons={1: "Lease Ended"},
+                country_by_geo=country_by_geo,
+            )
+            return int(df.loc[df["HomeStoreKey"] == 1, "IsActive"].sum())
+
+        assert retained({1: "France", 2: "France"}) == 8
+        assert retained({1: "France", 2: "Germany"}) == 1  # the other store has 10
 
     def test_every_store_has_sa_hired_before_start(self, people_pools):
         """Every store should have at least one SA hired at or before global_start."""
@@ -1741,9 +1787,10 @@ class TestCustomerGenerator:
         """Home/Work addresses are street-line only (no embedded city/state)."""
         cfg = self._minimal_cfg(n=100)
         customers_df, *_ = self._run(cfg)
-        pat = r"^\d+ .+, (Apt|Suite|Unit|Fl|#) \d+$"
-        assert customers_df["HomeAddress"].str.match(pat).all()
-        assert customers_df["WorkAddress"].str.match(pat).all()
+        assert customers_df["HomeAddress"].str.match(r"^\d+ \w+ \w+(, (Apt|Unit|#) \d{1,4})?$").all()
+        assert customers_df["WorkAddress"].str.match(r"^\d+ \w+ \w+(, (Suite|Unit|Fl) \d{1,4})?$").all()
+        # Houses have no unit number, flats do.
+        assert 0.2 < customers_df["HomeAddress"].str.contains(",").mean() < 0.7
         # Fixture city/state names must not appear in the address string.
         assert not customers_df["HomeAddress"].str.contains(r"City\d|State\d").any()
 
@@ -2135,9 +2182,13 @@ class TestTriangulateRates:
             rows.append({"Date": d.date(), "FromCurrency": "USD", "ToCurrency": "GBP", "Rate": 0.80})
         return pd.DataFrame(rows)
 
+    @staticmethod
+    def _other(df):
+        return df[df["FromCurrency"] != df["ToCurrency"]]
+
     def test_direct_usd_to_eur(self):
         from src.dimensions.exchange_rates.exchange_rates import _triangulate_rates
-        df = _triangulate_rates(self._master(), ["USD"], ["EUR"])
+        df = self._other(_triangulate_rates(self._master(), ["USD"], ["EUR"]))
         assert len(df) == 3
         assert (df["FromCurrency"] == "USD").all()
         assert (df["ToCurrency"] == "EUR").all()
@@ -2145,31 +2196,32 @@ class TestTriangulateRates:
 
     def test_inverse_eur_to_usd(self):
         from src.dimensions.exchange_rates.exchange_rates import _triangulate_rates
-        df = _triangulate_rates(self._master(), ["EUR"], ["USD"])
+        df = self._other(_triangulate_rates(self._master(), ["EUR"], ["USD"]))
         assert len(df) == 3
         assert np.allclose(df["Rate"], 1.0 / 0.90)
 
     def test_cross_eur_to_gbp(self):
         from src.dimensions.exchange_rates.exchange_rates import _triangulate_rates
-        df = _triangulate_rates(self._master(), ["EUR"], ["GBP"])
+        df = self._other(_triangulate_rates(self._master(), ["EUR"], ["GBP"]))
         assert len(df) == 3
         # EUR→GBP = rate(USD→GBP) / rate(USD→EUR) = 0.80 / 0.90
         assert np.allclose(df["Rate"], 0.80 / 0.90)
 
-    def test_same_currency_excluded(self):
+    def test_same_currency_has_rate_one(self):
         from src.dimensions.exchange_rates.exchange_rates import _triangulate_rates
         df = _triangulate_rates(self._master(), ["EUR"], ["EUR"])
-        assert len(df) == 0
+        assert len(df) == 3
+        assert (df["Rate"] == 1.0).all()
 
     def test_multiple_from_to(self):
         from src.dimensions.exchange_rates.exchange_rates import _triangulate_rates
         df = _triangulate_rates(self._master(), ["USD", "EUR"], ["EUR", "GBP"])
         pairs = set(zip(df["FromCurrency"], df["ToCurrency"]))
-        # USD→EUR, USD→GBP, EUR→GBP (EUR→EUR excluded)
         assert ("USD", "EUR") in pairs
         assert ("USD", "GBP") in pairs
         assert ("EUR", "GBP") in pairs
-        assert ("EUR", "EUR") not in pairs
+        assert ("EUR", "EUR") in pairs
+        assert not df.duplicated(["Date", "FromCurrency", "ToCurrency"]).any()
 
 
 # ===================================================================

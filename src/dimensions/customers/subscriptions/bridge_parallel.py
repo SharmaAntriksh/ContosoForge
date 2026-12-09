@@ -17,9 +17,10 @@ from .helpers import (
     SubscriptionsCfg,
     _NS_PER_DAY,
     bridge_schema,
-    build_type_groups,
+    company_flags,
     compute_customer_windows,
     generate_subscriptions_bulk,
+    plan_groups_by_customer_type,
     write_empty_bridge,
 )
 
@@ -32,13 +33,17 @@ class _SubWorkerTask(NamedTuple):
     eligible_lo: np.ndarray
     eligible_hi: np.ndarray
     eligible_span: np.ndarray
+    eligible_company: np.ndarray
     plan_keys: np.ndarray
     plan_cycle_prices: np.ndarray
     plan_cycle_months: np.ndarray
     plan_launch_ns: np.ndarray
+    plan_has_trial: np.ndarray
     unique_types: np.ndarray
     type_members: list
     type_weights: np.ndarray
+    company_groups: tuple
+    g_start_ns: int
     g_end_ns: int
     max_subs: int
     avg_subscriptions: float
@@ -81,6 +86,10 @@ def _subscription_worker_task(args: _SubWorkerTask) -> Dict[str, Any]:
         rng=rng,
         sub_key_start=args.sub_key_start,
         plan_launch_ns=args.plan_launch_ns,
+        plan_has_trial=args.plan_has_trial,
+        eligible_company=args.eligible_company,
+        company_groups=args.company_groups,
+        g_start_ns=args.g_start_ns,
     )
 
     n_rows = len(table)
@@ -153,13 +162,13 @@ def write_bridge_parallel(
         raise DimensionError("customers must include CustomerKey")
 
     plan_keys = dim_plans["PlanKey"].astype(np.int32).to_numpy()
-    plan_types = dim_plans["PlanType"].astype(str).to_numpy()
     plan_cycle_prices = dim_plans["CyclePrice"].to_numpy(dtype=np.float64, na_value=0.0)
     plan_cycle_months = dim_plans["CycleMonths"].astype(np.int32).to_numpy()
     plan_launch_ns = pd.to_datetime(dim_plans["LaunchDate"]).to_numpy(
         dtype="datetime64[ns]",
     ).view(np.int64)
-    unique_types, type_members, type_weights = build_type_groups(plan_types)
+    plan_has_trial = dim_plans["HasFreeTrial"].to_numpy(dtype=bool)
+    (unique_types, type_members, type_weights), company_groups = plan_groups_by_customer_type(dim_plans)
 
     cust_keys, cust_start_ns, cust_end_ns = compute_customer_windows(customers, g_start, g_end)
     g_end_ns = np.int64(g_end.value)
@@ -175,6 +184,7 @@ def write_bridge_parallel(
     eligible_lo = cust_start_ns[_part_idx[_ok]]
     eligible_hi = cust_end_ns[_part_idx[_ok]]
     eligible_span = _spans[_ok]
+    eligible_company = company_flags(customers)[_part_idx[_ok]]
     n_eligible = len(eligible_ck)
 
     if n_eligible == 0:
@@ -210,13 +220,17 @@ def write_bridge_parallel(
             eligible_lo=eligible_lo[indices],
             eligible_hi=eligible_hi[indices],
             eligible_span=eligible_span[indices],
+            eligible_company=eligible_company[indices],
             plan_keys=plan_keys,
             plan_cycle_prices=plan_cycle_prices,
             plan_cycle_months=plan_cycle_months,
             plan_launch_ns=plan_launch_ns,
+            plan_has_trial=plan_has_trial,
             unique_types=unique_types,
             type_members=type_members,
             type_weights=type_weights,
+            company_groups=company_groups,
+            g_start_ns=int(g_start.value),
             g_end_ns=int(g_end_ns),
             max_subs=max_subs,
             avg_subscriptions=c.avg_subscriptions,

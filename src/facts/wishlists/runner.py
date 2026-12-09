@@ -43,6 +43,7 @@ from src.facts.wishlists.selection import (
     generate_wishlist_items,
     pool_to_dict,
 )
+from src.facts.shared.customer_versions import CustomerVersions, build_customer_versions
 from src.utils.logging_utils import info, skip
 from src.defaults import WISHLIST_PARALLEL_THRESHOLD, FACT_MAX_PARALLEL_CHUNKS
 
@@ -55,15 +56,19 @@ def _compute_customer_windows(
     customers: pd.DataFrame,
     g_start: pd.Timestamp,
     g_end: pd.Timestamp,
-    pre_browse_days: int,
-) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Return keys, first and last wishlist time, and share of items in the data.
+
+    A wishlist belongs to an account, so it opens on the customer's start date.
+    Customers from before the data added part of their items before it. Only the
+    share of their time that lies within the data counts.
+    """
     cust_keys = customers["CustomerKey"].astype(np.int64).to_numpy()
     order = np.argsort(cust_keys)
     cust_keys = cust_keys[order]
 
     g_start_ns = np.int64(g_start.value)
     g_end_ns = np.int64(g_end.value)
-    browse_offset_ns = np.int64(pre_browse_days) * NS_PER_DAY
 
     if "CustomerStartDate" in customers.columns:
         start_vals = customers["CustomerStartDate"].to_numpy().astype("datetime64[ns]")
@@ -82,13 +87,15 @@ def _compute_customer_windows(
     start_ns = start_ns[order]
     end_ns = end_ns[order]
 
-    earliest_ns = start_ns - browse_offset_ns
-    floor_ns = g_start_ns - browse_offset_ns
-    earliest_ns = np.maximum(earliest_ns, floor_ns)
+    # Products are on sale from the first day of the data. A window that opened
+    # earlier would move all its earlier dates to that day.
+    opened_ns = start_ns
+    earliest_ns = np.maximum(opened_ns, g_start_ns)
     latest_ns = np.clip(end_ns, g_start_ns, g_end_ns)
     latest_ns = np.maximum(latest_ns, earliest_ns + NS_PER_DAY)
 
-    return cust_keys, earliest_ns, latest_ns
+    item_share = (latest_ns - earliest_ns) / (latest_ns - np.minimum(opened_ns, earliest_ns))
+    return cust_keys, earliest_ns, latest_ns, item_share
 
 
 # ---------------------------------------------------------------------------
@@ -293,12 +300,13 @@ def _write_bridge(
     scd2_lookup: Optional[Tuple[np.ndarray, ...]] = None,
     product_key_to_idx: Optional[pd.Series] = None,
     product_start_ns: Optional[np.ndarray] = None,
+    customer_versions: Optional[CustomerVersions] = None,
 ) -> int:
     rng = np.random.default_rng(c.seed)
     schema = bridge_schema()
 
-    cust_keys, earliest_ns, latest_ns = _compute_customer_windows(
-        customers, g_start, g_end, c.pre_browse_days,
+    cust_keys, earliest_ns, latest_ns, item_share = _compute_customer_windows(
+        customers, g_start, g_end,
     )
 
     n_customers = len(cust_keys)
@@ -318,7 +326,7 @@ def _write_bridge(
 
     pool, global_cdf = build_subcategory_pool(prod_subcat, product_weights)
 
-    items_per = rng.poisson(lam=c.avg_items, size=n_participants)
+    items_per = rng.poisson(lam=c.avg_items * item_share[participant_idx])
     items_per = np.clip(items_per, 1, min(c.max_items, n_products))
     total_rows = int(items_per.sum())
     effective_conversion_rate = _calibrate_conversion_probability(
@@ -359,6 +367,8 @@ def _write_bridge(
             )
     else:
         out_price = prod_prices[out_prod_idx]
+    if customer_versions is not None:
+        out_ckey = customer_versions.version_on(out_ckey, out_date_ns)
     out_dates_dt = out_date_ns.view("datetime64[ns]").astype("datetime64[ms]")
 
     def _batches():
@@ -434,6 +444,7 @@ def _build_product_data_dict(
         "product_start_ns": (
             product_start_ns.tolist() if product_start_ns is not None else None
         ),
+        "customer_versions": None,
     }
 
 
@@ -551,6 +562,7 @@ def _run_parallel(
     scd2_lookup: Optional[Tuple[np.ndarray, ...]] = None,
     product_key_to_idx: Optional[pd.Series] = None,
     product_start_ns: Optional[np.ndarray] = None,
+    customer_versions: Optional[CustomerVersions] = None,
 ) -> int:
     """Parallel wishlist generation: distribute customers across worker pool."""
     from src.utils.pool import PoolRunSpec, iter_imap_unordered
@@ -562,8 +574,8 @@ def _run_parallel(
 
     rng = np.random.default_rng(c.seed)
 
-    cust_keys, earliest_ns, latest_ns = _compute_customer_windows(
-        customers, g_start, g_end, c.pre_browse_days,
+    cust_keys, earliest_ns, latest_ns, item_share = _compute_customer_windows(
+        customers, g_start, g_end,
     )
     n_customers = len(cust_keys)
     n_participants = max(1, int(round(n_customers * c.participation_rate)))
@@ -592,7 +604,7 @@ def _run_parallel(
     participant_earliest_ns = earliest_ns[participant_idx]
     participant_latest_ns = latest_ns[participant_idx]
 
-    items_per = rng.poisson(lam=c.avg_items, size=n_participants)
+    items_per = rng.poisson(lam=c.avg_items * item_share[participant_idx])
     items_per = np.clip(items_per, 1, min(c.max_items, n_products))
     total_rows = int(items_per.sum())
 
@@ -643,12 +655,21 @@ def _run_parallel(
             chunk_out = str(out_path / f"customer_wishlists_{idx:05d}.csv")
         else:
             chunk_out = str(chunk_dir / f"wishlist_chunk_{idx:05d}.parquet")
+        # Each task gets the customer versions of its own participants only.
+        task_product_data = product_data
+        if customer_versions is not None:
+            task_product_data = {
+                **product_data,
+                "customer_versions": customer_versions.for_persons(
+                    np.asarray(pdata["cust_keys"], dtype=np.int64),
+                ),
+            }
         tasks.append((
             idx,
             c.seed,
             n_chunks,
             pdata,
-            product_data,
+            task_product_data,
             pmap,
             config_scalars,
             chunk_out,
@@ -715,10 +736,20 @@ def run_wishlist_pipeline(
     _cust_schema_names = set(pq.read_schema(str(customers_fp)).names)
     if "IsCurrent" in _cust_schema_names:
         _cust_cols.append("IsCurrent")
-    customers = pd.read_parquet(customers_fp, columns=_cust_cols)
+    for _optional in ("CustomerID", "EffectiveStartDate"):
+        if _optional in _cust_schema_names:
+            _cust_cols.append(_optional)
+    all_customers = pd.read_parquet(customers_fp, columns=_cust_cols)
+    # A wishlist belongs to a person: choose among current customers, credit
+    # purchases of every version to the person, and write each row with the
+    # version valid on its AddedDate.
+    customer_versions = build_customer_versions(all_customers)
+    customers = all_customers
     if "IsCurrent" in customers.columns:
         customers = customers[customers["IsCurrent"] == 1].copy()
-        customers = customers.drop(columns=["IsCurrent"])
+    customers = customers[["CustomerKey", "CustomerStartDate", "CustomerEndDate"]]
+    if not customer_versions.has_history:
+        customer_versions = None
     _prod_cols = ["ProductKey", "ListPrice", "SubcategoryKey", "Brand"]
     _prod_schema_names = set(pq.read_schema(str(products_fp)).names) if hasattr(pq, "read_schema") else set()
     _has_scd2 = "EffectiveStartDate" in _prod_schema_names
@@ -739,6 +770,16 @@ def run_wishlist_pipeline(
 
     product_weights = _build_product_weights(products, parquet_dims)
     purchased_pairs = accumulator.finalize()
+    if customer_versions is not None and len(purchased_pairs):
+        purchased_pairs = purchased_pairs.assign(
+            CustomerKey=customer_versions.to_person(
+                purchased_pairs["CustomerKey"].to_numpy(dtype=np.int64),
+            ),
+        )
+        purchased_pairs = (
+            purchased_pairs.groupby(["CustomerKey", "ProductKey"], as_index=False, sort=True)
+            ["FirstPurchaseDate"].min()
+        )
 
     # Build SCD2 price lookup (None if SCD2 not active). Keyed by ProductID, aligned
     # with the current-product row order so resolve_scd2_prices' prod_idx matches.
@@ -817,6 +858,7 @@ def run_wishlist_pipeline(
             scd2_lookup=scd2_lookup,
             product_key_to_idx=product_key_to_idx,
             product_start_ns=product_start_ns,
+            customer_versions=customer_versions,
         )
     else:
         n_rows = _write_bridge(
@@ -835,6 +877,7 @@ def run_wishlist_pipeline(
             scd2_lookup=scd2_lookup,
             product_key_to_idx=product_key_to_idx,
             product_start_ns=product_start_ns,
+            customer_versions=customer_versions,
         )
 
     info(f"Customer wishlists: {n_rows:,} rows")

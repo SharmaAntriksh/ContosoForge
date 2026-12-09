@@ -54,15 +54,17 @@ import threading
 import time as _time
 from pathlib import Path
 
-from src.exceptions import PostgresImportError
+from src.exceptions import PostgresImportError, ValidationError
 from src.tools.sql._import_common import (
     _extract_tables_from_create_sql,
     _log,
     _run_with_spinner,
     _short_path,
+    check_load_files,
     find_create_sql,
     list_sql_files,
     ordered_load_files,
+    rebase_load_paths,
     run_script_phase,
 )
 from src.tools.sql.dialect import PostgresDialect
@@ -560,7 +562,7 @@ def _apply_copy_script_via_stdin(
     across a pool of dedicated worker connections. Single-chunk groups still
     run on the main connection.
     """
-    sql_text = _read_sql_text(sql_file)
+    sql_text = rebase_load_paths(_read_sql_text(sql_file), run_dir)
     matches = list(_COPY_STATEMENT_RE.finditer(sql_text))
     if not matches:
         return
@@ -965,6 +967,12 @@ def import_postgres(
     schema_files = [f for f in schema_files if f not in constraint_files]
 
     load_files = ordered_load_files(load_dir)
+    try:
+        check_load_files(
+            [_read_sql_text(f) for f in load_files], [_read_sql_text(f) for f in schema_files], run_dir,
+        )
+    except (FileNotFoundError, ValidationError) as exc:
+        raise PostgresImportError(str(exc)) from exc
 
     pg = _require_psycopg()
 
@@ -1055,7 +1063,8 @@ def import_postgres(
             else:
                 run_script_phase(conn, "Creating Indexes", index_files,
                                  run_dir=run_dir, execute=_execute_script)
-    except pg.Error as exc:
+    # FileNotFoundError: a CSV went missing after the check above.
+    except (pg.Error, FileNotFoundError) as exc:
         raise PostgresImportError(
             f"Postgres import failed for database '{database}': {exc}."
             + _orphan_db_hint(database)

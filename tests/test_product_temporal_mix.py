@@ -7,12 +7,14 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from src.defaults import SEASONALITY_MONTH_FACTORS
 from src.engine.config.config_schema import MacroDemandConfig
 from src.exceptions import SalesError
 from src.facts.sales.prep.dimension_loaders import _load_products
 from src.facts.sales.prep.temporal_mix_plan import build_product_temporal_mix_plan
 from src.facts.sales.sales_logic import State
 from src.facts.sales.sales_logic import chunk_builder as cb
+from src.facts.sales.sales_logic.core.product_choice import SEASON_CODES
 
 
 def _trend() -> MacroDemandConfig:
@@ -52,7 +54,7 @@ def _product_fixture(order=None):
         product_category_key=category,
         product_brand_by_pool=brand,
         product_color_by_pool=color,
-        product_popularity=popularity,
+        shopping=SimpleNamespace(product_base_weight=popularity),
     )
 
 
@@ -105,7 +107,7 @@ def test_product_residual_layers_are_mass_centered_within_category():
         resolved_trend=_trend(),
         run_seed=17,
     )
-    mass = prod.product_popularity
+    mass = prod.shopping.product_base_weight
 
     category_mass = np.bincount(
         plan.product_category_id_by_pool,
@@ -135,9 +137,9 @@ def test_product_residual_layers_are_mass_centered_within_category():
             )
 
 
-def test_product_weight_cache_separates_same_calendar_month_across_years():
-    State.product_popularity = np.asarray([1.0, 2.0, 3.0, 4.0])
-    State.product_seasonality = np.zeros(4, dtype=np.int8)
+def test_product_weights_differ_by_year_and_hemisphere():
+    State.product_base_weight = np.asarray([1.0, 2.0, 3.0, 4.0])
+    State.product_seasonality = np.asarray([SEASON_CODES["Winter"], 0, 0, 0], dtype=np.int8)
     State.product_category_id_by_pool = np.asarray([0, 0, 1, 1], dtype=np.int32)
     State.product_brand_id_by_pool = np.zeros(4, dtype=np.int32)
     State.product_color_id_by_pool = np.zeros(4, dtype=np.int32)
@@ -145,52 +147,14 @@ def test_product_weight_cache_separates_same_calendar_month_across_years():
     State.product_brand_factors = np.ones((2, 1))
     State.product_color_factors = np.ones((2, 1))
 
-    jan_2020 = np.asarray(["2020-01-01"], dtype="datetime64[D]")
-    jan_2021 = np.asarray(["2021-01-01"], dtype="datetime64[D]")
-    first = cb._build_product_weight_for_month(jan_2020, 0, cal_month=1)
-    second = cb._build_product_weight_for_month(jan_2021, 1, cal_month=1)
+    first = cb._build_product_weight_for_month(0, cal_month=1)
+    next_year = cb._build_product_weight_for_month(1, cal_month=1)
+    south = cb._build_product_weight_for_month(0, cal_month=1, south=True)
 
-    assert set(cb._CACHES.prodweight) == {0, 1}
-    assert not np.array_equal(first, second)
-    np.testing.assert_allclose(first.sum(), 10.0, atol=1e-12)
-    np.testing.assert_allclose(second.sum(), 10.0, atol=1e-12)
-
-
-def test_store_product_cdf_cache_uses_relative_month():
-    product_np = np.zeros((3, 3), dtype=np.float64)
-    store_products = [np.asarray([0, 1, 2], dtype=np.int32)]
-    stores = np.zeros(40, dtype=np.int32)
-    orders = np.arange(1, 41, dtype=np.int64)
-    lines = np.ones(40, dtype=np.int16)
-    cache = {}
-
-    cb._sample_products_per_store(
-        np.random.default_rng(2),
-        stores,
-        store_products,
-        product_np,
-        product_weight=np.asarray([9.0, 1.0, 1.0]),
-        _cdf_cache=cache,
-        _cal_month=1,
-        m_offset=0,
-        order_numbers=orders,
-        line_numbers=lines,
-    )
-    cb._sample_products_per_store(
-        np.random.default_rng(2),
-        stores,
-        store_products,
-        product_np,
-        product_weight=np.asarray([1.0, 1.0, 9.0]),
-        _cdf_cache=cache,
-        _cal_month=1,
-        m_offset=12,
-        order_numbers=orders,
-        line_numbers=lines,
-    )
-
-    assert (0, -1, 0) in cache
-    assert (0, -1, 12) in cache
+    assert not np.array_equal(first, next_year)
+    winter = SEASONALITY_MONTH_FACTORS["Winter"]
+    np.testing.assert_allclose([first.sum(), next_year.sum()], 9.0 + winter[0])
+    np.testing.assert_allclose(south.sum(), 9.0 + winter[6])
 
 
 def test_product_loader_rejects_taxonomy_changes_across_scd2_versions(tmp_path):

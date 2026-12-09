@@ -20,7 +20,6 @@ from .delivery import (
 
 # Re-export: order logic
 from .orders import (
-    build_month_demand,
     build_orders,
 )
 
@@ -70,7 +69,6 @@ __all__ = [
     "compute_dates",
 
     # order logic
-    "build_month_demand",
     "build_orders",
 
     # promotions

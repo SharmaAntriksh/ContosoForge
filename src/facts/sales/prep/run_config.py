@@ -59,7 +59,6 @@ class SalesRunConfig:
     chunk_size: int
     total_rows: int
     seed: int
-    order_id_run_id: int
     sales_output: str
     delta_output_folder: Optional[str]
     partition_enabled: bool

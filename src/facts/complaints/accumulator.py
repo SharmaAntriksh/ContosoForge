@@ -16,12 +16,13 @@ class ComplaintsAccumulator(BaseAccumulator):
 
     def finalize(self) -> pd.DataFrame:
         """Return deduplicated (CustomerKey, OrderNumber,
-        OrderLineNumber) identities and their sale/delivery dates."""
+        OrderLineNumber) identities, their order, delivery and due dates,
+        and their channel."""
         if not self._parts:
             return pd.DataFrame(
                 columns=[
                     "CustomerKey", "OrderNumber", "OrderLineNumber",
-                    "OrderDate", "DeliveryDate",
+                    "OrderDate", "DeliveryDate", "DueDate", "ChannelKey",
                 ]
             )
 
@@ -30,6 +31,11 @@ class ComplaintsAccumulator(BaseAccumulator):
         all_ln = np.concatenate([p["line_number"] for p in self._parts])
         all_order_ns = np.concatenate([p["order_date_ns"] for p in self._parts])
         all_delivery_ns = np.concatenate([p["delivery_date_ns"] for p in self._parts])
+        all_due_ns = np.concatenate([p.get("due_date_ns", p["delivery_date_ns"]) for p in self._parts])
+        all_channel = np.concatenate([
+            p.get("channel_key", np.zeros(len(p["customer_key"]), dtype=np.int64))
+            for p in self._parts
+        ])
 
         # Each chunk already deduplicates per-chunk via micro_agg, and
         # OrderNumbers are unique across chunks (chunk_idx × stride),
@@ -41,4 +47,6 @@ class ComplaintsAccumulator(BaseAccumulator):
             "OrderLineNumber": all_ln,
             "OrderDate": all_order_ns.astype("datetime64[ns]"),
             "DeliveryDate": all_delivery_ns.astype("datetime64[ns]"),
+            "DueDate": all_due_ns.astype("datetime64[ns]"),
+            "ChannelKey": all_channel,
         })

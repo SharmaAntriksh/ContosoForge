@@ -13,10 +13,10 @@ from fastapi import APIRouter, HTTPException
 from fastapi.responses import Response
 from pydantic import BaseModel
 
+from src.utils.config_helpers import int_or
+
 from web.shared_state import (
     ConfigUpdate,
-    _config_path,
-    _base_config,
     _g,
     _promo_total,
     _set_promotions_total,
@@ -59,6 +59,48 @@ def _form_number(values: dict, field: str, converter):
         ) from exc
 
 
+def _partition_enabled(sales) -> bool:
+    # Delta output is partitioned unless the config says otherwise.
+    if "partition_enabled" not in sales.model_fields_set:
+        return True
+    return bool(sales.partition_enabled)
+
+
+def _set_partition_enabled(sales, enabled: bool) -> None:
+    """Set the flat keys a run reads, and keep the nested block in step."""
+    nested = dict(sales.partitioning or {})
+    columns = sales.partition_cols or nested.get("columns") or ["Year", "Month"]
+    sales.partition_enabled = enabled
+    sales.partition_cols = list(columns) if enabled else []
+    # Switching off keeps the column choice for switching back on.
+    sales.partitioning = {**nested, "enabled": enabled, "columns": list(columns)}
+
+
+def _set_product_pricing(products, v: dict) -> None:
+    """Write price fields to ``pricing``, which a run reads, and to the simple
+    settings, which the YAML editor shows."""
+    pricing = products.pricing
+    base, cost, brand = pricing["base"], pricing["cost"], pricing["brand_normalization"]
+    if "valueScale" in v:
+        base["value_scale"] = products.value_scale = _form_number(v, "valueScale", float)
+    if "minPrice" in v:
+        base["min_unit_price"] = _form_number(v, "minPrice", float)
+        products.price_range = [base["min_unit_price"], products.price_range[1]]
+    if "maxPrice" in v:
+        base["max_unit_price"] = _form_number(v, "maxPrice", float)
+        products.price_range = [products.price_range[0], base["max_unit_price"]]
+    if "marginMin" in v:
+        cost["min_margin_pct"] = _form_number(v, "marginMin", float)
+        products.margin_range = [cost["min_margin_pct"], products.margin_range[1]]
+    if "marginMax" in v:
+        cost["max_margin_pct"] = _form_number(v, "marginMax", float)
+        products.margin_range = [products.margin_range[0], cost["max_margin_pct"]]
+    if "brandNormalize" in v:
+        brand["enabled"] = products.brand_normalize = bool(v["brandNormalize"])
+    if "brandNormalizeAlpha" in v:
+        brand["alpha"] = products.brand_normalize_alpha = _form_number(v, "brandNormalizeAlpha", float)
+
+
 class ConfigYamlUpdate(BaseModel):
     yaml_text: str
 
@@ -70,7 +112,7 @@ class ConfigYamlUpdate(BaseModel):
 @router.get("")
 def get_config():
     with _state._cfg_lock:
-        cfg = copy.deepcopy(_state._cfg)
+        cfg = copy.deepcopy(_state.require_config())
     defaults = _g(cfg, "defaults", "dates", default={})
     sales = _g(cfg, "sales", default={})
     cust = _g(cfg, "customers", default={})
@@ -97,21 +139,21 @@ def get_config():
     brand_norm = _g(cfg, "products", "pricing", "brand_normalization", default={})
     return {
         # Global
-        "seed": int(_g(cfg, "defaults", "seed", default=42) or 42),
+        "seed": int_or(_g(cfg, "defaults", "seed", default=42), 42),
         # Output
         "format": str(getattr(sales, "file_format", "parquet")),
         "salesOutput": str(getattr(sales, "sales_output", "sales")),
         "compression": str(_g(sales, "compression", default="snappy")),
         "rowGroupSize": int(_g(sales, "row_group_size", default=1000000)),
         "mergeParquet": bool(getattr(sales, "merge_parquet", True)),
-        "partitionEnabled": bool(_g(sales, "partitioning", "enabled", default=True)),
+        "partitionEnabled": _partition_enabled(sales),
         "maxLinesPerOrder": int(getattr(sales, "max_lines_per_order", 5)),
         "salesOptimize": bool(getattr(sales, "sort_merged_parquet", False)),
         "qualityReport": bool(getattr(sales, "quality_report", True)),
         # Dates
         "startDate": str(_g(defaults, "start", default="2023-01-01")),
         "endDate": str(_g(defaults, "end", default="2026-12-31")),
-        "fiscalMonthOffset": int(_g(dates_cfg, "fiscal_start_month", default=0) or 0),
+        "fiscalMonthOffset": int(dates_cfg.fiscal_start_month),
         "asOfDate": str(_g(dates_cfg, "as_of_date", default="") or ""),
         "includeCalendar": True,
         "includeIso": bool(_g(include, "iso", default=False)),
@@ -126,9 +168,9 @@ def get_config():
         "chunkSize": int(getattr(sales, "chunk_size", 200000)),
         "workers": int(getattr(sales, "workers", 0) or 0),
         # Dimensions
-        "customers": int(getattr(cust, "total_customers", 10000) or 10000),
-        "stores": int(getattr(stores, "num_stores", 100) or 100),
-        "products": int(getattr(prods, "num_products", 5000) or 5000),
+        "customers": int_or(getattr(cust, "total_customers", 10000), 10000),
+        "stores": int_or(getattr(stores, "num_stores", 100), 100),
+        "products": int_or(getattr(prods, "num_products", 5000), 5000),
         "productCatalog": str(getattr(prods, "catalog", "all")),
         "promotions": _promo_total(promos),
         # Customers detail
@@ -138,7 +180,9 @@ def get_config():
         "pctAsia": float(getattr(cust, "pct_asia", 0)),
         "pctOrg": float(getattr(cust, "pct_org", 10)),
         "customerActiveRatio": float(getattr(cust, "active_ratio", 0.90)),
-        "firstYearPct": float(_fyp if (_fyp := getattr(cust, "first_year_pct", None)) is not None else 0.27),
+        # None: the trend decides. The form posts every value back, so a number
+        # here would replace the share of the trend.
+        "firstYearPct": getattr(cust, "first_year_pct", None),
         "householdPct": float(_hhp if (_hhp := getattr(cust, "household_pct", None)) is not None else 0.35),
         # Customers SCD2
         "custScd2Enabled": bool(getattr(getattr(cust, "scd2", None), "enabled", False)),
@@ -146,8 +190,8 @@ def get_config():
         "custScd2MaxVersions": int(getattr(getattr(cust, "scd2", None), "max_versions", 4)),
         # Products detail (pricing/cost/brand_norm are plain dicts from products.pricing)
         "valueScale": float(_g(pricing, "value_scale", default=1.0)),
-        "minPrice": float(_g(pricing, "min_unit_price", default=10)),
-        "maxPrice": float(_g(pricing, "max_unit_price", default=3000)),
+        "minPrice": float(_g(pricing, "min_unit_price", default=0.99)),
+        "maxPrice": float(_g(pricing, "max_unit_price", default=5500)),
         "productActiveRatio": float(getattr(prods, "active_ratio", 0.94)),
         "marginMin": float(_g(cost, "min_margin_pct", default=0.20)),
         "marginMax": float(_g(cost, "max_margin_pct", default=0.35)),
@@ -176,7 +220,7 @@ def get_config():
         "wlPreBrowseDays": int(getattr(wl, "pre_browse_days", 90)),
         "wlAffinityStrength": float(getattr(wl, "affinity_strength", 0.6)),
         "wlConversionRate": float(getattr(wl, "conversion_rate", 0.30)),
-        "wlSeed": int(getattr(wl, "seed", 500) or 500),
+        "wlSeed": int_or(getattr(wl, "seed", 500), 500),
         # Complaints
         "ccEnabled": bool(getattr(cc, "enabled", False)),
         "ccComplaintRate": float(getattr(cc, "complaint_rate", 0.03)),
@@ -186,7 +230,7 @@ def get_config():
         "ccEscalationRate": float(getattr(cc, "escalation_rate", 0.10)),
         "ccAvgResponseDays": int(getattr(cc, "avg_response_days", 5)),
         "ccMaxResponseDays": int(getattr(cc, "max_response_days", 30)),
-        "ccSeed": int(getattr(cc, "seed", 600) or 600),
+        "ccSeed": int_or(getattr(cc, "seed", 600), 600),
         # Subscriptions
         "subEnabled": bool(getattr(sub, "enabled", False)),
         "subGenerateBridge": bool(getattr(sub, "generate_bridge", False)),
@@ -197,14 +241,14 @@ def get_config():
         "subTrialRate": float(getattr(sub, "trial_rate", 0.30)),
         "subTrialConversionRate": float(getattr(sub, "trial_conversion_rate", 0.85)),
         "subTrialDays": int(getattr(sub, "trial_days", 14)),
-        "subSeed": int(getattr(sub, "seed", 700) or 700),
+        "subSeed": int_or(getattr(sub, "seed", 700), 700),
         # Stores detail
         "storeEnsureIsoCoverage": bool(getattr(stores, "ensure_iso_coverage", True)),
         "storeOpeningStart": str(_g(stores, "opening", "start", default="2018-01-01")),
         "storeOpeningEnd": str(_g(stores, "opening", "end", default="2025-12-31")),
         "storeClosingEnd": str(getattr(stores, "closing_end", "2028-12-31")),
         "storeAssortmentEnabled": bool(_g(stores, "assortment", "enabled", default=True)),
-        "storeOnlineStores": int(getattr(stores, "online_stores", 5) or 5),
+        "storeOnlineStores": int_or(getattr(stores, "online_stores", None), 0),
         "storeClosingEnabled": bool(_g(stores, "closing", "enabled", default=True)),
         "storeCloseShare": float(_g(stores, "closing", "close_share", default=0.10)),
         "storeStaffingRanges": dict(getattr(stores, "staffing_ranges", None) or {}),
@@ -239,7 +283,7 @@ def get_config():
 @router.post("")
 def update_config(body: ConfigUpdate):
     with _state._cfg_lock:
-        cfg = copy.deepcopy(_state._cfg)
+        cfg = copy.deepcopy(_state.require_config())
         v = body.values
 
         # Ensure nested sub-models exist (Pydantic models have defaults,
@@ -271,9 +315,7 @@ def update_config(body: ConfigUpdate):
         if "rowGroupSize" in v: cfg.sales.row_group_size = _form_number(v, "rowGroupSize", int)
         if "mergeParquet" in v: cfg.sales.merge_parquet = bool(v["mergeParquet"])
         if "partitionEnabled" in v:
-            if cfg.sales.partitioning is None:
-                cfg.sales.partitioning = {}
-            cfg.sales.partitioning["enabled"] = bool(v["partitionEnabled"])
+            _set_partition_enabled(cfg.sales, bool(v["partitionEnabled"]))
         if "maxLinesPerOrder" in v: cfg.sales.max_lines_per_order = _form_number(v, "maxLinesPerOrder", int)
         if "salesOptimize" in v: cfg.sales.sort_merged_parquet = bool(v["salesOptimize"])
         if "qualityReport" in v: cfg.sales.quality_report = bool(v["qualityReport"])
@@ -323,7 +365,9 @@ def update_config(body: ConfigUpdate):
         if "pctAsia" in v: cfg.customers.pct_asia = _form_number(v, "pctAsia", float)
         if "pctOrg" in v: cfg.customers.pct_org = _form_number(v, "pctOrg", float)
         if "customerActiveRatio" in v: cfg.customers.active_ratio = _form_number(v, "customerActiveRatio", float)
-        if "firstYearPct" in v: cfg.customers.first_year_pct = _form_number(v, "firstYearPct", float)
+        if "firstYearPct" in v:
+            cfg.customers.first_year_pct = (
+                None if v["firstYearPct"] is None else _form_number(v, "firstYearPct", float))
         if "householdPct" in v: cfg.customers.household_pct = _form_number(v, "householdPct", float)
 
         # Customers SCD2
@@ -335,15 +379,9 @@ def update_config(body: ConfigUpdate):
             if "custScd2ChangeRate" in v: cfg.customers.scd2.change_rate = _form_number(v, "custScd2ChangeRate", float)
             if "custScd2MaxVersions" in v: cfg.customers.scd2.max_versions = _form_number(v, "custScd2MaxVersions", int)
 
-        # Products detail (pricing is Dict[str, Any], so dict access is correct)
-        if "valueScale" in v: cfg.products.pricing["base"]["value_scale"] = _form_number(v, "valueScale", float)
-        if "minPrice" in v: cfg.products.pricing["base"]["min_unit_price"] = _form_number(v, "minPrice", float)
-        if "maxPrice" in v: cfg.products.pricing["base"]["max_unit_price"] = _form_number(v, "maxPrice", float)
+        # Products detail
         if "productActiveRatio" in v: cfg.products.active_ratio = _form_number(v, "productActiveRatio", float)
-        if "marginMin" in v: cfg.products.pricing["cost"]["min_margin_pct"] = _form_number(v, "marginMin", float)
-        if "marginMax" in v: cfg.products.pricing["cost"]["max_margin_pct"] = _form_number(v, "marginMax", float)
-        if "brandNormalize" in v: cfg.products.pricing["brand_normalization"]["enabled"] = bool(v["brandNormalize"])
-        if "brandNormalizeAlpha" in v: cfg.products.pricing["brand_normalization"]["alpha"] = _form_number(v, "brandNormalizeAlpha", float)
+        _set_product_pricing(cfg.products, v)
 
         # Products SCD2
         if any(k.startswith("prodScd2") for k in v):
@@ -446,7 +484,7 @@ def update_config(body: ConfigUpdate):
 @router.get("/download")
 def download_config():
     with _state._cfg_lock:
-        cfg = copy.deepcopy(_state._cfg)
+        cfg = copy.deepcopy(_state.require_config())
     return cfg_to_dict(cfg)
 
 
@@ -458,7 +496,7 @@ def download_config():
 def get_config_yaml():
     """Return the current in-memory config serialized as YAML text."""
     with _state._cfg_lock:
-        text = yaml.safe_dump(cfg_to_dict(_state._cfg), sort_keys=False, default_flow_style=False)
+        text = yaml.safe_dump(cfg_to_dict(_state.require_config()), sort_keys=False, default_flow_style=False)
     return Response(content=text, media_type="text/plain")
 
 
@@ -499,6 +537,5 @@ def update_config_yaml(body: ConfigYamlUpdate):
 def reset_config_yaml():
     """Reload config from disk, discarding in-memory edits."""
     with _state._cfg_lock:
-        _state._cfg = _base_config()
-        _state._cfg_disk_yaml = _config_path.read_text(encoding="utf-8") if _config_path.exists() else ""
+        _state.reload_config()
     return {"ok": True}

@@ -2,7 +2,11 @@
 
 Re-compress and re-row-group existing Parquet output **without regenerating data**. Useful for tuning file size, compression codec, or row-group layout after a run completes.
 
-The script reads each `.parquet` file in the dataset folder, rewrites it with the new settings, and either writes alongside the original or overwrites in place.
+The script reads each `.parquet` file in the dataset folder, rewrites it with the new settings, and either writes a complete copy to the `optimized/` subfolder or overwrites in place.
+
+Values are kept exactly. Integer columns are narrowed only when every value fits, and a decimal column is stored as `float32` only when every value survives the round trip unchanged. Money columns such as `UnitPrice`, `NetPrice` and `DiscountAmount` therefore keep full precision, and `NetPrice = UnitPrice - DiscountAmount` still holds after optimization.
+
+Delta Lake tables (folders with a `_delta_log`) are skipped: the Delta log records each data file's size, so rewriting a file inside a Delta table makes the table unreadable. Use [delta-optimization.md](./delta-optimization.md) for Delta output.
 
 ---
 
@@ -11,7 +15,7 @@ The script reads each `.parquet` file in the dataset folder, rewrites it with th
 - You generated with the default codec and want smaller files on disk → re-compress with `zstd -l 9`
 - You'll be loading into Power BI or Spark and want larger row groups for scan efficiency → bump `--row-group-size`
 - You want to test the trade-off of codecs before committing to a large run → use `--dry-run`
-- You generated Delta Lake output and want to recompress the data files → use [delta-repartitioning.md](./delta-repartitioning.md) instead, which handles Delta transaction logs correctly
+- You generated Delta Lake output and want to recompress the data files → use [delta-optimization.md](./delta-optimization.md) or [delta-repartitioning.md](./delta-repartitioning.md) instead, which handle Delta transaction logs correctly. This script skips Delta tables.
 
 ---
 
@@ -74,13 +78,12 @@ For tools that don't support zstd (older Hadoop, some Hive deployments).
 
 ### Compare codecs before committing
 ```powershell
-# Side-by-side: run with each codec into separate folders, then compare folder sizes
+# Each run replaces optimized/ with a complete copy; check its size, then rename it
 python scripts/optimize_parquet.py ".\generated_datasets\<run>" -c snappy
+Rename-Item ".\generated_datasets\<run>\optimized" "optimized-snappy"
 python scripts/optimize_parquet.py ".\generated_datasets\<run>" -c zstd -l 3
+Rename-Item ".\generated_datasets\<run>\optimized" "optimized-zstd3"
 python scripts/optimize_parquet.py ".\generated_datasets\<run>" -c zstd -l 9
-python scripts/optimize_parquet.py ".\generated_datasets\<run>" -c zstd -l 22
-
-# Each writes to a sibling folder named with the codec/level
 ```
 
 ### Tune row groups for Power BI VertiPaq import
@@ -115,7 +118,7 @@ Smaller row groups let memory-constrained readers materialize less at once.
 | `--in-place` | Overwrite originals instead of writing to a new folder | off |
 | `--dry-run` | Show what would be done without writing | off |
 
-When `--in-place` is omitted, output goes to a sibling folder with the codec and level appended to the name.
+When `--in-place` is omitted, every parquet file is written to the `optimized/` subfolder of the dataset with the same layout: files that shrink are rewritten, and the others (files under 2 MB, or with no savings) are copied unchanged, so the folder holds the complete data. Only folders named exactly `optimized` are left out of the scan.
 
 ---
 
@@ -157,4 +160,7 @@ Check the original codec — if it was already zstd at a higher level, switching
 Snappy and lz4 don't accept compression levels — they're single-level codecs. Drop `-l` when using them. Levels apply to zstd (1-22), gzip (1-9), brotli (1-11).
 
 **Dataset folder name suggests a different codec than I'm using**
-The original folder name reflects the generation-time codec. Re-running this script changes the file contents but doesn't rename the folder unless you also pass `--in-place`. The sibling-folder name will reflect the new codec.
+The original folder name reflects the generation-time codec. Re-running this script changes the file contents but never renames the dataset folder.
+
+**"Skipping N file(s) in Delta tables"**
+The dataset (or part of it) is Delta Lake. Those files are left alone on purpose; use `scripts/optimize_delta.py`.

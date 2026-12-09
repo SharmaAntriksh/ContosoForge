@@ -1,6 +1,7 @@
 """Shared helpers for the exchange_rates package (currency + FX dims)."""
 from __future__ import annotations
 
+from datetime import date
 from typing import List
 
 import pandas as pd
@@ -13,6 +14,7 @@ from src.defaults import (
     CURRENCY_SYMBOL_MAP,
 )
 from src.exceptions import ConfigError, DimensionError
+from src.utils.config_helpers import int_or
 from src.utils.logging_utils import warn
 
 
@@ -94,6 +96,27 @@ def resolve_fx_dates(cfg) -> tuple:
         "exchange_rates: global defaults dates are missing "
         "(cfg.defaults.dates must be set)."
     )
+
+
+def resolve_fx_end(cfg, end: date) -> date:
+    """Last day with a rate, for data whose last order date is *end*.
+
+    The days after *end* in which returns arrive also need a rate. The rates run
+    to the end of that month, so the last monthly rate covers a whole month, but
+    never past the Dates table.
+    """
+    from src.dimensions.dates.runner import _resolve_date_dimension_bounds
+
+    dates_cfg = getattr(cfg, "dates", None)
+    tail_days = max(0, int_or(getattr(dates_cfg, "post_sale_tail_days", None), 120))
+    last_order = pd.Timestamp(end)
+    _, dates_end = _resolve_date_dimension_bounds(
+        last_order, last_order,
+        buffer_years=int_or(getattr(dates_cfg, "buffer_years", None), 1),
+        post_sale_tail_days=tail_days,
+    )
+    month_end = last_order + pd.Timedelta(days=tail_days) + pd.offsets.MonthEnd(0)
+    return min(month_end, dates_end).date()
 
 
 def parse_fx_date(label: str, value):

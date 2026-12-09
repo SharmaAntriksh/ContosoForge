@@ -3,6 +3,7 @@
 Holds the per-(store, month) salesperson ``CoverageBudget`` and the primitives
 that mutate the assignments bridge while keeping it consistent:
 
+  - ``StaffingLevels`` — headcount against plan, and the choice of destination.
   - ``split_primary_assignment`` — truncate a primary assignment at a date and
     emit a new row at the destination store (the one operation both a transfer
     and a renovation displacement perform).
@@ -13,9 +14,8 @@ that mutate the assignments bridge while keeping it consistent:
     transfer chain is never rolled back while a later hop survives.
   - ``check_coverage_invariant`` — the runner post-condition.
 
-Openness decisions (whether a store is open on a date / through a window) are
-owned by ``src.dimensions.stores.lifecycle`` — dates are the truth, ``Status``
-is a display label.
+``StaffingLevels`` also decides whether a store is open on a date or through a
+stay. It goes by the store's dates; ``Status`` is a display label.
 """
 from __future__ import annotations
 
@@ -25,7 +25,11 @@ from typing import Dict, List, Optional, Tuple
 import numpy as np
 import pandas as pd
 
-from src.defaults import is_physical_store_key
+from src.defaults import EMPLOYEE_STAFFING_SLACK, is_physical_store_key
+from src.dimensions.stores.lifecycle import (
+    build_store_date_maps,
+    build_store_region_lookup,
+)
 
 
 # ---------------------------------------------------------------------------
@@ -80,6 +84,180 @@ def split_primary_assignment(
         "AssignmentStatus": dest_status,
     }
     return source_row, dest_row
+
+
+# ---------------------------------------------------------------------------
+# Staffing levels — where people can go without leaving one store empty and
+# another crowded. Closures, renovations and voluntary transfers all choose
+# their destinations here.
+# ---------------------------------------------------------------------------
+
+def staffing_slack(planned: int) -> int:
+    """How many people a store may have above or below its planned headcount."""
+    return max(1, int(planned * EMPLOYEE_STAFFING_SLACK))
+
+
+class StaffingLevels:
+    """Headcount of every physical store at each month end, against its plan.
+
+    Destinations are always in the same country as the store that somebody
+    leaves, and open for the whole stay. Frames without a ``Country`` column
+    count as one country, and frames without ``EmployeeCount`` have no plan, so
+    every open store will do.
+    """
+
+    def __init__(self, assignments: pd.DataFrame, stores: pd.DataFrame) -> None:
+        physical = stores[is_physical_store_key(stores["StoreKey"])]
+        self.keys = physical["StoreKey"].astype(np.int64).to_numpy()
+        self.index: Dict[int, int] = {int(k): i for i, k in enumerate(self.keys)}
+        n = len(self.keys)
+
+        def codes(values) -> np.ndarray:
+            return pd.factorize(np.asarray(values, dtype=object))[0]
+
+        region = build_store_region_lookup(physical)
+        self._region = codes([region.get(int(k), f"store:{k}") for k in self.keys])
+        self._country = (
+            codes(physical["Country"].astype(str)) if "Country" in physical.columns
+            else np.zeros(n, dtype=np.int64)
+        )
+        self._plan = (
+            pd.to_numeric(physical["EmployeeCount"], errors="coerce").fillna(0).to_numpy(np.int64)
+            if "EmployeeCount" in physical.columns else np.zeros(n, dtype=np.int64)
+        )
+        self._slack = np.array([staffing_slack(int(p)) for p in self._plan], dtype=np.int64)
+
+        never = np.datetime64("2200-01-01", "ns")
+        always = np.datetime64("1700-01-01", "ns")
+        opened, closed, reno_start, reno_end = build_store_date_maps(physical)
+
+        def dates(known: Dict[int, pd.Timestamp], missing: np.datetime64) -> np.ndarray:
+            return np.array(
+                [np.datetime64(known[int(k)], "ns") if int(k) in known else missing
+                 for k in self.keys], dtype="datetime64[ns]",
+            )
+
+        self._opened, self._closed = dates(opened, always), dates(closed, never)
+        self._reno_start, self._reno_end = dates(reno_start, never), dates(reno_end, always)
+
+        starts = assignments["StartDate"].to_numpy("datetime64[ns]")
+        ends = assignments["EndDate"].to_numpy("datetime64[ns]")
+        last = pd.Timestamp(ends.max())
+        days = pd.date_range(pd.Timestamp(starts.min()), last, freq="ME")
+        self._days = np.unique(np.append(
+            days.to_numpy("datetime64[ns]"), np.datetime64(last.normalize(), "ns"),
+        ))
+        self._is_open = (
+            (self._days >= self._opened[:, None]) & (self._days < self._closed[:, None])
+            & ~((self._days >= self._reno_start[:, None]) & (self._days < self._reno_end[:, None]))
+        )
+        self.headcount = np.zeros((n, len(self._days)), dtype=np.int64)
+        for key, start, end in zip(assignments["StoreKey"].astype(int), starts, ends):
+            self._count(int(key), start, end, 1)
+
+    def _span(self, start, end) -> slice:
+        """Month ends within ``[start, end]``, or the next one if there is none."""
+        lo = int(np.searchsorted(self._days, np.datetime64(start, "ns"), side="left"))
+        hi = int(np.searchsorted(self._days, np.datetime64(end, "ns"), side="right"))
+        lo = min(lo, len(self._days) - 1)
+        return slice(lo, max(hi, lo + 1))
+
+    def _count(self, store_key: int, start, end, change: int) -> None:
+        row = self.index.get(int(store_key))
+        if row is not None:
+            lo = int(np.searchsorted(self._days, np.datetime64(start, "ns"), side="left"))
+            hi = int(np.searchsorted(self._days, np.datetime64(end, "ns"), side="right"))
+            self.headcount[row, lo:hi] += change
+
+    def move(self, source: int, destination: int, start, end) -> None:
+        """Record that somebody works at ``destination`` instead of ``source``."""
+        self._count(source, start, end, -1)
+        self._count(destination, start, end, 1)
+
+    def _open_in_country(self, row: int, start, end, *, renovated: bool = False) -> np.ndarray:
+        start, end = np.datetime64(start, "ns"), np.datetime64(end, "ns")
+        ok = (
+            (self._country == self._country[row])
+            & (self._opened <= start) & (self._closed > end)
+        )
+        if not renovated:
+            ok &= ~((self._reno_start <= end) & (self._reno_end > start))
+        ok[row] = False
+        return ok
+
+    @staticmethod
+    def _weighted(rng: np.random.Generator, rows: np.ndarray, weight: np.ndarray) -> int:
+        total = np.cumsum(weight)
+        return int(rows[np.searchsorted(total, rng.integers(0, total[-1]), side="right")])
+
+    def choose_transfer(
+        self, rng: np.random.Generator, source: int, start, end, same_region_pref: float,
+    ) -> Optional[int]:
+        """StoreKey for a voluntary move, or None if no store suits.
+
+        The move must keep both stores near their plan, unless the destination
+        is at least as short of people as the source becomes. Stores with
+        vacancies are far more likely, then larger ones. With
+        ``same_region_pref`` 1 nobody leaves the region.
+        """
+        row = self.index[int(source)]
+        near = rng.random() < same_region_pref
+        span = self._span(start, end)
+        candidates = self._open_in_country(row, start, end)
+        is_open = self._is_open[row, span]
+        left = self.headcount[row, span][is_open]
+        source_short = int(self._plan[row] - (left.min() - 1)) if left.size else 0
+        peak = self.headcount[:, span].max(axis=1)
+        vacancies = self._plan - peak
+        candidates &= (self._plan == 0) | (
+            (vacancies - 1 >= -self._slack)
+            & ((source_short <= self._slack[row]) | (vacancies >= source_short))
+        )
+        in_region = candidates & (self._region == self._region[row])
+        if near and (in_region.any() or same_region_pref >= 1.0):
+            candidates = in_region
+        rows = np.flatnonzero(candidates)
+        if not rows.size:
+            return None
+        weight = np.maximum(self._plan[rows], 1) + 10 * np.maximum(vacancies[rows], 0)
+        return int(self.keys[self._weighted(rng, rows, weight)])
+
+    def choose_placement(
+        self, rng: np.random.Generator, source: int, start, end,
+        same_region_pref: float = 1.0, first_choice: Optional[int] = None,
+        renovated: bool = False,
+    ) -> Optional[int]:
+        """StoreKey for somebody whose own store is closed, or None if the country
+        has no other open store.
+
+        Stores with room come first: ``first_choice``, then the region, then the
+        rest of the country. If all are full, it is the least crowded one.
+        ``renovated`` accepts a store with a renovation during the stay when the
+        country has no other; the caller must then move the person again.
+        """
+        row = self.index[int(source)]
+        near = rng.random() < same_region_pref
+        candidates = self._open_in_country(row, start, end)
+        if renovated and not candidates.any():
+            candidates = self._open_in_country(row, start, end, renovated=True)
+        if not candidates.any():
+            return None
+        peak = self.headcount[:, self._span(start, end)].max(axis=1)
+        room = np.where(self._plan > 0, self._plan + self._slack - peak, 1)
+        preferred = self.index.get(int(first_choice)) if first_choice is not None else None
+        if preferred is not None and candidates[preferred] and room[preferred] > 0:
+            return int(self.keys[preferred])
+        pools = [candidates & (self._region == self._region[row])] if near else []
+        for pool in [*pools, candidates]:
+            rows = np.flatnonzero(pool & (room > 0))
+            if rows.size:
+                return int(self.keys[self._weighted(rng, rows, room[rows])])
+        rows = np.flatnonzero(candidates)
+        return int(self.keys[rows[np.argmin(peak[rows] / np.maximum(self._plan[rows], 1))]])
+
+    def staff_on(self, store_key: int, day) -> int:
+        """Headcount at the first month end on or after ``day``."""
+        return int(self.headcount[self.index[int(store_key)], self._span(day, day).start])
 
 
 # ---------------------------------------------------------------------------

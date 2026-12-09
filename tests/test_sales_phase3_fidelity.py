@@ -124,14 +124,14 @@ class TestQuantityElasticity:
         )
 
     def test_price_quantity_correlation_is_negative(self, sales_df):
-        """Per-product mean price vs mean quantity is negatively correlated
-        (a TV and a battery pack no longer share a quantity distribution)."""
+        """Expensive products rank lower in units per line than cheap ones (a TV
+        and a battery pack do not share a quantity distribution)."""
         by_prod = sales_df.groupby("ProductKey").agg(
             price=("UnitPrice", "mean"), qty=("Quantity", "mean")
         )
         # Enough distinct products for a meaningful correlation.
         assert len(by_prod) >= 20
-        corr = by_prod["price"].corr(by_prod["qty"])
+        corr = by_prod["price"].rank().corr(by_prod["qty"].rank())
         assert corr < -0.1, f"price↔quantity correlation not negative: {corr:.3f}"
 
 
@@ -227,13 +227,16 @@ class TestFulfillmentFriction:
         return j
 
     def test_delivery_status_shares_are_configured(self, phase3_env):
-        """Delivery status shares track the configured (p_early, p_delayed)."""
-        shares = phase3_env.sales["DeliveryStatus"].value_counts(normalize=True)
+        """Delivery status shares of shipped lines track (p_early, p_delayed)."""
+        sales = phase3_env.sales
+        shipped = sales[sales["DueDate"] > sales["OrderDate"]]
+        assert 0 < len(shipped) < len(sales)
+        shares = shipped["DeliveryStatus"].value_counts(normalize=True)
         # models.yaml ships p_early=0.10, p_delayed=0.08 (per line). The delayed
         # share tracks p_delayed directly; the order-grain late rate is higher
         # (1-(1-p)^lines_per_order) but that's not what DeliveryStatus measures.
-        assert abs(shares.get("Delayed", 0.0) - 0.08) < 0.04
-        assert abs(shares.get("Early Delivery", 0.0) - 0.10) < 0.04
+        assert abs(shares.get("Delayed", 0.0) - 0.08) < 0.02
+        assert abs(shares.get("Early Delivery", 0.0) - 0.10) < 0.02
 
     def test_late_deliveries_are_returned_more(self, phase3_env):
         j = self._joined(phase3_env)
@@ -261,62 +264,56 @@ class TestFulfillmentFriction:
 # ===================================================================
 
 class TestBasketCorrelation:
-    def test_lines_concentrate_on_their_order_theme(self, tmp_path):
-        """The basket bias is recoverable end-to-end: each order gets a theme (a
-        subcategory group) and its lines land in that theme far more than the
-        1/num_themes chance baseline. Uses a diverse catalog with store
-        assortment off so the effect isn't muted by few-subcategory / store-pool
-        confounds. Group mapping uses the feature's own hash (this is the
-        acceptance test for that feature)."""
+    def test_later_lines_go_with_the_first_product(self, tmp_path):
+        """With the basket on, more of the later lines of an order come from a
+        subcategory that goes with its first product (``BASKET_GROUPS``)."""
         import copy
-        import numpy as np
         import yaml
         import pandas as pd
+        from src.defaults import BASKET_GROUPS
         from src.engine.runners.pipeline_runner import run_pipeline
-        from src.facts.sales.sales_logic.core.basket import _theme_of
 
-        K = 6
-        base = tmp_path
-        dims = base / "dims"
+        dims = tmp_path / "dims"
         dims.mkdir()
+        groups = {}
+        for group, members in BASKET_GROUPS.items():
+            for member in members:
+                groups.setdefault(member, set()).add(group)
 
-        cfg = sales_gen.small_config(
-            dims_dir=dims, scratch_dir=base / "scratch", final_dir=base / "final",
-            workers=1, chunk_size=12_000,
-        )
-        cfg["scale"]["products"] = {"catalog": "all", "rows": 600}
-        cfg["stores"]["assortment"] = {"enabled": False}
-        cfg_path = base / "config.yaml"
-        cfg_path.write_text(yaml.safe_dump(cfg, sort_keys=False), encoding="utf-8")
+        def companion_share(tag, only, strength):
+            cfg = sales_gen.small_config(
+                dims_dir=dims, scratch_dir=tmp_path / f"s_{tag}", final_dir=tmp_path / f"f_{tag}",
+                workers=1, chunk_size=12_000,
+            )
+            cfg["scale"]["products"] = {"catalog": "all", "rows": 600}
+            cfg["stores"]["assortment"] = {"enabled": False}
+            models = copy.deepcopy(sales_gen.models_config())
+            models["models"]["basket"] = {"enabled": strength > 0, "strength": strength}
+            paths = {}
+            for name, content in (("config", cfg), ("models", models)):
+                paths[name] = tmp_path / f"{name}_{tag}.yaml"
+                paths[name].write_text(yaml.safe_dump(content, sort_keys=False), encoding="utf-8")
+            for stage in only:
+                run_pipeline(
+                    config_path=str(paths["config"]), models_config_path=str(paths["models"]), only=stage,
+                )
+            names = pd.read_parquet(next(dims.rglob("product_subcategory.parquet")))
+            names = names.set_index("SubcategoryKey")["Subcategory"]
+            prod = pd.read_parquet(next(dims.rglob("products.parquet")))
+            subcat = prod.set_index("ProductKey")["SubcategoryKey"].map(names)
+            df = sales_gen.load_sales(tmp_path / f"f_{tag}", tmp_path / f"s_{tag}")
+            df = df.sort_values(["OrderNumber", "OrderLineNumber"])
+            df = df.assign(subcat=df["ProductKey"].map(subcat))
+            df["first"] = df.groupby("OrderNumber")["subcat"].transform("first")
+            later = df[df["OrderLineNumber"] > 1]
+            assert len(later) > 1_000
+            return sum(
+                bool(groups[a] & groups[b]) for a, b in zip(later["first"], later["subcat"])
+            ) / len(later)
 
-        models = copy.deepcopy(sales_gen.models_config())
-        models["models"]["basket"]["enabled"] = True
-        models["models"]["basket"]["num_themes"] = K
-        models["models"]["basket"]["strength"] = 0.7
-        models_path = base / "models.yaml"
-        models_path.write_text(yaml.safe_dump(models, sort_keys=False), encoding="utf-8")
-
-        run_pipeline(config_path=str(cfg_path), models_config_path=str(models_path), only="dimensions")
-        run_pipeline(config_path=str(cfg_path), models_config_path=str(models_path), only="sales")
-        df = sales_gen.load_sales(base / "final", base / "scratch")
-
-        prod = pd.read_parquet(next(dims.rglob("products.parquet")))[
-            ["ProductKey", "SubcategoryKey"]
-        ].drop_duplicates("ProductKey")
-
-        # Each product's theme group and each order's theme, via the feature hash.
-        prod_group = pd.Series(
-            _theme_of(prod["SubcategoryKey"].to_numpy().astype(np.uint64), K),
-            index=prod["ProductKey"].to_numpy(),
-        )
-        line_group = df["ProductKey"].map(prod_group)
-        order_theme = _theme_of(df["OrderNumber"].to_numpy().astype(np.uint64), K)
-
-        match_rate = float((line_group.to_numpy() == order_theme).mean())
-        assert match_rate > 0.40, (
-            f"basket-theme not recoverable: match_rate={match_rate:.3f} "
-            f"(chance baseline 1/{K}={1/K:.3f})"
-        )
+        off = companion_share("off", ("dimensions", "sales"), 0.0)
+        on = companion_share("on", ("sales",), 0.7)
+        assert on > off + 0.4, f"share of later lines that go with the first: {off:.2f} -> {on:.2f}"
 
 
 # ===================================================================

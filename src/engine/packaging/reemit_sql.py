@@ -131,7 +131,7 @@ def reemit_run_sql(*, run_dir: Path, out_sql_root: Path, case: str) -> None:
             f"config not found at {cfg_path}. Only CSV runs packaged with their "
             "config support a non-pascal --identifier-case."
         )
-    cfg = load_config(cfg_path)
+    cfg = load_config(cfg_path, lenient=True)
 
     # The packaged config.yaml is a snapshot taken before CLI overrides were
     # applied, so overlay the effective run-shape values recorded at packaging.

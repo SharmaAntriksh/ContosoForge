@@ -400,8 +400,8 @@ confirms this with a run.
   - Promotions always run after products, but a products rebuild cascades
     into promotions only under the planned model, so legacy regeneration is
     unchanged.
-  - The bundled Power BI template does not load the bridge yet; the table is
-    in the output folder and the SQL scripts.
+  - The bridge is in the output folder, the SQL scripts and views, and the
+    bundled Power BI templates.
   - Switching an existing dataset from legacy to planned changes the other
     Sales columns once, as expected above: the legacy step draws from the
     chunk stream. Replaying those draws in a test run left only

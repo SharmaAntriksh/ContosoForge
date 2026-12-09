@@ -12,6 +12,7 @@ import time
 from pathlib import Path
 from typing import Optional
 
+from src.engine.powerbi_model_sync import sync_model_with_data
 from src.exceptions import PackagingError
 from src.utils.write_metrics import log_write_metric
 
@@ -110,8 +111,9 @@ def attach_pbip_project(
     pbip_dst_name: Optional[str] = None,
 ):
     """
-    Copies a PBIP template into the final output folder and
-    rewrites the specified TMDL expression to point at final_folder.
+    Copies a PBIP template into the final output folder, rewrites the
+    specified TMDL expression to point at final_folder, and makes the model's
+    tables and columns match the files packaged there.
 
     pbip_template_root should be the PBIP root folder (contains exactly one *.SemanticModel),
     e.g. samples/powerbi/templates/csv/Orders
@@ -162,72 +164,8 @@ def attach_pbip_project(
         if legacy_dir.is_dir():
             shutil.rmtree(legacy_dir)
 
-    _add_inventory_policy_columns(semantic_model, final_folder)
+    sync_model_with_data(semantic_model, final_folder)
     _assert_no_external_absolute_paths(pbip_dst, final_folder)
-
-
-# Policy columns InventorySnapshot publishes beyond the base 11 unless
-# inventory.publish_policy_columns is false. Templates declare only the base
-# columns; these are added when the packaged data has them. Flows sum; policy
-# levels do not.
-_INVENTORY_POLICY_TMDL = (
-    ("QuantityOrdered", "sum"),
-    ("ShortageQuantity", "sum"),
-    ("ReorderPointQuantity", "none"),
-    ("OrderUpToQuantity", "none"),
-)
-_INVENTORY_LAST_TYPE = '{"DaysOutOfStock", Int64.Type}}'
-
-
-def _inventory_data_columns(final_folder: Path) -> list[str]:
-    """Column names of the packaged InventorySnapshot data, or [] if absent."""
-    facts = final_folder / "facts"
-    if not facts.is_dir():
-        return []
-    for entry in sorted(facts.glob("inventory_snapshot*")):
-        files = [entry] if entry.is_file() else sorted(entry.rglob("*"))
-        for f in files:
-            if f.suffix.lower() == ".parquet":
-                import pyarrow.parquet as pq
-                return list(pq.read_schema(str(f)).names)
-            if f.suffix.lower() == ".csv":
-                with f.open(encoding="utf-8-sig") as fh:
-                    return [c.strip().strip('"') for c in fh.readline().strip().split(",")]
-    return []
-
-
-def _add_inventory_policy_columns(semantic_model: Path, final_folder: Path) -> None:
-    """Declare the inventory policy columns in Inventory.tmdl when the data has them."""
-    import uuid
-
-    present = set(_inventory_data_columns(final_folder))
-    wanted = [(c, agg) for c, agg in _INVENTORY_POLICY_TMDL if c in present]
-    tmdl = semantic_model / "definition" / "tables" / "Inventory.tmdl"
-    if not wanted or not tmdl.is_file():
-        return
-    text = tmdl.read_bytes().decode("utf-8")  # keep the template's CRLF line endings
-    nl = "\r\n" if "\r\n" in text else "\n"
-    anchor = f"\tpartition Inventory = m{nl}"
-    if anchor not in text:
-        raise PackagingError(f"Cannot add inventory policy columns: no Inventory partition in {tmdl}")
-    blocks = []
-    for col, agg in wanted:
-        if f"\tcolumn {col}{nl}" in text:
-            continue
-        tag = uuid.uuid5(uuid.NAMESPACE_URL, f"contosoforge/Inventory/{col}")
-        blocks.append(nl.join([
-            f"\tcolumn {col}", "\t\tdataType: int64", "\t\tformatString: 0",
-            f"\t\tlineageTag: {tag}", f"\t\tsummarizeBy: {agg}", f"\t\tsourceColumn: {col}", "",
-            "\t\tannotation SummarizationSetBy = Automatic", "", "",
-        ]))
-    text = text.replace(anchor, "".join(blocks) + anchor, 1)
-    # CSV templates type every column explicitly; parquet carries its own types.
-    if "Table.TransformColumnTypes" in text:
-        if _INVENTORY_LAST_TYPE not in text:
-            raise PackagingError(f"Cannot add inventory policy column types: unexpected type list in {tmdl}")
-        extra = "".join(f', {{"{c}", Int64.Type}}' for c, _ in wanted if f'{{"{c}", Int64.Type}}' not in text)
-        text = text.replace(_INVENTORY_LAST_TYPE, _INVENTORY_LAST_TYPE[:-1] + extra + "}", 1)
-    tmdl.write_bytes(text.encode("utf-8"))
 
 
 _QUOTED_ABSOLUTE_PATH = re.compile(
@@ -251,7 +189,8 @@ def _assert_no_external_absolute_paths(pbip_root: Path, final_folder: Path) -> N
         except UnicodeDecodeError:
             continue
         for match in _QUOTED_ABSOLUTE_PATH.finditer(text):
-            embedded = match.group("path").replace("\\\\", "\\")
+            # JSON doubles backslashes; M writes "#(" as "#(#)(".
+            embedded = match.group("path").replace("\\\\", "\\").replace("#(#)(", "#(")
             if re.match(r"^[A-Za-z]:[\\/]", embedded):
                 candidate = ntpath.normcase(ntpath.normpath(embedded))
                 allowed = (
@@ -274,6 +213,18 @@ def _assert_no_external_absolute_paths(pbip_root: Path, final_folder: Path) -> N
         )
 
 
+def _m_text(value: str) -> str:
+    """Escape text for a Power Query string literal.
+
+    Backslashes are ordinary characters there: doubling them breaks network
+    paths. Only quotes, line breaks and the ``#(`` escape itself need care.
+    """
+    return (
+        value.replace("#(", "#(#)(").replace('"', '""')
+        .replace("\r", "#(cr)").replace("\n", "#(lf)")
+    )
+
+
 def _rewrite_expression(
     *,
     expressions_file: Path,
@@ -288,7 +239,7 @@ def _rewrite_expression(
     Replacing <path> with final_folder.
     """
     text = expressions_file.read_text(encoding="utf-8")
-    new_path = str(final_folder).replace('\\', '\\\\').replace('"', '\\"').replace('\n', '\\n').replace('\r', '\\r')
+    new_path = _m_text(str(final_folder))
 
     # Restrict match to a single line string literal to avoid spanning across expressions.
     pattern = rf'''

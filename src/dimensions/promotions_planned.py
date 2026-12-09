@@ -7,7 +7,8 @@ year-round programmes. Design and evidence: ``docs/PROMOTION_MODEL_DESIGN.md``.
 
 Every draw comes from a generator keyed on (seed, type, year, sequence), and
 counts come from annual rates, so a year's promotions do not depend on how many
-other years the run covers.
+other years the run covers. The calendar is planned for whole years, from before
+the first date of the data, and then cut to the dates of the data.
 
 Outputs the Promotions table plus a bridge
 ``PromotionCategoryScope (PromotionKey, CategoryKey)`` with one row per scoped
@@ -15,6 +16,7 @@ promotion and category. A promotion with no bridge rows covers all categories.
 """
 from __future__ import annotations
 
+import math
 from datetime import timedelta
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
@@ -22,19 +24,16 @@ import numpy as np
 import pandas as pd
 
 from src.defaults import (
+    PROMOTION_ALL_COUNTRIES as ALL_COUNTRIES,
     PROMOTION_CATEGORIES as CHANNEL_SCOPES,
     PROMOTION_HOLIDAYS as HOLIDAYS,
+    PROMOTION_MAX_DEPTH,
     PROMOTION_PLANNED_TYPE_GROUPS,
     PROMOTION_PROMO_TYPES as PROMO_TYPES,
+    PROMOTION_SEASON_MAX_DAYS as SEASON_MAX_DAYS,
     PROMOTION_SEASON_WINDOWS as SEASON_WINDOWS,
 )
-from src.dimensions.promotions import (
-    _clamp_to_year_window,
-    _mmdd,
-    _random_start_date,
-    _seasonal_start_date,
-)
-from src.exceptions import DimensionError
+from src.exceptions import DimensionError, ValidationError
 
 # Non-holiday type groups in a fixed order (the order of keyed type ids).
 TYPES: Tuple[str, ...] = (
@@ -45,18 +44,25 @@ TYPE_ID: Dict[str, int] = {t: i + 1 for i, t in enumerate(("Holiday",) + TYPES)}
 CONFIG_KEY: Dict[str, str] = {v: k for k, v in PROMOTION_PLANNED_TYPE_GROUPS.items()}
 
 # Placement shapes: (duration days lo, hi exclusive or None, depth lo, hi,
-# channel choices).
+# channel choices). No depth goes above PROMOTION_MAX_DEPTH.
 _SHAPE: Dict[str, Tuple[Optional[int], Optional[int], float, float, str]] = {
-    "Seasonal": (10, 60, 0.05, 0.30, "any"),
-    "Clearance": (3, 25, 0.30, 0.70, "any"),
+    "Seasonal": (10, SEASON_MAX_DAYS + 1, 0.05, 0.30, "any"),
+    "Clearance": (3, 25, 0.25, 0.40, "any"),
     "Limited": (1, 15, 0.05, 0.35, "any"),
-    "Flash": (1, 3, 0.25, 0.60, "store_online"),
-    "Volume": (89, None, 0.05, 0.15, "any"),
+    "Flash": (1, 3, 0.25, 0.40, "store_online"),
+    "Volume": (89, None, 0.05, 0.12, "all"),
     "Loyalty": (20, 45, 0.10, 0.25, "store_online"),
     "Bundle": (14, 42, 0.10, 0.20, "any"),
     "NewCustomer": (None, None, 0.10, 0.20, "store_online"),
 }
+for _type, (_, _, _lo, _hi, _) in _SHAPE.items():
+    if not 0 < _lo <= _hi <= PROMOTION_MAX_DEPTH:
+        raise ValidationError(f"Promotion type {_type}: depths {_lo}-{_hi} must rise within (0, {PROMOTION_MAX_DEPTH}]")
+_CHANNEL_CHOICES = {"any": CHANNEL_SCOPES, "store_online": ["Store", "Online"], "all": ["Region"]}
 _NAMES = {
+    "Seasonal": "Seasonal Event",  # as a year-round programme; campaigns are named after the season
+    "Volume": "Volume Discount",
+    "NewCustomer": "New Customer",
     "Clearance": "Clearance",
     "Limited": "Limited Time",
     "Flash": "Flash Sale",
@@ -69,6 +75,8 @@ EPOCH = pd.Timestamp("2000-01-01")
 DAYS_PER_YEAR = 365.2425
 # Sub-key for the allocation phase draw.
 _ALLOC_KEY = 97
+# Tries to place a campaign clear of others with the same name that year.
+_PLACE_TRIES = 25
 
 Windows = Dict[int, Tuple[pd.Timestamp, pd.Timestamp]]
 
@@ -84,6 +92,64 @@ def _get(cfg: Any, key: str, default: Any = None) -> Any:
     if isinstance(cfg, dict):
         return cfg.get(key, default)
     return getattr(cfg, key, default)
+
+
+# ---------------------------------------------------------------------------
+# Holiday dates
+# ---------------------------------------------------------------------------
+
+def black_friday(year: int) -> pd.Timestamp:
+    """The day after the fourth Thursday of November."""
+    nov1 = pd.Timestamp(year=year, month=11, day=1)
+    return nov1 + timedelta(days=(3 - nov1.weekday()) % 7 + 22)
+
+
+def easter_sunday(year: int) -> pd.Timestamp:
+    """Western Easter (the anonymous Gregorian algorithm)."""
+    a, (b, c) = year % 19, divmod(year, 100)
+    d, e = divmod(b, 4)
+    g = (8 * b + 13) // 25
+    h = (19 * a + b - d - g + 15) % 30
+    i, k = divmod(c, 4)
+    n = (32 + 2 * e + 2 * i - h - k) % 7
+    m = (a + 11 * h + 22 * n) // 451
+    month, day = divmod(h + n - 7 * m + 114, 31)
+    return pd.Timestamp(year=year, month=month, day=day + 1)
+
+
+def diwali(year: int) -> pd.Timestamp:
+    """Diwali: the evening before the last new moon by mid-November.
+
+    The new moon comes from the main terms of Meeus, "Astronomical Algorithms",
+    chapter 49. The result is within a day of the published dates.
+    """
+    latest = pd.Timestamp(year=year, month=11, day=15)
+    k = math.floor((latest - pd.Timestamp("2000-01-06")).days / 29.530588861) + 1
+    while True:
+        sun = math.radians(2.5534 + 29.1053567 * k)
+        moon = math.radians(201.5643 + 385.81693528 * k)
+        node = math.radians(160.7108 + 390.67050284 * k)
+        # Days since 2000-01-01 00:00 UT.
+        new_moon = (
+            5.59766 + 29.530588861 * k - 0.4072 * math.sin(moon) + 0.17241 * math.sin(sun)
+            + 0.01608 * math.sin(2 * moon) + 0.01039 * math.sin(2 * node)
+        )
+        # Sunset in India is at about 12:30 UT.
+        day = pd.Timestamp("2000-01-01") + timedelta(days=math.floor(new_moon - 12.5 / 24))
+        if day <= latest:
+            return day
+        k -= 1
+
+
+_MOVING_HOLIDAYS = {"black-friday": black_friday, "easter": easter_sunday, "diwali": diwali}
+
+
+def holiday_date(anchor: str, year: int) -> pd.Timestamp:
+    """The day of a holiday in ``year`` (see ``PromotionHoliday.anchor``)."""
+    if anchor in _MOVING_HOLIDAYS:
+        return _MOVING_HOLIDAYS[anchor](year)
+    month, day = map(int, anchor.split("-"))
+    return pd.Timestamp(year=year, month=month, day=day)
 
 
 # ---------------------------------------------------------------------------
@@ -113,31 +179,40 @@ def annual_counts(rate: float, years: Sequence[int], windows: Windows, seed: int
 # Placement
 # ---------------------------------------------------------------------------
 
-def _place(t: str, y: int, rng: np.random.Generator, windows: Windows) -> Tuple[str, pd.Timestamp, pd.Timestamp, float, str]:
-    dlo, dhi, plo, phi, chans = _SHAPE[t]
+def _whole_year(y: int) -> Tuple[pd.Timestamp, pd.Timestamp]:
+    return pd.Timestamp(year=y, month=1, day=1), pd.Timestamp(year=y, month=12, day=31)
+
+
+def _inside(rng: np.random.Generator, first: pd.Timestamp, last: pd.Timestamp, days: int) -> Tuple[pd.Timestamp, pd.Timestamp]:
+    """A random span of ``days`` after its first day, fully inside first..last."""
+    start = first + timedelta(days=int(rng.integers(0, (last - first).days - days + 1)))
+    return start, start + timedelta(days=days)
+
+
+def _place(
+    t: str, y: int, rng: np.random.Generator, season: Optional[str] = None,
+) -> Tuple[str, pd.Timestamp, pd.Timestamp]:
+    """Name and dates of one campaign planned in year ``y``."""
+    dlo, dhi = _SHAPE[t][:2]
     if t == "Seasonal":
-        season = str(rng.choice(list(SEASON_WINDOWS)))
-        sm, em = SEASON_WINDOWS[season]
-        start = _seasonal_start_date(rng, y, sm, em)
-        end = start + timedelta(days=int(rng.integers(dlo, dhi)))
-        name = season
-    elif t == "Volume":
+        windows = SEASON_WINDOWS[season]
+        (sm, sd), (em, ed) = windows[int(rng.integers(0, len(windows)))]
+        first = pd.Timestamp(year=y, month=sm, day=sd)
+        last = pd.Timestamp(year=y + 1 if em < sm else y, month=em, day=ed)
+        return season, *_inside(rng, first, last, int(rng.integers(dlo, dhi)))
+    if t == "Volume":
         start = pd.Timestamp(year=y, month=int(rng.choice([1, 4, 7, 10])), day=1)
-        end = start + timedelta(days=89)
-        name = "Volume Discount"
-    elif t == "NewCustomer":
-        start, end = windows[y]
-        name = "New Customer"
-    else:
-        start = _random_start_date(rng, y)
-        end = start + timedelta(days=int(rng.integers(dlo, dhi)))
-        name = _NAMES[t]
+        return _NAMES[t], start, start + timedelta(days=89)
+    if t == "NewCustomer":
+        return _NAMES[t], *_whole_year(y)
+    return _NAMES[t], *_inside(rng, *_whole_year(y), int(rng.integers(dlo, dhi)))
+
+
+def _offer(t: str, rng: np.random.Generator) -> Tuple[float, str]:
+    """Depth and channel scope of one campaign."""
+    plo, phi, chans = _SHAPE[t][2:]
     depth = float(np.round(rng.uniform(plo, phi), 2))
-    if chans == "store_online":
-        channel = str(rng.choice(["Store", "Online"]))
-    else:
-        channel = str(rng.choice(CHANNEL_SCOPES))
-    return name, start, end, depth, channel
+    return depth, str(rng.choice(_CHANNEL_CHOICES[chans]))
 
 
 def _pick_scope(rng: np.random.Generator, categories: pd.DataFrame, k: int, weighted: bool) -> Optional[Tuple[int, ...]]:
@@ -166,11 +241,14 @@ def generate_planned_calendar(
     seed: int,
     planned_cfg: Any,
     categories: pd.DataFrame,
+    countries: Optional[Sequence[str]] = None,
 ) -> Tuple[pd.DataFrame, pd.DataFrame]:
     """Build the planned Promotions table and its category-scope bridge.
 
     ``categories`` has columns ``CategoryKey`` and ``weight_slow`` (1 / mean
-    PopularityScore, used to aim clearance at slow sellers). Returns
+    PopularityScore, used to aim clearance at slow sellers). ``countries`` are
+    those of the dataset: a holiday of another country is left out (default: keep
+    every holiday). Returns
     ``(promotions, scope)`` where ``scope`` has ``PromotionKey, CategoryKey``.
     """
     if not years or not year_windows:
@@ -190,79 +268,97 @@ def generate_planned_calendar(
     categories = categories.sort_values("CategoryKey", kind="mergesort").reset_index(drop=True)
     cat_keys = categories["CategoryKey"].to_numpy(dtype=np.int64)
 
-    rows: List[Tuple[str, str, int, float, str, pd.Timestamp, pd.Timestamp, Optional[Tuple[int, ...]]]] = []
+    first_day = min(w[0] for w in year_windows.values())
+    last_day = max(w[1] for w in year_windows.values())
+    # Plan from two years back: an event of the year before can run into the
+    # first one, and its sequence number counts that year's earlier events.
+    planned = list(range(min(years) - 2, max(years) + 1))
+
+    rows: List[Tuple[str, str, int, float, str, str, pd.Timestamp, pd.Timestamp, Optional[Tuple[int, ...]]]] = []
 
     # Holidays: base depth, channel and category scope drawn once per run;
     # small yearly depth jitter, rare channel change and boundary jitter.
-    for h, (name, s_mmdd, e_mmdd, lo, hi) in enumerate(HOLIDAYS):
+    for h, hol in enumerate(HOLIDAYS):
+        if countries is not None and hol.country != ALL_COUNTRIES and hol.country not in countries:
+            continue
+        lo, hi = hol.discount_min, hol.discount_max
         base = keyed_rng(seed, TYPE_ID["Holiday"], h)
         base_depth = lo + (hi - lo) * base.random()
-        base_channel = CHANNEL_SCOPES[int(base.integers(0, len(CHANNEL_SCOPES)))]
-        k = int(category_events.get(name, 0))
+        base_channel = hol.channels[int(base.integers(0, len(hol.channels)))]
+        others = [c for c in hol.channels if c != base_channel]
+        k = int(category_events.get(hol.name, 0))
         h_scope = None
         if k and 0 < k < len(cat_keys):
             h_scope = tuple(sorted(int(v) for v in base.choice(cat_keys, size=k, replace=False)))
-        for y in years:
+        # A sale before 1 January belongs to the New Year after the last year.
+        for y in planned + [max(years) + 1]:
             r = keyed_rng(seed, TYPE_ID["Holiday"], h, y)
             u_depth, u_change, u_alt, u_s, u_e = r.random(5)
             depth = float(np.round(np.clip(base_depth + depth_jitter * (2 * u_depth - 1), lo, hi), 2))
             channel = base_channel
-            if u_change < channel_change:
-                others = [c for c in CHANNEL_SCOPES if c != base_channel]
+            if others and u_change < channel_change:
                 channel = others[int(u_alt * len(others))]
-            s = _mmdd(s_mmdd, y)
-            e = _mmdd(e_mmdd, y + 1 if int(e_mmdd[:2]) < s.month else y)
-            # Boundary jitter is at most a quarter of the event.
+            day = holiday_date(hol.anchor, y)
+            s, e = day + timedelta(days=hol.first), day + timedelta(days=hol.last)
+            # A sale may start later or end earlier, by at most a quarter of its
+            # length. It never misses the holiday or runs into the next sale.
             j = min(boundary_jitter, (e - s).days // 4)
-            if j:
-                s += timedelta(days=int(round(j * (2 * u_s - 1))))
-                e += timedelta(days=int(round(j * (2 * u_e - 1))))
-            s, e = _clamp_to_year_window(s, year_windows), _clamp_to_year_window(e, year_windows)
-            if s is not None and e is not None and s < e:
-                rows.append(("Holiday", name, y, depth, channel, s, e, h_scope))
+            s_late, e_early = s + timedelta(days=int(round(j * u_s))), e - timedelta(days=int(round(j * u_e)))
+            if s <= day <= e:
+                s_late, e_early = min(s_late, day), max(e_early, day)
+            rows.append(("Holiday", hol.name, y, depth, channel, hol.country, s_late, e_early, h_scope))
 
     # Campaigns and programmes.
     for t in TYPES:
         tid = TYPE_ID[t]
         if t in programmes:
-            per_year = {y: 1 for y in years}
+            # One promotion a year. It keeps one channel scope and base depth per run.
+            prog_depth, prog_channel = _offer(t, keyed_rng(seed, tid, 0, 0))
+            lo, hi = _SHAPE[t][2:4]
+            name = _NAMES[t]
         else:
-            per_year = annual_counts(float(_get(rates_cfg, CONFIG_KEY[t], 0.0)), years, year_windows, seed, tid)
-
-        if t in programmes:
-            # A programme keeps one channel scope and base depth per run.
-            _, _, _, prog_depth, prog_channel = _place(t, years[0], keyed_rng(seed, tid, 0, 0), year_windows)
-        for y, n in per_year.items():
-            for i in range(int(n)):
+            per_year = annual_counts(
+                float(_get(rates_cfg, CONFIG_KEY[t], 0.0)), planned, {y: _whole_year(y) for y in planned}, seed, tid,
+            )
+        for y in planned:
+            taken: Dict[str, List[Tuple[pd.Timestamp, pd.Timestamp]]] = {}
+            seasons = [str(v) for v in keyed_rng(seed, tid, y, 0).permutation(list(SEASON_WINDOWS))]
+            for i in range(1 if t in programmes else per_year[y]):
                 r = keyed_rng(seed, tid, y, i + 1)
-                name, s, e, depth, channel = _place(t, y, r, year_windows)
                 if t in programmes:
-                    s, e = year_windows[y]
-                    lo, hi = _SHAPE[t][2:4]
+                    s, e = _whole_year(y)
                     depth = float(np.round(np.clip(prog_depth + depth_jitter * (2 * r.random() - 1), lo, hi), 2))
                     channel = prog_channel
-                s, e = _clamp_to_year_window(s, year_windows), _clamp_to_year_window(e, year_windows)
-                if s is None or e is None or not s < e:
-                    continue
+                else:
+                    depth, channel = _offer(t, r)
+                    for _ in range(_PLACE_TRIES):
+                        name, s, e = _place(t, y, r, seasons[i % len(seasons)])
+                        if all(e < a or b < s for a, b in taken.get(name, ())):
+                            break
+                    taken.setdefault(name, []).append((s, e))
                 scope = None
                 if t == "Seasonal":
                     scope = _pick_scope(r, categories, seasonal_k, weighted=False)
                 elif t == "Clearance":
                     scope = _pick_scope(r, categories, clearance_k, weighted=True)
-                rows.append((t, name, y, depth, channel, s, e, scope))
+                rows.append((t, name, s.year, depth, channel, ALL_COUNTRIES, s, e, scope))
 
     df = pd.DataFrame(rows, columns=[
         "TypeGroup", "PromotionName", "PromotionYear", "DiscountPct",
-        "PromotionCategory", "StartDate", "EndDate", "Scope",
+        "PromotionCategory", "PromotionCountry", "StartDate", "EndDate", "Scope",
     ])
     df = df.sort_values(["StartDate", "TypeGroup", "PromotionName"], kind="mergesort").reset_index(drop=True)
-    df["PromotionKey"] = np.arange(2, len(df) + 2, dtype=np.int32)
     df["PromotionType"] = df["TypeGroup"].map(PROMO_TYPES)
     df["PromotionYear"] = df["PromotionYear"].astype(np.int32)
     seq = df.sort_values(["PromotionYear", "TypeGroup", "PromotionName", "StartDate"], kind="mergesort")
     df["PromotionSequence"] = (
         seq.groupby(["PromotionYear", "TypeGroup", "PromotionName"], sort=False).cumcount() + 1
     ).reindex(df.index).astype(np.int32)
+    # Keep what runs during the data, cut to its dates.
+    df = df[(df["StartDate"] <= last_day) & (df["EndDate"] >= first_day)].reset_index(drop=True)
+    df["StartDate"] = df["StartDate"].clip(lower=first_day)
+    df["EndDate"] = df["EndDate"].clip(upper=last_day)
+    df["PromotionKey"] = np.arange(2, len(df) + 2, dtype=np.int32)
     df["PromotionDescription"] = (
         df["PromotionName"].astype(str) + " " + df["PromotionYear"].astype(str)
         + " #" + df["PromotionSequence"].astype(str)
@@ -273,7 +369,7 @@ def generate_planned_calendar(
         {"PromotionKey": np.int32, "CategoryKey": np.int32},
     )
 
-    min_year, max_year = min(years), max(years)
+    min_year = min(years)
     sentinel = pd.DataFrame([{
         "PromotionKey": np.int32(1),
         "PromotionName": "No Discount",
@@ -283,8 +379,9 @@ def generate_planned_calendar(
         "PromotionCategory": "No Discount",
         "PromotionYear": np.int32(min_year),
         "PromotionSequence": np.int32(1),
-        "StartDate": pd.Timestamp(year_windows[min_year][0]),
-        "EndDate": pd.Timestamp(year_windows[max_year][1]),
+        "StartDate": first_day,
+        "EndDate": last_day,
+        "PromotionCountry": ALL_COUNTRIES,
     }])
     final = pd.concat([sentinel, df.drop(columns=["TypeGroup", "Scope"])], ignore_index=True)
     final["PromotionKey"] = final["PromotionKey"].astype(np.int32)
@@ -295,9 +392,19 @@ def generate_planned_calendar(
     final = final[[
         "PromotionKey", "PromotionLabel", "PromotionName", "PromotionDescription",
         "DiscountPct", "PromotionType", "PromotionCategory", "PromotionYear",
-        "PromotionSequence", "StartDate", "EndDate",
+        "PromotionSequence", "StartDate", "EndDate", "PromotionCountry",
     ]]
     return final, scope.sort_values(["PromotionKey", "CategoryKey"], kind="mergesort").reset_index(drop=True)
+
+
+def load_countries(parquet_folder) -> List[str]:
+    """Countries of the dataset, from the geography dimension."""
+    from pathlib import Path
+
+    path = Path(parquet_folder) / "geography.parquet"
+    if not path.exists():
+        raise DimensionError("Promotions need the geography dimension (geography.parquet) for country holidays")
+    return sorted(pd.read_parquet(path, columns=["Country"])["Country"].dropna().astype(str).unique())
 
 
 def load_category_weights(parquet_folder) -> pd.DataFrame:

@@ -40,12 +40,12 @@ python main.py --format csv --customers 5000 --sales-rows 100000
 python main.py --format deltaparquet --workers 8
 
 # Stage control
-python main.py --dry-run                 # print resolved config and exit — do this before big runs
+python main.py --dry-run                 # check all settings, print config, exit — do this before big runs
 python main.py --only dimensions         # dims only
-python main.py --only sales              # sales only (dims must already exist)
+python main.py --only sales              # sales only (dims must exist, built with the same settings)
 python main.py --regen-dimensions products stores   # force-rebuild named dims
 python main.py --regen-dimensions all               # force-rebuild every dim
-python main.py --clean                   # delete FINAL output folders before running
+python main.py --clean                   # delete earlier FINAL outputs after this run succeeds
 python main.py --refresh-fx-master       # top up FX master to today, then exit
 
 # Format is one of: csv | parquet | delta | deltaparquet  (delta == deltaparquet)
@@ -90,6 +90,8 @@ for "make the charts look like X".
 | `decline` | Steady erosion | Shrinking (high churn) |
 | `new-market-entry` | Near-zero then accelerating | Very slow then ramping |
 | `slow-decline` | Gentle ~10%/yr drop | Gradual erosion |
+| `plateau` | Growth for 4 years, then flat | Growth then stable |
+| `seasonal-with-growth` | Growth + retail seasonality | Growing with seasonal waves |
 
 **Cyclical presets (repeat every 10 years):**
 
@@ -98,15 +100,16 @@ for "make the charts look like X".
 | `boom-and-bust` | Rapid rise then collapse | Rise then crash |
 | `recession-recovery` | U-shape dip | Stable (dip from orders) |
 | `seasonal-dominant` | Flat trend, strong seasonal | Flat with seasonal waves |
-| `seasonal-with-growth` | Growth + retail seasonality | Growing with seasonal waves |
-| `plateau` | Growth then flatline | Growth then stable |
 | `volatile` | Wild year-to-year swings | Flat with noise |
 | `double-dip` | Two downturns | Gradual decline |
-| `stagnation` | Perfectly flat | Perfectly flat (no churn) |
+| `stagnation` | Flat | Nearly flat (no churn) |
+
+`stagnation`, `slow-decline`, `plateau` and `seasonal-dominant` describe revenue: sales volume is lowered as prices rise, so the shape holds at any `pricing.inflation` setting. The other presets describe sales volume, and inflation adds to their revenue. Your own `year_level_factors.values` always set sales volume.
 
 Each preset bundles `year_level_factors`, `row_share_of_growth`, `noise_std`,
 `shock_probability`, `monthly_seasonality`, plus embedded `lifecycle` (acquisition,
-churn) and `customers` (participation, discovery, seasonal spikes) sub-configs.
+churn, customers who exist when the data begins) and `customers` (participation,
+seasonal spikes) sub-configs.
 Resolved by `resolve_trend_preset()` in `src/utils/trend_presets.py`. The old
 `customers.profile` key is deprecated but still maps to a preset via
 `_PROFILE_TO_TREND` for backward compatibility.
@@ -198,7 +201,9 @@ Post-generation compaction: `python scripts/optimize_delta.py <path>` /
 
 - `--dry-run` first to validate config on any large or unfamiliar run.
 - Split the loop: `--only dimensions` once, then iterate sales with `--only sales`
-  (dims are reused, so you're not rebuilding ~22 tables each time).
+  (dims are reused, so you're not rebuilding ~22 tables each time). `--only sales`
+  stops if the dims were built with other dimension settings, dates or trend (the
+  trend shapes customers); run once without it, unchanged dims are reused.
 - `chunk_size` is a pure performance knob (default 1M is good): too small = overhead,
   too large = memory pressure. Row totals and monthly customer coverage stay
   invariant; surrogate order labels and chunk-dependent line values need not be
@@ -207,7 +212,7 @@ Post-generation compaction: `python scripts/optimize_delta.py <path>` /
 
 ## Gotchas that bite during generation
 
-- **Dimension versioning:** each dim has `data/versioning/<name>.version.json`
+- **Dimension versioning:** each dim has `data/versioning/<dims folder>-<id>/<name>.version.json`
   storing a SHA-256 of its config section. Dims only regenerate when that hash
   changes, the file/parquet is missing, or `--regen-dimensions` forces it. **If a
   config edit "did nothing," the version hash probably didn't change** — force with
@@ -217,7 +222,10 @@ Post-generation compaction: `python scripts/optimize_delta.py <path>` /
   price grid. **If you edit pricing bands in `models.yaml`, run
   `--regen-dimensions products`** to resync the dimension.
 - **FX dates are coupled:** `exchange_rates` date range is overridden at runtime to
-  match `defaults.dates.start/end`. You can't set FX dates independently.
+  match `defaults.dates.start/end`, plus `dates.post_sale_tail_days` (to the end of that
+  month) so late returns have a rate. You can't set FX dates independently.
+  Offline, rates newer than the saved ones are estimated with a warning, and the
+  next run tries the download again.
 - **Interrupted runs** may leave scratch behind in `data/`; final output is only the
   packaged `generated_datasets/` folder.
 

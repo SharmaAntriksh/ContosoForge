@@ -102,6 +102,22 @@ class TestBuildConnectionString:
         assert "UID={u;x};" in cs
         assert "PWD={p;y};" in cs
 
+    def test_server_certificate_is_checked_unless_asked(self, cli_module):
+        for trusted in (True, False):
+            cs = cli_module.build_connection_string(_args(trusted=trusted))
+            assert "TrustServerCertificate" not in cs
+            cs = cli_module.build_connection_string(
+                _args(trusted=trusted, trust_server_certificate=True)
+            )
+            assert cs.endswith("TrustServerCertificate=yes;")
+
+    def test_trust_server_certificate_flag_parses(self, cli_module):
+        parser = cli_module.build_arg_parser()
+        base = ["--server", "s", "--database", "d", "--run-path", "r", "--trusted"]
+        assert parser.parse_args(base).trust_server_certificate is False
+        args = parser.parse_args(base + ["--trust-server-certificate"])
+        assert args.trust_server_certificate is True
+
     def test_driver_with_separator_rejected(self, cli_module):
         with pytest.raises(ValueError):
             cli_module.build_connection_string(_args(odbc_driver="Bad;Driver"))
@@ -244,12 +260,19 @@ class TestDrainResults:
             _drain_results(_DeferredErrorCursor())
 
 
+@pytestmark_pyodbc
 def test_pk_restore_uses_shared_total_elapsed_spinner(monkeypatch):
     calls = []
 
     class Cursor(_NoResultCursor):
-        def execute(self, statement):
-            calls.append(statement)
+        def execute(self, statement, *params):
+            calls.append((statement, *params) if params else statement)
+            if statement == "ADD PK_Sales":
+                raise pyodbc.IntegrityError("23000", "[23000] [SQL Server]duplicate key (1)")
+
+        def fetchall(self):
+            assert "_PK_Backup" in calls[-1]
+            return [(1, "PK_Sales", "Sales", "ADD PK_Sales"), (2, "PK_Late", "Stores", "ADD PK_Late")]
 
     def fake_spinner(label, work, *, elapsed_from):
         calls.append((label, elapsed_from))
@@ -260,9 +283,12 @@ def test_pk_restore_uses_shared_total_elapsed_spinner(monkeypatch):
         fake_spinner,
     )
 
-    _restore_primary_keys_with_progress(Cursor(), elapsed_from=123.0)
+    missing = _restore_primary_keys_with_progress(Cursor(), elapsed_from=123.0)
 
-    assert calls == [
+    # A failed key is tried again to learn why; one that now works is done.
+    assert missing == ["PK_Sales on Sales: duplicate key (1)"]
+    assert calls[-1] == ("DELETE FROM [admin].[_PK_Backup] WHERE id = ?", 2)
+    assert calls[:2] == [
         ("Restoring Primary Keys & Foreign Keys", 123.0),
         "EXEC [admin].[ManagePrimaryKeys] @Action = 'RESTORE'",
     ]
@@ -300,3 +326,63 @@ class TestPreambleGuard:
         )
         with pytest.raises(SqlServerImportError):
             _execute_load_with_progress(_RaisingExecCursor(), p)
+
+
+# ===================================================================
+# SQL Server for Linux: no CODEPAGE, and only versions that read UTF-8
+# ===================================================================
+
+class TestLinuxServer:
+    _LINUX = "Microsoft SQL Server 2025 (RTM) - 17.0 (X64)\n\tDeveloper Edition (64-bit) on Linux (Ubuntu 22.04) <X64>"
+    _WINDOWS = "Microsoft SQL Server 2025 (RTM) - 17.0 (X64)\n\tDeveloper Edition (64-bit) on Windows 11 Home <X64>"
+
+    def test_codepage_is_removed_wherever_it_stands(self):
+        from src.tools.sql.sql_server_import import without_codepage
+        middle = "WITH (\n    FORMAT = 'CSV',\n    CODEPAGE = '65001',\n    TABLOCK\n);"
+        last = "WITH (FORMAT = 'CSV', codepage='65001')"
+        assert without_codepage(middle) == "WITH (\n    FORMAT = 'CSV',\n    TABLOCK\n);"
+        assert without_codepage(last) == "WITH (FORMAT = 'CSV')"
+        path = r"FROM N'C:\codepage\x.csv'"
+        assert without_codepage(path) == path
+
+    def test_windows_and_linux_2025_are_accepted(self):
+        from src.tools.sql.sql_server_import import check_linux_server
+        assert check_linux_server(self._WINDOWS, 16) is False
+        assert check_linux_server(self._LINUX, 17) is True
+
+    @pytest.mark.parametrize("major, release", [(14, "2017"), (15, "2019"), (16, "2022")])
+    def test_older_linux_versions_are_refused_before_anything_is_created(self, major, release):
+        from src.tools.sql.sql_server_import import check_linux_server
+        with pytest.raises(SqlServerImportError, match=f"SQL Server {release} for Linux.*2025"):
+            check_linux_server(self._LINUX, major)
+
+    def test_linux_load_runs_without_codepage(self, tmp_path):
+        from src.tools.sql.sql_server_import import _execute_load_with_progress
+
+        class _Cursor:
+            description = None
+
+            def __init__(self):
+                self.sql = []
+
+            def execute(self, sql):
+                self.sql.append(sql)
+
+            def fetchall(self):
+                return []
+
+            def nextset(self):
+                return False
+
+        script = tmp_path / "01_bulk_insert_dims.sql"
+        script.write_text(
+            "BULK INSERT [Channels]\nFROM N'/data/run/dimensions/channels.csv'\n"
+            "WITH (FORMAT = 'CSV', CODEPAGE = '65001', TABLOCK);\n",
+            encoding="utf-8",
+        )
+        for linux in (False, True):
+            cursor = _Cursor()
+            _execute_load_with_progress(cursor, script, linux=linux)
+            loaded = "\n".join(cursor.sql)
+            assert "BULK INSERT [Channels]" in loaded
+            assert ("CODEPAGE" in loaded) is not linux

@@ -7,6 +7,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from src.engine import quality_report
 from src.engine.quality_report import (
     QualityReport,
     _TableCache,
@@ -639,8 +640,20 @@ class TestOrganizationalQualityContract:
 
         assert all(check.passed for check in report.checks)
 
-    def test_country_crossing_and_display_identity_are_flagged(self):
+    def test_small_countries_can_share_a_district(self):
         stores = self._stores()
+        stores.loc[1, ["StoreDistrictId", "StoreRegionId"]] = [1, 1]
+        stores.loc[1, ["StoreDistrict", "StoreRegion"]] = ["District 1", "Region 1"]
+        geography = pd.DataFrame({"GeographyKey": [100, 200], "Country": ["Alpha", "Beta"]})
+        report = QualityReport()
+
+        _check_store_organizational_geography(report, stores, geography)
+
+        assert all(check.passed for check in report.checks)
+
+    def test_zone_crossing_and_display_identity_are_flagged(self):
+        stores = self._stores()
+        stores.loc[1, "StoreZone"] = "Americas"
         stores.loc[1, ["StoreDistrictId", "StoreRegionId"]] = [1, 1]
         stores.loc[1, ["StoreDistrict", "StoreRegion"]] = [
             "Duplicate district label", "Duplicate region label",
@@ -653,10 +666,8 @@ class TestOrganizationalQualityContract:
 
         _check_store_organizational_geography(report, stores, geography)
 
-        assert not self._find(report, "Store district country integrity").passed
-        assert not self._find(
-            report, "Store region country and zone integrity",
-        ).passed
+        assert not self._find(report, "Store district zone and region integrity").passed
+        assert not self._find(report, "Store region zone integrity").passed
         assert not self._find(
             report, "Store hierarchy labels match structured IDs",
         ).passed
@@ -719,10 +730,36 @@ class TestOrganizationalQualityContract:
         assert not causal.passed
         assert "2 unsupported" in causal.message
 
+    @pytest.mark.parametrize(("reason", "changes", "passed"), [
+        ("Restructuring", {}, True),
+        ("Renovation", {}, False),
+        ("Franchise Ended", {}, False),
+        ("Franchise Ended", {"OwnershipType": "Licensed"}, True),
+        ("Moved Location", {}, False),
+        ("Moved Location", {"SuccessorStoreKey": 20}, False),
+        ("Moved Location", {"SuccessorStoreKey": 20, "GeographyKey": 200}, True),
+    ])
+    def test_close_reasons_need_their_evidence(self, reason, changes, passed):
+        stores = self._stores()
+        values = {
+            "Status": "Closed", "ClosingDate": pd.Timestamp("2024-01-01"),
+            "CloseReason": reason, **changes,
+        }
+        for column, value in values.items():
+            stores.loc[0, column] = value
+        report = QualityReport()
+
+        _check_store_lifecycle_causality(report, stores)
+
+        assert self._find(
+            report, "Store close reasons satisfy causal prerequisites",
+        ).passed is passed
+
     def test_packaged_report_surfaces_geography_and_policy_failures(self, tmp_path):
         dims = tmp_path / "dimensions"
         dims.mkdir()
         stores = self._stores()
+        stores.loc[1, "StoreZone"] = "Americas"
         stores.loc[1, ["StoreDistrictId", "StoreRegionId"]] = [1, 1]
         stores.loc[1, ["StoreDistrict", "StoreRegion"]] = [
             "District 1", "Region 1",
@@ -738,9 +775,10 @@ class TestOrganizationalQualityContract:
         report_path = generate_quality_report(tmp_path)
         html = report_path.read_text(encoding="utf-8")
 
-        assert "Store district country integrity" in html
+        assert "Store district zone and region integrity" in html
         assert "Employee role, department, and FTE policy" in html
-        assert 'class="fail-count">4 failed' in html
+        # Four policy failures, plus the tables this fixture does not write.
+        assert 'class="fail-count">5 failed' in html
 
 
 class TestLifecycleAndPromotionAnalyticalIntegrity:
@@ -826,6 +864,13 @@ class TestLifecycleAndPromotionAnalyticalIntegrity:
         assert not self._find(
             report, "Subscription trial outcome is observed",
         ).passed
+
+        # A trial that began before the data has only its last days in it.
+        for first, passed in ((True, False), (False, True)):
+            report = QualityReport()
+            _check_subscription_lifecycle(
+                report, subscriptions.assign(IsFirstPeriod=first), customers, trial_days=14)
+            assert self._find(report, "Subscription trial outcome is observed").passed is passed
 
     def test_wishlist_dated_conversion_rate(self):
         sales = pd.DataFrame({
@@ -933,3 +978,157 @@ class TestPublishedFactAnalyticalIntegrity:
             assert self._find(
                 report, f"Date range: {table}.{column} ⊆ dates",
             ).passed
+
+
+# ---------------------------------------------------------------------------
+# Damage the report must notice
+# ---------------------------------------------------------------------------
+
+_ORDER_LINES = pd.DataFrame({
+    "OrderNumber": [1, 1, 2], "OrderLineNumber": [1, 2, 1], "ProductKey": [1, 2, 1],
+    "Quantity": [1, 3, 2], "UnitPrice": [10.0] * 3, "NetPrice": [9.0] * 3, "DiscountAmount": [1.0] * 3,
+    "DueDate": ["2024-01-05"] * 3, "DeliveryDate": ["2024-01-06"] * 3,
+})
+_ORDERS = pd.DataFrame({
+    "OrderNumber": [1, 2], "CustomerKey": [1, 2], "StoreKey": [1, 1], "EmployeeKey": [1, 1],
+    "PromotionKey": [1, 1], "CurrencyKey": [1, 1], "ChannelKey": [1, 1], "TimeKey": [1, 1],
+    "OrderDate": ["2024-01-02"] * 2,
+})
+
+
+def _damaged_dataset(root, mode, damage=None):
+    """A minimal complete dataset; ``damage`` may edit the frames before writing."""
+    frames = {
+        "customers": pd.DataFrame({"CustomerKey": [1, 2], "GeographyKey": [1, 1]}),
+        "products": pd.DataFrame({"ProductKey": [1, 2], "SubcategoryKey": [1, 1]}),
+        "product_subcategory": pd.DataFrame({"SubcategoryKey": [1], "CategoryKey": [1]}),
+        "product_category": pd.DataFrame({"CategoryKey": [1]}),
+        "stores": pd.DataFrame({"StoreKey": [1], "GeographyKey": [1], "WarehouseKey": [1]}),
+        "warehouses": pd.DataFrame({"WarehouseKey": [1], "GeographyKey": [1]}),
+        "return_reason": pd.DataFrame({"ReturnReasonKey": [1]}),
+        "employees": pd.DataFrame({"EmployeeKey": [1]}),
+        "geography": pd.DataFrame({"GeographyKey": [1]}),
+        "currency": pd.DataFrame({"CurrencyKey": [1]}),
+        "promotions": pd.DataFrame({"PromotionKey": [1]}),
+        "channels": pd.DataFrame({"ChannelKey": [1]}),
+        "time": pd.DataFrame({"TimeKey": [1]}),
+        "dates": pd.DataFrame({"Date": ["2024-01-01", "2024-01-31"], "Date Key": [20240101, 20240131]}),
+        "complaints": pd.DataFrame({
+            "ComplaintKey": [1], "CustomerKey": [1], "ComplaintDate": ["2024-01-09"], "ResolutionDate": [None]}),
+        "customer_wishlists": pd.DataFrame({
+            "WishlistKey": [1], "CustomerKey": [1], "ProductKey": [1], "AddedDate": ["2024-01-03"]}),
+        "returns": pd.DataFrame({
+            "OrderNumber": [1, 1], "OrderLineNumber": [2, 2], "ReturnSequence": [1, 2],
+            "ReturnReasonKey": [1, 1], "ReturnQuantity": [1, 2], "ReturnNetPrice": [9.0, 9.0], "ReturnDate": ["2024-01-10"] * 2}),
+    }
+    if mode == "sales":
+        frames["sales"] = _ORDER_LINES.merge(_ORDERS, on="OrderNumber")
+    else:
+        frames.update(order_header=_ORDERS.copy(), order_detail=_ORDER_LINES.copy())
+    if damage:
+        damage(frames)
+    facts = {"sales", "order_header", "order_detail", "returns", "complaints", "customer_wishlists"}
+    for name, frame in frames.items():
+        folder = root / ("facts" if name in facts else "dimensions")
+        folder.mkdir(parents=True, exist_ok=True)
+        frame.to_csv(folder / f"{name}.csv", index=False)
+    return root
+
+
+def _failed_checks(root, monkeypatch):
+    seen = []
+    monkeypatch.setattr(quality_report, "_render_html", lambda report: seen.append(report) or "")
+    quality_report.generate_quality_report(root)
+    return {c.name for c in seen[0].checks if not c.passed}, {c.name for c in seen[0].checks}
+
+
+def _set(table, column, value):
+    def damage(frames):
+        frames[table].loc[0, column] = value
+    return damage
+
+
+def _repeat(table):
+    return lambda frames: frames.update({table: pd.concat([frames[table], frames[table].head(1)])})
+
+
+@pytest.mark.parametrize("mode", ["sales", "sales_order"])
+def test_complete_dataset_passes_and_keys_are_checked(tmp_path, monkeypatch, mode):
+    failed, names = _failed_checks(_damaged_dataset(tmp_path, mode), monkeypatch)
+    assert not {n for n in failed if n.startswith(("FK", "Null", "Dup", "Date range", "Required", "Return"))}
+    assert "Duplicate PK: dates.DateKey" in names  # published as "Date Key"
+    assert {"Return amount reconciliation", "Returned quantity within sold quantity", "Negative NetPrice"} <= names
+
+
+@pytest.mark.parametrize("mode, damage, expected", [
+    ("sales", _repeat("sales"), "Duplicate PK: sales.OrderNumber+OrderLineNumber"),
+    ("sales", _set("returns", "ReturnQuantity", 99), "Returned quantity within sold quantity"),
+    ("sales", _set("products", "SubcategoryKey", 99), "FK: products.SubcategoryKey → product_subcategory.SubcategoryKey"),
+    ("sales", _set("customer_wishlists", "ProductKey", 99), "FK: customer_wishlists.ProductKey → products.ProductKey"),
+    ("sales", _set("complaints", "CustomerKey", 99), "FK: complaints.CustomerKey → customers.CustomerKey"),
+    ("sales", lambda f: f.pop("sales"), "Required tables present"),
+    ("sales", lambda f: f.pop("customers"), "Required tables present"),
+    ("sales", lambda f: f.update(sales=f["sales"].head(0)), "Required tables present"),
+    ("sales_order", lambda f: f.pop("order_detail"), "Required tables present"),
+    ("sales_order", _repeat("order_detail"), "Duplicate PK: order_detail.OrderNumber+OrderLineNumber"),
+    ("sales_order", _set("order_header", "CustomerKey", 99), "FK: order_header.CustomerKey → customers.CustomerKey"),
+    ("sales_order", _set("order_detail", "ProductKey", 99), "FK: order_detail.ProductKey → products.ProductKey"),
+    ("sales_order", _set("order_detail", "OrderNumber", 99), "FK: order_detail.OrderNumber → order_header.OrderNumber"),
+    ("sales_order", _set("returns", "ReturnQuantity", 99), "Returned quantity within sold quantity"),
+])
+def test_report_notices_damage(tmp_path, monkeypatch, mode, damage, expected):
+    failed, _ = _failed_checks(_damaged_dataset(tmp_path, mode, damage), monkeypatch)
+    assert expected in failed
+
+
+def test_delta_rows_are_counted(tmp_path):
+    from deltalake import write_deltalake
+
+    write_deltalake(str(tmp_path / "t"), pd.DataFrame({"Year": [2023, 2024, 2024], "x": [1, 2, 3]}), partition_by=["Year"])
+    write_deltalake(str(tmp_path / "t"), pd.DataFrame({"Year": [2024], "x": [9]}), mode="overwrite")
+    assert quality_report._row_count_fast(tmp_path / "t") == 1
+
+
+@pytest.mark.parametrize("damage", ["empty log", "corrupt log", "missing file"])
+def test_damaged_delta_table_is_reported(tmp_path, monkeypatch, damage):
+    from deltalake import write_deltalake
+
+    _damaged_dataset(tmp_path, "sales", lambda f: f.pop("sales"))
+    sales = tmp_path / "facts" / "sales"
+    write_deltalake(str(sales), pd.DataFrame({"OrderNumber": [1], "OrderLineNumber": [1]}))
+    log = next((sales / "_delta_log").glob("*.json"))
+    if damage == "empty log":
+        log.unlink()
+    elif damage == "corrupt log":
+        log.write_text("not json", encoding="utf-8")
+    else:
+        next(sales.glob("*.parquet")).unlink()
+    seen = []
+    monkeypatch.setattr(quality_report, "_render_html", lambda report: seen.append(report) or "")
+    quality_report.generate_quality_report(tmp_path)
+    check = next(c for c in seen[0].checks if c.name == "Required tables present")
+    assert not check.passed and "sales cannot be read" in check.message
+
+
+def test_delta_reads_only_the_requested_columns(tmp_path, monkeypatch):
+    import deltalake
+
+    path = tmp_path / "t"
+    deltalake.write_deltalake(str(path), pd.DataFrame({"Year": [2024], "a": [1], "b": [2]}), partition_by=["Year"])
+    asked = []
+    real = deltalake.DeltaTable.to_pandas
+    monkeypatch.setattr(deltalake.DeltaTable, "to_pandas",
+                        lambda self, **kw: asked.append(kw.get("columns")) or real(self, **kw))
+    frame = quality_report._read_table_uncached(path, columns=["b", "Year", "Absent"])
+    assert asked == [["b", "Year"]]
+    assert frame.to_dict("list") == {"b": [2], "Year": [2024]}
+    assert len(quality_report._read_table_uncached(path).columns) == 3
+
+
+def test_each_table_is_counted_once(tmp_path, monkeypatch):
+    counted = []
+    real = quality_report._row_count_fast
+    monkeypatch.setattr(quality_report, "_row_count_fast", lambda p: counted.append(p) or real(p))
+    quality_report.generate_quality_report(_damaged_dataset(tmp_path, "sales"))
+    assert tmp_path / "facts" / "sales.csv" in counted
+    assert len(counted) == len(set(counted))

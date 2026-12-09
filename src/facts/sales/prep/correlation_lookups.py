@@ -17,6 +17,7 @@ import pandas as pd
 
 from src.defaults import (
     ALL_CHANNELS,
+    ASSORTMENT_COVERAGE,
     CHANNEL_TO_ELIG_GROUP,
     DEFAULT_CHANNEL_FULFILLMENT_DAYS,
     DEFAULT_CHANNEL_MAP,
@@ -24,6 +25,7 @@ from src.defaults import (
 )
 
 from .sales_helpers import load_parquet_df
+from .shopping import build_store_choice, build_store_ranges
 
 
 def _build_correlation_lookups(
@@ -34,15 +36,13 @@ def _build_correlation_lookups(
     product_np,
     promo_keys_all,
     promo_df,
+    store_demand_weight=None,
 ):
     """Build all column-correlation lookup arrays for workers."""
-    # 1) Geography: customer -> country, store -> country, country -> stores
-    _geo_country_df = load_parquet_df(
-        parquet_folder_p / "geography.parquet", ["GeographyKey", "Country"]
-    )
+    # 1) Geography: customer -> country, store -> country, city -> stores
+    _geo_country_df = load_parquet_df(parquet_folder_p / "geography.parquet")
     _unique_countries = _geo_country_df["Country"].fillna("Unknown").unique()
     _country_to_id = {c: i for i, c in enumerate(_unique_countries)}
-    _n_countries = len(_unique_countries)
 
     _max_geo = int(_geo_country_df["GeographyKey"].max()) if len(_geo_country_df) else 0
     geo_to_country_id = np.full(_max_geo + 1, 0, dtype=np.int32)
@@ -61,12 +61,6 @@ def _build_correlation_lookups(
     _sg_gk = np.fromiter(store_to_geo.values(), dtype=np.int32, count=len(store_to_geo))
     _sg_valid = (_sg_sk <= _max_sk) & (_sg_gk <= _max_geo)
     store_to_country_id[_sg_sk[_sg_valid]] = geo_to_country_id[_sg_gk[_sg_valid]]
-
-    _sk_country_ids = store_to_country_id[store_keys.astype(np.int32)]
-    country_to_store_keys = [
-        store_keys[_sk_country_ids == cid].astype(np.int32)
-        for cid in range(_n_countries)
-    ]
 
     # 2) Store type -> valid ChannelKeys
     store_channel_keys_list = [None] * (_max_sk + 1)
@@ -151,6 +145,16 @@ def _build_correlation_lookups(
         promo_channel_group[_cat_series.isin({"Store", "Physical"}).to_numpy()] = 1
         promo_channel_group[_cat_series.isin({"Online", "Digital"}).to_numpy()] = 2
 
+    # Promotion country: -1 = every country, -2 = a country without geography
+    from src.defaults import PROMOTION_ALL_COUNTRIES
+
+    promo_country_id = np.full(len(promo_keys_all), -1, dtype=np.int32)
+    if not promo_df.empty and "PromotionCountry" in promo_df.columns:
+        promo_country_id[:] = [
+            -1 if c == PROMOTION_ALL_COUNTRIES else _country_to_id.get(c, -2)
+            for c in promo_df["PromotionCountry"].astype(str)
+        ]
+
     # 5) Channel fulfillment days
     channel_fulfillment_days = DEFAULT_CHANNEL_FULFILLMENT_DAYS.copy()
     _sc_path = parquet_folder_p / "channels.parquet"
@@ -178,11 +182,14 @@ def _build_correlation_lookups(
         "geo_to_country_id": geo_to_country_id,
         "country_names": np.asarray(_unique_countries, dtype=object),
         "store_to_country_id": store_to_country_id,
-        "country_to_store_keys": country_to_store_keys,
+        **build_store_choice(
+            _geo_country_df, store_keys, store_to_geo, store_type_map, store_demand_weight,
+        ),
         "store_channel_keys": store_channel_keys_list,
         "channel_prob_by_store": channel_prob_by_store_list,
         "product_channel_eligible": product_channel_eligible,
         "promo_channel_group": promo_channel_group,
+        "promo_country_id": promo_country_id,
         "channel_fulfillment_days": channel_fulfillment_days,
         "_channel_to_elig_group": CHANNEL_TO_ELIG_GROUP,
     }
@@ -197,10 +204,8 @@ def _prebuild_shared_structures(
     seed,
 ):
     """Pre-build expensive derived structures in main process for shared memory."""
-    product_brand_key = prod.product_brand_key
     store_keys = stores.store_keys
     store_type_map = stores.store_type_map
-    product_subcat_key = prod.product_subcat_key
     assortment_cfg = prod.assortment_cfg
     employee_assign_store_key = emps.employee_assign_store_key
     employee_assign_employee_key = emps.employee_assign_employee_key
@@ -208,66 +213,25 @@ def _prebuild_shared_structures(
     employee_assign_end_date = emps.employee_assign_end_date
     employee_assign_fte = emps.employee_assign_fte
     from ..sales_worker.init import (
-        _build_store_subcat_matrix,
         _build_salesperson_effective_by_store,
-        _DEFAULT_ASSORTMENT_COVERAGE,
         int_or,
         float_or,
     )
 
-    # 1) brand_to_row_idx — sorted index + offsets for zero-copy brand buckets
-    if product_brand_key is not None:
-        _bk = np.asarray(product_brand_key, dtype=np.int32)
-        _brand_order = np.argsort(_bk, kind="mergesort").astype(np.int32)
-        _bk_sorted = _bk[_brand_order]
-        _brand_starts = np.flatnonzero(np.r_[True, _bk_sorted[1:] != _bk_sorted[:-1]])
-        B = int(_bk.max()) + 1
-        _brand_offsets = np.zeros(B + 1, dtype=np.int64)
-        for s_idx in range(len(_brand_starts)):
-            k = int(_bk_sorted[_brand_starts[s_idx]])
-            e = (
-                int(_brand_starts[s_idx + 1])
-                if s_idx + 1 < len(_brand_starts)
-                else len(_bk_sorted)
-            )
-            _brand_offsets[k + 1] = e
-        np.maximum.accumulate(_brand_offsets, out=_brand_offsets)
-        worker_cfg["_brand_flat_idx"] = _shm.publish("brand_flat_idx", _brand_order)
-        worker_cfg["_brand_flat_offsets"] = _shm.publish(
-            "brand_flat_off", _brand_offsets
+    # 1) Which subcategories each store carries
+    if assortment_cfg.get("enabled") and store_type_map is not None:
+        worker_cfg["store_carries_subcat"] = _shm.publish(
+            "store_carries_subcat",
+            build_store_ranges(
+                store_keys,
+                [store_type_map.get(int(sk), "Supermarket") for sk in store_keys],
+                prod.shopping,
+                assortment_cfg.get("coverage", ASSORTMENT_COVERAGE),
+                int(assortment_cfg.get("seed", seed)),
+            ),
         )
-        del _brand_order, _bk_sorted, _brand_starts, _brand_offsets
 
-    # 2) store-product assortment — compact subcat matrix
-    if (
-        assortment_cfg.get("enabled")
-        and product_subcat_key is not None
-        and store_type_map is not None
-    ):
-        store_type_arr = np.array(
-            [str(store_type_map.get(int(sk), "Supermarket")) for sk in store_keys],
-            dtype=object,
-        )
-        coverage = assortment_cfg.get("coverage", _DEFAULT_ASSORTMENT_COVERAGE)
-        assort_seed = int(assortment_cfg.get("seed", seed))
-        _unique_subcats, _subcat_matrix = _build_store_subcat_matrix(
-            store_keys=store_keys,
-            store_type_arr=store_type_arr,
-            product_subcat_key=product_subcat_key,
-            coverage_cfg=coverage,
-            seed=assort_seed,
-        )
-        worker_cfg["_assortment_subcat_matrix"] = _shm.publish(
-            "assort_matrix",
-            _subcat_matrix,
-        )
-        worker_cfg["_assortment_unique_subcats"] = _shm.publish(
-            "assort_subcats",
-            _unique_subcats,
-        )
-        del _subcat_matrix, _unique_subcats
-
-    # 3) salesperson_effective_by_store
+    # 2) salesperson_effective_by_store
     if (
         employee_assign_employee_key is not None
         and employee_assign_store_key is not None

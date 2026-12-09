@@ -36,7 +36,7 @@ OUTPUT_COLS = [
     "Latitude", "Longitude", "Timezone", "Population",
 ]
 
-# Minimal fallback when master parquet is missing (original 71 cities).
+# Minimal fallback when master parquet is missing (72 cities).
 # Only used for backward compatibility — the master file is preferred.
 FALLBACK_ROWS: List[Tuple[str, str, str, str, str]] = [
     ("New York", "New York", "United States", "North America", "USD"),
@@ -80,6 +80,7 @@ FALLBACK_ROWS: List[Tuple[str, str, str, str, str]] = [
     ("Zurich", "Zurich", "Switzerland", "Europe", "CHF"),
     ("Stockholm", "Stockholm", "Sweden", "Europe", "SEK"),
     ("Warsaw", "Masovia", "Poland", "Europe", "PLN"),
+    ("Copenhagen", "Capital Region", "Denmark", "Europe", "DKK"),
     ("Oslo", "Oslo", "Norway", "Europe", "NOK"),
     ("Mumbai", "Maharashtra", "India", "Asia", "INR"),
     ("Delhi", "Delhi", "India", "Asia", "INR"),
@@ -283,13 +284,17 @@ def normalize_geography_config(geo_cfg: Dict) -> Dict:
 # PIPELINE WRAPPER
 # =============================================================
 
+# Raise when the generated table changes for the same settings.
+GEOGRAPHY_SCHEMA_VERSION = 2  # v2: master-file based with enriched columns
+
+
 def run_geography(cfg: Dict, parquet_folder: Path) -> None:
     """Pipeline wrapper: version check → build → write parquet → save version."""
     geo_cfg = _validate_cfg(cfg)
     out_path = parquet_folder / "geography.parquet"
 
     version_cfg = {
-        "schema_version": 2,  # v2: master-file based with enriched columns
+        "schema_version": GEOGRAPHY_SCHEMA_VERSION,
         "exchange_rates": {
             "from_currencies": list(map(str, cfg.exchange_rates.from_currencies or [])),
             "to_currencies": list(map(str, cfg.exchange_rates.to_currencies or [])),

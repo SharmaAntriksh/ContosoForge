@@ -118,7 +118,6 @@ def get_models_form():
     prc = _g(m, "pricing", default={})
     inf = _g(prc, "inflation", default={})
     mkd = _g(prc, "markdown", default={})
-    bp = _g(m, "brand_popularity", default={})
     ret = _g(m, "returns", default={})
     lag = _g(ret, "lag_days", default={})
     rqty = _g(ret, "quantity", default={})
@@ -132,27 +131,22 @@ def get_models_form():
             ylf.get("factor_values", None) or ylf.get("values", [])
         ),
         # Quantity
-        "qtyLambda": float(qty.get("base_poisson_lambda", 1.7)),
+        "qtyLambda": float(qty.get("base_poisson_lambda", 1.6)),
         "qtyMin": int(qty.get("min_qty", 1)),
         "qtyMax": int(qty.get("max_qty", 8)),
         "qtyMonthly": list(qty.get("monthly_factors", [1.0] * 12)),
         "qtyNoise": float(qty.get("noise_sigma", 0.12)),
         # Pricing -- inflation
-        "inflationRate": float(inf.get("annual_rate", 0.05)),
-        "inflationVolatility": float(inf.get("month_volatility_sigma", 0.012)),
-        "inflationClipMin": float((inf.get("factor_clip") or [1.0, 1.3])[0]),
-        "inflationClipMax": float((inf.get("factor_clip") or [1.0, 1.3])[1]),
+        "inflationRate": float(inf.get("annual_rate", 0.03)),
+        "inflationVolatility": float(inf.get("month_volatility_sigma", 0.008)),
+        "inflationClipMin": float((inf.get("factor_clip") or [1.0, 3.0])[0]),
+        "inflationClipMax": float((inf.get("factor_clip") or [1.0, 3.0])[1]),
         # Pricing -- markdown
         "markdownEnabled": bool(mkd.get("enabled", True)),
         "markdownMaxPct": float(mkd.get("max_pct_of_price", 0.50)),
         "markdownMinNet": float(mkd.get("min_net_price", 0.01)),
         "markdownAllowNeg": bool(mkd.get("allow_negative_margin", False)),
         "markdownLadder": list(mkd.get("ladder", [])),
-        # Brand popularity
-        "brandEnabled": bool(bp.get("enabled", True)),
-        "brandSeed": int(bp.get("seed", 123) or 123),
-        "brandWinnerBoost": float(bp.get("winner_boost", 2.5)),
-        "brandWeights": {},  # deprecated: kept for frontend compat
         # Returns (on/off lives in config.yaml -> returns.enabled, not here)
         "retReasons": list(ret.get("reasons", [])),
         "retLagDist": str(lag.get("distribution", "triangular")),
@@ -178,7 +172,6 @@ def update_models_form(body: ConfigUpdate):
         m.setdefault("quantity", {})
         m.setdefault("pricing", {}).setdefault("inflation", {})
         m["pricing"].setdefault("markdown", {})
-        m.setdefault("brand_popularity", {})
         m.setdefault("returns", {}).setdefault("lag_days", {})
         m["returns"].setdefault("quantity", {})
 
@@ -208,13 +201,12 @@ def update_models_form(body: ConfigUpdate):
             if not trend_changed:
                 factors = v.get("demandFactors")
                 if isinstance(factors, list) and factors:
-                    year_factors = m["macro_demand"].setdefault(
-                        "year_level_factors",
-                        {},
-                    )
-                    if "demandMode" in v:
-                        year_factors["mode"] = v["demandMode"]
-                    year_factors["values"] = [float(x) for x in factors]
+                    m["macro_demand"].setdefault("year_level_factors", {})
+                    m["macro_demand"]["year_level_factors"]["values"] = [float(x) for x in factors]
+                # The mode alone changes a manual curve that already exists.
+                year_factors = m["macro_demand"].get("year_level_factors")
+                if v.get("demandMode") and isinstance(year_factors, dict):
+                    year_factors["mode"] = v["demandMode"]
                 if v.get("clearManualDemandFactors"):
                     m["macro_demand"].pop("year_level_factors", None)
 
@@ -230,7 +222,7 @@ def update_models_form(body: ConfigUpdate):
             if "inflationRate" in v: m["pricing"]["inflation"]["annual_rate"] = _form_number(v, "inflationRate", float)
             if "inflationVolatility" in v: m["pricing"]["inflation"]["month_volatility_sigma"] = _form_number(v, "inflationVolatility", float)
             if "inflationClipMin" in v or "inflationClipMax" in v:
-                clip = m["pricing"]["inflation"].get("factor_clip", [1.0, 1.3])
+                clip = m["pricing"]["inflation"].get("factor_clip", [1.0, 3.0])
                 if "inflationClipMin" in v: clip[0] = _form_number(v, "inflationClipMin", float)
                 if "inflationClipMax" in v: clip[1] = _form_number(v, "inflationClipMax", float)
                 m["pricing"]["inflation"]["factor_clip"] = clip
@@ -241,11 +233,8 @@ def update_models_form(body: ConfigUpdate):
             if "markdownMinNet" in v: m["pricing"]["markdown"]["min_net_price"] = _form_number(v, "markdownMinNet", float)
             if "markdownAllowNeg" in v: m["pricing"]["markdown"]["allow_negative_margin"] = bool(v["markdownAllowNeg"])
 
-            # Brand popularity
-            if "brandEnabled" in v: m["brand_popularity"]["enabled"] = bool(v["brandEnabled"])
-            if "brandSeed" in v: m["brand_popularity"]["seed"] = _form_number(v, "brandSeed", int)
-            if "brandWinnerBoost" in v: m["brand_popularity"]["winner_boost"] = _form_number(v, "brandWinnerBoost", float)
-            # brand_weights deprecated — ignore if sent by frontend
+            # Brand fields of older pages are ignored: models.brand_popularity no
+            # longer does anything, and writing it would make every run warn.
 
             # Returns (on/off lives in config.yaml -> returns.enabled, not here)
             if "retLagDist" in v: m["returns"]["lag_days"]["distribution"] = v["retLagDist"]

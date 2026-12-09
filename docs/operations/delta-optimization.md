@@ -3,8 +3,10 @@
 Compact small Delta Lake files into fewer, larger ones, and clean up unreferenced data files. Useful after `deltaparquet` runs where partitioned fact tables (Sales, InventorySnapshot) produce many small files from parallel worker writes.
 
 The script runs two operations per qualifying Delta table:
-- **`OPTIMIZE`** — coalesces small files into target-sized ones (compaction)
-- **`VACUUM`** — removes files no longer referenced by the Delta transaction log
+- **`OPTIMIZE`** — coalesces small files into target-sized ones (compaction). It only merges files within one partition, so a table that already has one file per partition is left as it is and reported as such.
+- **`VACUUM`** — deletes every file no current version uses, at once. This removes the table's earlier versions: time travel to them no longer works. It runs on every table, including those with nothing to merge, so files kept by an earlier `--keep-history` run are removed by a later run without it. Pass `--keep-history` to keep them.
+
+`--compression` applies only to the files that are merged. A table with one file per partition keeps its codec; the script says how many tables did.
 
 Tables with `--min-files` or fewer files are skipped automatically — that excludes most dimensions and small fact tables, where compaction wouldn't help.
 
@@ -95,6 +97,7 @@ Single-threaded, smaller targets — minimizes peak resource use.
 | Flag | Description | Default |
 |---|---|---|
 | `--min-files N` | Skip tables with N or fewer files | `5` |
+| `--keep-history` | Keep the replaced files, so earlier table versions stay readable | off (delete them) |
 | `--target-size MB` | Target file size after compaction in MB | `256` |
 | `--max-tasks N` | Max concurrent compaction tasks | CPU count |
 
@@ -104,7 +107,7 @@ Single-threaded, smaller targets — minimizes peak resource use.
 
 **`OPTIMIZE`** rewrites the data files in a Delta table so that small files are merged into files closer to `--target-size`. The transaction log gets a new commit entry; old files remain on disk but are no longer referenced.
 
-**`VACUUM`** then removes those unreferenced files. The script uses a zero-day retention for vacuum because no readers should be holding references to the just-replaced files (generation is single-writer).
+**`VACUUM`** then removes those unreferenced files, and with them every earlier version of the table. The script uses a zero-day retention for vacuum because no readers should be holding references to the just-replaced files (generation is single-writer). It runs on every table, also those skipped for `--min-files` or with nothing to merge, and not at all with `--keep-history`.
 
 If you're running other workloads against the same Delta table, vacuum's zero-day retention is unsafe. This script is intended for post-generation cleanup only.
 
@@ -151,4 +154,7 @@ That's expected. Tables under `--min-files` aren't worth compacting. Lower the t
 The script requires `deltalake >= 0.15`. Check `pip show deltalake`.
 
 **Disk usage didn't drop after running**
-`VACUUM` only removes files older than the retention threshold. If the run is very recent, files may be retained briefly. Re-run after a minute.
+Check for "Left N table(s) as they were": compaction found no partition with more than one file, so nothing was merged. With `--keep-history` the replaced files stay on disk until you run the script without it.
+
+**`--compression` did not change the codec**
+Only merged files are rewritten. A freshly generated table usually has one file per partition, so nothing is merged and the codec stays. To recompress every file, use `scripts/repartition_delta.py` with `--compression` (for example `--partition-by none`, then back to `year-month`).

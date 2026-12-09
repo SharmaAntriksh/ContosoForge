@@ -42,8 +42,9 @@ class TestGreedyGroup:
         from src.dimensions.warehouses.generator import _greedy_group
         items = [("A", 20), ("B", 15), ("C", 3)]
         groups = _greedy_group(items, threshold=10)
-        assert ["A"] in groups
-        assert ["B"] in groups
+        assert groups[0] == ["A"]
+        # Too few for a group of their own, so they join the smallest one.
+        assert groups[1:] == [["B", "C"]]
 
     def test_small_items_merged(self):
         from src.dimensions.warehouses.generator import _greedy_group
@@ -148,6 +149,57 @@ class TestGenerateWarehouseTable:
         assert "WarehouseType" in wh_df.columns
         # At least one type should be assigned
         assert wh_df["WarehouseType"].notna().all()
+
+    @staticmethod
+    def _join_canada(tmp_path, us_stores, canada_stores=3, **position):
+        """US stores in different states, and a few in one Canadian city."""
+        from src.dimensions.warehouses.generator import generate_warehouse_table
+        states = ["California", "Texas", "Illinois", "Florida", "New York", "Ohio"]
+        pd.DataFrame({
+            "GeographyKey": range(1, 8),
+            "Country": ["United States"] * 6 + ["Canada"],
+            "State": [*states, "Ontario"], **position,
+        }).to_parquet(tmp_path / "geography.parquet", index=False)
+        geo = [i % 6 + 1 for i in range(us_stores)] + [7] * canada_stores
+        stores = pd.DataFrame({
+            "StoreKey": range(1, len(geo) + 1), "GeographyKey": geo, "StoreZone": "Americas",
+        })
+        return generate_warehouse_table(stores, tmp_path, seed=1)
+
+    def test_stores_of_another_country_do_not_move_a_warehouse(self, tmp_path):
+        table, served = self._join_canada(tmp_path, us_stores=6)
+        row = table.iloc[0]
+        assert row["WarehouseName"].startswith("United States ")
+        assert (row["Country"], row["Territory"]) == ("United States", "United States, Canada")
+        assert len(served) == 9 and set(served.values()) == {1}
+
+    def test_territory_keeps_states_and_countries_apart(self, tmp_path):
+        table, _ = self._join_canada(tmp_path, us_stores=18, canada_stores=4)
+        assert table["Territory"].iloc[0] == (
+            "United States: California, Florida, Illinois, New York, Ohio, Texas; Canada"
+        )
+
+    def test_without_positions_the_smallest_warehouse_takes_them(self):
+        from src.dimensions.warehouses.generator import _nearest, _Plan
+
+        def stores(first, n, **position):
+            return pd.DataFrame({
+                "StoreKey": range(first, first + n), "GeographyKey": first, **position,
+            })
+
+        def plans(*positions):
+            return [
+                _Plan(stores(100 * i, n, **at), "Europe", name, name)
+                for i, (name, n, at) in enumerate(
+                    zip(("Large", "Small"), (9, 5), positions), start=1,
+                )
+            ]
+
+        zero = {"Latitude": 0.0, "Longitude": 0.0}
+        assert _nearest(plans({}, {}), stores(1, 2)).name == "Small"
+        assert _nearest(plans(zero, zero), stores(1, 2, **zero)).name == "Small"
+        north, south = {"Latitude": 60.0, "Longitude": 10.0}, {"Latitude": 40.0, "Longitude": 10.0}
+        assert _nearest(plans(north, south), stores(1, 2, Latitude=55.0, Longitude=12.0)).name == "Large"
 
     def test_warehouse_names_unique_large_us(self, tmp_path):
         """Regression: many US stores split into multiple same-region state

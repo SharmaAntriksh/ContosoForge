@@ -14,16 +14,19 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from src.defaults import CURRENCY_BASE
+from src.defaults import CURRENCY_BASE, CURRENCY_PEGS
 from src.exceptions import ConfigError
 from src.integrations.fx_yahoo import build_or_update_fx
 from src.utils.config_precedence import resolve_seed
 from src.utils.logging_utils import debug, skip, stage
 from src.utils.output_utils import write_parquet_with_date32
-from src.versioning.version_store import should_regenerate, save_version
+from src.versioning.version_store import delete_version, frame_content_hash, should_regenerate, save_version
 
-from .helpers import normalize_currency_list, parse_fx_date, resolve_fx_dates
+from .helpers import normalize_currency_list, parse_fx_date, resolve_fx_dates, resolve_fx_end
 from .monthly_rates import build_monthly_rates
+
+# Raise when the generated rates change for the same settings and master file.
+EXCHANGE_RATES_SCHEMA_VERSION = 2
 
 
 # ---------------------------------------------------------
@@ -31,27 +34,24 @@ from .monthly_rates import build_monthly_rates
 # ---------------------------------------------------------
 
 def _master_signature(master_path: Path, currencies: list[str]):
-    """Lightweight fingerprint of the master's real-data coverage.
+    """Fingerprint of the master's rates for the currencies this run needs.
 
-    Returns ``{currency: [max_date_iso, row_count]}`` for the currencies this
-    run needs, or ``None`` when the master file is absent. Reads only the Date
-    and ToCurrency columns so the per-run cost stays small.
+    Covers the rates themselves, so a corrected rate also rebuilds the output.
+    The currencies that pegged ones follow are included. ``None`` when the
+    master file is absent or unreadable.
     """
     if not master_path.exists():
         return None
     try:
-        mdf = pd.read_parquet(master_path, columns=["Date", "ToCurrency"])
+        mdf = pd.read_parquet(master_path, columns=["Date", "ToCurrency", "Rate"])
     except (OSError, ValueError, KeyError):
         return None
-    mdf = mdf[mdf["ToCurrency"].isin(currencies)]
-    mdf = mdf.assign(Date=pd.to_datetime(mdf["Date"], errors="coerce")).dropna(subset=["Date"])
-    if mdf.empty:
-        return {}
-    agg = mdf.groupby("ToCurrency")["Date"].agg(["max", "count"])
-    return {
-        cur: [row["max"].strftime("%Y-%m-%d"), int(row["count"])]
-        for cur, row in agg.iterrows()
-    }
+    needed = set(currencies) | {CURRENCY_PEGS[c] for c in currencies if c in CURRENCY_PEGS}
+    mdf = mdf[mdf["ToCurrency"].isin(needed)]
+    return frame_content_hash(
+        mdf.assign(Date=pd.to_datetime(mdf["Date"], errors="coerce")),
+        ["Date", "ToCurrency", "Rate"],
+    )
 
 
 # ---------------------------------------------------------
@@ -62,6 +62,7 @@ def _triangulate_rates(
     master_fx: pd.DataFrame,
     from_currencies: list[str],
     to_currencies: list[str],
+    days: "pd.DataFrame | None" = None,
 ) -> pd.DataFrame:
     """Derive all requested from→to pairs from USD-based master data.
 
@@ -71,7 +72,12 @@ def _triangulate_rates(
     - USD → X:  rate = master rate (direct)
     - X → USD:  rate = 1 / master_rate(USD→X)
     - A → B:    rate = master_rate(USD→B) / master_rate(USD→A)
+    - A → A:    rate = 1, added for every from-currency, so a join on the sale's
+      currency also finds sales already in that currency. *days* (a ``Date``
+      frame) sets their days; by default those of the master.
     """
+    if days is None:
+        days = master_fx[["Date"]].drop_duplicates("Date")
     # Pre-group master by ToCurrency to avoid repeated full-table scans
     by_currency = {cur: grp[["Date", "Rate"]].copy()
                    for cur, grp in master_fx.groupby("ToCurrency")}
@@ -96,6 +102,7 @@ def _triangulate_rates(
 
     parts = []
     for from_cur in from_currencies:
+        parts.append(days.assign(FromCurrency=from_cur, ToCurrency=from_cur, Rate=1.0))
         for to_cur in to_currencies:
             if from_cur == to_cur:
                 continue
@@ -144,10 +151,10 @@ def run_exchange_rates(cfg, parquet_folder: Path):
     monthly_path = parquet_folder / "exchange_rates_monthly.parquet"
     fx_cfg = cfg.exchange_rates
 
-    # Resolve date window (always global dates)
+    # Global dates, plus the days in which returns of the last orders arrive
     start_str, end_str = resolve_fx_dates(cfg)
     start = parse_fx_date("start", start_str)
-    end = parse_fx_date("end", end_str)
+    end = resolve_fx_end(cfg, parse_fx_date("end", end_str))
 
     from_currencies = normalize_currency_list(list(fx_cfg.from_currencies or ["USD"]), ensure_base=False)
     to_currencies = normalize_currency_list(list(fx_cfg.to_currencies or []), ensure_base=False)
@@ -180,17 +187,23 @@ def run_exchange_rates(cfg, parquet_folder: Path):
     # signature is recorded only post-generation below.
     pre_sig = _master_signature(master_path, master_currencies) if out_path.exists() else None
     minimal_cfg = {
+        "schema_version": EXCHANGE_RATES_SCHEMA_VERSION,
         "from_currencies": from_currencies,
         "to_currencies": to_currencies,
         "base": base,
         "master_file": master,
         "start": start_str,
-        "end": end_str,
+        "end": str(end),
         "future_annual_drift": annual_drift,
         "include_monthly": include_monthly,
         "seed": seed,
         "master_sig": pre_sig,
     }
+
+    # Packaging ships every parquet in this folder, so remove a monthly table left
+    # by an earlier run, including when the daily table is reused.
+    if not include_monthly:
+        monthly_path.unlink(missing_ok=True)
 
     if not should_regenerate("exchange_rates", minimal_cfg, out_path):
         skip("Exchange Rates up-to-date")
@@ -207,12 +220,14 @@ def run_exchange_rates(cfg, parquet_folder: Path):
             annual_drift=annual_drift,
             seed=seed,
         )
+    not_updated = master_fx.attrs.get("not_updated")
 
     master_fx["Date"] = pd.to_datetime(master_fx["Date"], errors="raise").dt.date
 
     # Step 2: Triangulate to produce all requested from→to pairs
     with stage("Computing cross-rates"):
-        df = _triangulate_rates(master_fx, from_currencies, to_currencies)
+        days = pd.DataFrame({"Date": pd.date_range(start, end, freq="D").date})
+        df = _triangulate_rates(master_fx, from_currencies, to_currencies, days)
 
     df = df[(df["Date"] >= start) & (df["Date"] <= end)].copy()
 
@@ -263,6 +278,11 @@ def run_exchange_rates(cfg, parquet_folder: Path):
 
         write_parquet_with_date32(monthly_df, monthly_path, date_cols=["Date"])
         debug(f"Exchange Rates Monthly written: {monthly_path.name}")
+
+    # Estimates stand in for rates that exist: the next run must try again.
+    if not_updated:
+        delete_version("exchange_rates", parquet_folder)
+        return
 
     # Re-fingerprint the master to capture any data downloaded during this run,
     # so a rerun on the same day sees a matching hash and skips correctly.

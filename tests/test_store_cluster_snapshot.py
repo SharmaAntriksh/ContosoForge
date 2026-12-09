@@ -51,7 +51,7 @@ pytestmark = pytest.mark.tier2_determinism
 
 # ---------------------------------------------------------------------------
 # Fixture parameters — pinned so the fixture exercises every lifecycle path
-# (closing, renovating, and renovation-closed stores all present at seed 202).
+# (closing and renovating stores are present at seed 202).
 # ---------------------------------------------------------------------------
 NUM_STORES = 50
 ONLINE_STORES = 2
@@ -292,13 +292,13 @@ class TestFixtureExercisesLifecycle:
         assert len(_online(stores)) == ONLINE_STORES
         assert len(_physical(stores)) == NUM_STORES - ONLINE_STORES
 
-    def test_has_closing_renovating_and_reno_closed(self, cluster):
+    def test_has_closing_and_renovated_stores(self, cluster):
         stores = cluster["stores"]
         status = stores["Status"].astype(str)
         assert (status == "Closed").sum() >= 1, "fixture must include a closing store"
-        assert (status == "Renovating").sum() >= 1, "fixture must include a renovating store"
-        reno_closed = (status == "Closed") & (stores["CloseReason"].astype(str) == "Renovation")
-        assert reno_closed.sum() >= 1, "fixture must include a renovation-closed store"
+        renovated = stores["RenovationStartDate"].notna()
+        assert renovated.sum() >= 1, "fixture must include a renovation"
+        assert not (renovated & (status == "Closed")).any(), "renovated stores reopen"
 
 
 class TestStaffingContract:
@@ -453,24 +453,21 @@ class TestSalespersonCoverage:
 class TestCompensation:
     """BaseRate scales with org level (executives out-earn staff)."""
 
-    def _rate_bands(self, cluster) -> dict[int, tuple[float, float]]:
+    def test_store_managers_out_earn_the_staff_of_their_country(self, cluster):
         emp = cluster["employees"]
-        lvl = emp["OrgLevel"].astype(int)
-        rate = emp["BaseRate"].astype(float)
-        return {
-            int(lv): (float(rate[lvl == lv].min()), float(rate[lvl == lv].max()))
-            for lv in sorted(lvl.unique())
-        }
+        country = emp["GeographyKey"].map(
+            _geography_df().set_index("GeographyKey")["Country"]
+        )
+        store = emp[country.notna()].assign(Country=country)
+        for name, people in store.groupby("Country"):
+            rate, level = people["BaseRate"].astype(float), people["OrgLevel"].astype(int)
+            assert rate[level == 5].min() > rate[level == 6].max(), name
 
-    def test_base_rate_monotonic_by_org_level(self, cluster):
-        bands = self._rate_bands(cluster)
-        levels = sorted(bands)
-        # Each level's minimum pay strictly exceeds the maximum pay below it.
-        for hi_lvl, lo_lvl in zip(levels, levels[1:]):
-            assert bands[hi_lvl][0] > bands[lo_lvl][1], (
-                f"org level {hi_lvl} min BaseRate {bands[hi_lvl][0]} is not > "
-                f"level {lo_lvl} max BaseRate {bands[lo_lvl][1]}"
-            )
+    def test_everyone_earns_less_than_their_manager(self, cluster):
+        emp = cluster["employees"].set_index("EmployeeKey")
+        boss = emp["ParentEmployeeKey"].dropna().astype(int)
+        low, high = emp.loc[boss.index, "BaseRate"], emp.loc[boss, "BaseRate"]
+        assert (high.to_numpy(float) > low.to_numpy(float)).all()
 
     def test_ceo_out_earns_every_staff(self, cluster):
         emp = cluster["employees"]

@@ -64,6 +64,11 @@ param (
     # e.g. "ODBC Driver 18 for SQL Server"
     [string]$OdbcDriver,
 
+    # Accept the server's certificate without checking it. Needed for a SQL
+    # Server container with ODBC Driver 18, which encrypts by default and
+    # rejects the container's self-signed certificate. Only for a server you trust.
+    [switch]$TrustServerCertificate,
+
     # Number of parallel BULK INSERT workers for multi-chunk fact tables.
     # Each worker holds its own connection and loads chunks concurrently
     # into the same heap (TABLOCK allows this). 1 disables parallelism.
@@ -76,6 +81,10 @@ param (
     # (the CSV data files are never touched).
     [ValidateSet("pascal", "snake")]
     [string]$IdentifierCase = "pascal",
+
+    # The run folder as SQL Server itself sees it, when that differs from this
+    # machine: a mount in a container ("/data/my-run") or a share.
+    [string]$ServerDataPath,
 
     # Override python executable. Defaults to the repo's .venv (no activation
     # needed), then to python on PATH.
@@ -183,6 +192,8 @@ try {
         $argsList += @("--provision-tabular-user", "--tabular-login", $TabularLogin)
     }
     if ($OdbcDriver) { $argsList += @("--odbc-driver", $OdbcDriver) }
+    if ($TrustServerCertificate) { $argsList += "--trust-server-certificate" }
+    if ($ServerDataPath) { $argsList += @("--server-data-path", $ServerDataPath) }
 
     if ($LoadWorkers -lt 1) {
         throw "-LoadWorkers must be >= 1 (got $LoadWorkers)."
@@ -215,6 +226,8 @@ try {
         if ($Verify)   { $flags += "verify" }
         if ($ProvisionTabularUser) { $flags += ("provision-tabular-user=" + $TabularLogin) }
         if ($OdbcDriver) { $flags += ("odbc=" + $OdbcDriver) }
+        if ($TrustServerCertificate) { $flags += "trust-server-certificate" }
+        if ($ServerDataPath) { $flags += ("server-data=" + $ServerDataPath) }
         $flags += ("case=" + $IdentifierCase)
         $flags += ("load-workers=" + $LoadWorkers)
 

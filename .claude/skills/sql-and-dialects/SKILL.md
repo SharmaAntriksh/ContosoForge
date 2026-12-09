@@ -91,6 +91,8 @@ Constraint/index names stay verbatim (internal); view names (`vw_*`) transform
   it, non-ASCII paths break the generated SQL. (Gotcha #17.)
 - **Escape single quotes in object names passed to `OBJECT_ID()`.** A store or table
   name with an apostrophe otherwise produces invalid T-SQL.
+- **Text with accents or symbols needs `NVARCHAR(...)` in `static_schemas.py`.** SQL Server's
+  `VARCHAR` keeps only its code page (`₹` becomes `?`). PostgreSQL renders both as `VARCHAR`.
 - PostgreSQL uses `COPY ... FROM` and `information_schema` where SQL Server uses
   `BULK INSERT` and `OBJECT_ID()` — keep those differences inside the dialect classes,
   not in the shared generator.
@@ -125,6 +127,19 @@ streams local CSV bytes with `COPY ... FROM STDIN`; PostgreSQL need not share th
 client filesystem. SQL Server BULK INSERT reads from the SQL Server service's
 filesystem/security context. Path/access failures have different remedies.
 
+Packaged load scripts hold absolute paths. Both importers point them at the given run
+folder (`rebase_load_paths`), so a moved dataset loads its own files. When SQL Server sees
+that folder under another path (container, other machine), pass `--server-data-path`.
+
+BULK INSERT leaves foreign keys and CHECK constraints unchecked. The SQL Server importer
+checks them after the load, and fails at the end if one does not hold or a key could not
+be restored. Output may be piped in an ANSI code page: entrypoints call `make_output_safe()`.
+
+CSV files load by position, so their columns must be in the order of the SQL table.
+Both come from `static_schemas.py`; do not give a writer its own column order.
+Before creating a database, both importers compare every CSV header with its table
+(`check_load_files` in `_import_common.py`).
+
 Both live importers reject an existing target database. Use a fresh name for a
 new import. An interrupted import may leave a partial database, and SQL Server
 may need its recovery model restored. Keep graceful stop/finally cleanup intact;
@@ -143,6 +158,7 @@ The dialect and import paths are well covered — run these when you change anyt
 ```
 
 For importer or wrapper changes, also select `test_sql_import_hardening.py`,
+`test_sql_import_reliability.py`,
 `test_import_entrypoints.py`, `test_powershell_driver_preflight.py`, and
 `test_web_import_routes.py` from `tests/` as appropriate.
 
@@ -156,6 +172,7 @@ call for a non-pascal case.
 ## Related: Power BI TMDL escaping
 
 Not SQL, but the same class of bug — the `.pbip` generator embeds file paths in Power BI
-M expressions, and **`"` in those paths must be escaped to `\"`** or the generated
-`.tmdl` files break (gotcha #18). That lives in `src/engine/powerbi_packaging.py`, not
-here, but if you're touching path-escaping in generated output, keep it in mind.
+M expressions. M text has no backslash escapes: **double `"` to `""`, write `#(` as
+`#(#)(`, and leave `\` alone** (doubling it breaks `\\server\share` paths). That lives in
+`_m_text` in `src/engine/powerbi_packaging.py`, not here, but if you're touching
+path-escaping in generated output, keep it in mind.

@@ -1,6 +1,5 @@
 {
   "phantom_state_attrs": [
-    "active_brand_to_row_idx",
     "active_customer_keys",
     "cast_safe",
     "write_statistics",

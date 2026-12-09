@@ -34,7 +34,7 @@ from src.defaults import (
 from src.exceptions import DimensionError
 
 # Bump when the derivation logic (not the curated values) changes.
-TAXONOMY_POLICY_VERSION = 1
+TAXONOMY_POLICY_VERSION = 2  # v2: names without stray spaces
 
 CATEGORY_POLICY_COLUMNS: Tuple[str, ...] = (
     "CategoryRole",

@@ -23,9 +23,18 @@ import pandas as pd
 import pytest
 import yaml
 
+from src.defaults import PROMOTION_HOLIDAYS
 from src.dimensions.promotions import _build_year_windows
-from src.dimensions.promotions_planned import annual_counts, generate_planned_calendar
+from src.dimensions.promotions_planned import (
+    annual_counts,
+    black_friday,
+    diwali,
+    easter_sunday,
+    generate_planned_calendar,
+    holiday_date,
+)
 from src.engine.config.config_schema import PromotionsConfig
+from src.facts.sales.sales_logic.core.promotions import assign_planned_promotions
 from tests import sales_gen
 
 MULTI_CHUNK_SIZE = 1_000
@@ -85,6 +94,10 @@ def test_calendar_year_independent_of_horizon():
     short = _year_view(*_calendar("2023-01-01", "2024-12-31"), 2023)
     long = _year_view(*_calendar("2021-01-01", "2025-12-31"), 2023)
     assert len(short) > 0
+    # The short run cuts sales that began in December 2022 to its first day.
+    long["StartDate"] = long["StartDate"].clip(lower=pd.Timestamp("2023-01-01"))
+    order = ["PromotionName", "StartDate", "EndDate"]
+    short, long = (v.sort_values(order).reset_index(drop=True) for v in (short, long))
     pd.testing.assert_frame_equal(short, long)
 
 
@@ -101,6 +114,74 @@ def test_calendar_keys_and_bridge():
     hol = promos[promos["PromotionType"] == "Holiday Discount"]
     spread = hol.groupby("PromotionName")["DiscountPct"].agg(lambda s: s.max() - s.min())
     assert (spread <= 2 * 0.03 + 1e-9).all(), spread[spread > 0.06]
+
+
+@pytest.mark.tier1_integrity
+def test_moving_holiday_dates():
+    for name, fn, days in (
+        ("easter", easter_sunday, ["2022-04-17", "2023-04-09", "2024-03-31", "2025-04-20"]),
+        ("black friday", black_friday, ["2021-11-26", "2022-11-25", "2023-11-24", "2024-11-29"]),
+    ):
+        assert [str(fn(int(d[:4])).date()) for d in days] == days, name
+    for d in ("2001-11-14", "2009-10-17", "2020-11-14", "2023-11-12", "2024-11-01", "2025-10-20", "2028-10-17"):
+        assert abs((diwali(int(d[:4])) - pd.Timestamp(d)).days) <= 1, d
+
+
+@pytest.mark.tier3_realism
+@pytest.mark.parametrize("seed", range(10))
+def test_calendar_is_believable(seed):
+    promos, _ = _calendar("2021-01-01", "2025-12-31", seed)
+    p = promos[promos["PromotionKey"] != NO_DISCOUNT_KEY]
+    assert p["DiscountPct"].max() <= MAX_DISCOUNT_SHARE
+    for hol in PROMOTION_HOLIDAYS:
+        sales = p[p["PromotionName"] == hol.name].set_index("PromotionYear")
+        assert set(sales["PromotionCategory"]) <= set(hol.channels)
+        assert set(sales["PromotionCountry"]) == {hol.country}
+        if hol.first <= 0 <= hol.last:
+            for y in range(2021, 2026):
+                assert sales.at[y, "StartDate"] <= holiday_date(hol.anchor, y) <= sales.at[y, "EndDate"], (hol.name, y)
+    months = {"Spring Event": {3, 4, 5}, "Summer Event": {6, 7, 8}, "Autumn Event": {9, 10, 11}, "Winter Event": {12, 1, 2}}
+    for name, allowed in months.items():
+        g = p[p["PromotionName"] == name]
+        assert set(g["StartDate"].dt.month) | set(g["EndDate"].dt.month) <= allowed, name
+    for name, g in p.sort_values("StartDate").groupby("PromotionName"):
+        assert (g["StartDate"].to_numpy()[1:] > g["EndDate"].to_numpy()[:-1]).all(), f"{name} overlaps itself"
+
+
+@pytest.mark.tier1_integrity
+@pytest.mark.parametrize("window", [((4, 1), (5, 14)), ((2, 30), (5, 31))])
+def test_short_or_invalid_season_windows_are_refused(monkeypatch, window):
+    from src import defaults
+    from src.exceptions import ValidationError
+
+    monkeypatch.setitem(defaults.PROMOTION_SEASON_WINDOWS, "Mid-Season Event", [window])
+    with pytest.raises(ValidationError, match="Mid-Season Event"):
+        defaults._validate_probability_arrays()
+
+
+def test_country_holiday_needs_its_country():
+    years, windows = _build_year_windows(pd.Timestamp("2023-01-01"), pd.Timestamp("2023-12-31"))
+    cats = pd.DataFrame({"CategoryKey": [1, 2], "weight_slow": [1.0, 1.0]})
+    for countries, expected in ((["France"], 0), (["France", "India"], 1)):
+        promos, _ = generate_planned_calendar(
+            years=years, year_windows=windows, seed=1, planned_cfg=PromotionsConfig(),
+            categories=cats, countries=countries,
+        )
+        assert (promos["PromotionName"] == "Diwali").sum() == expected
+
+
+@pytest.mark.tier1_integrity
+def test_country_promotion_applies_only_to_its_stores():
+    day = np.array(["2024-05-01"] * 2, dtype="datetime64[D]")
+    keys, _ = assign_planned_promotions(
+        order_starts=np.array([True, True]), order_numbers=np.array([1, 2]), order_dates=day,
+        channel_keys=None, customer_keys=None, line_category=None, qty=np.array([1, 1]),
+        promo_keys_all=np.array([1, 2]), promo_start_all=day, promo_end_all=day,
+        promo_discount_pct_all=np.array([0.0, 0.1]), promo_tier=np.array([0, 3]),
+        promo_redeem_prob=np.ones(2), promo_min_units=np.zeros(2), promo_min_lines=np.zeros(2),
+        promo_country_id=np.array([-1, 4]), store_country=np.array([4, 5]),
+    )
+    assert keys.tolist() == [2, 1]
 
 
 # ---------------------------------------------------------------------------
@@ -305,7 +386,7 @@ def test_products_rebuild_cascades_to_promotions(tmp_path, monkeypatch):
     invalidated: list = []
     specs = [replace(spec, run_fn=lambda cfg, path: None) for spec in dimensions_runner.DIM_SPECS]
     monkeypatch.setattr(dimensions_runner, "DIM_SPECS", specs)
-    monkeypatch.setattr(dimensions_runner, "delete_version", invalidated.append)
+    monkeypatch.setattr(dimensions_runner, "delete_version", lambda name, folder: invalidated.append(name))
 
     dimensions_runner.generate_dimensions(AppConfig(), tmp_path, force_regenerate={"products"})
     assert "promotions" in invalidated

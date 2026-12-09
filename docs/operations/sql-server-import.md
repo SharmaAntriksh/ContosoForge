@@ -8,7 +8,7 @@ Load a CSV-format generated dataset into SQL Server in one step. The import scri
 running the importer also needs Microsoft ODBC Driver 17 or 18 for SQL Server;
 that system driver is installed separately from Python dependencies.
 
-> If the target database already exists, the import is skipped automatically. Use a fresh database name per run, or drop the database first.
+> If the target database already exists, the import aborts. Use a fresh database name per run, or drop the database first.
 
 ---
 
@@ -44,7 +44,7 @@ $pwd = Read-Host -AsSecureString "SQL password"
 
 > SQL Authentication requires Mixed Mode to be enabled on the SQL Server instance.
 
-### Defensive load (validate every row against PKs/FKs as it lands)
+### Defensive load (reject duplicate keys as they land)
 ```powershell
 .\scripts\run_sql_server_import.ps1 `
   -RunPath ".\generated_datasets\<your-run-folder>" `
@@ -52,7 +52,7 @@ $pwd = Read-Host -AsSecureString "SQL password"
   -Database SalesDebug `
   -TrustedConnection
 ```
-No PK flags = constraints stay active during load. Fails fast on bad data.
+No PK flags = primary keys stay active during load, so duplicates stop it at once. Foreign keys and value rules are checked right after the load (see [Constraint checks](#constraint-checks)).
 
 ### Smallest possible final database (no PKs/FKs after load)
 ```powershell
@@ -136,13 +136,16 @@ On spinning disks, parallel workers cause seek thrashing. Use 2 workers max.
 |---|---|
 | `-RunPath` | Path to the generated dataset folder (the one with `dimensions/`, `facts/`, `sql/`) |
 | `-Server` | SQL Server instance, e.g. `SERVERNAME\SQL2022` |
-| `-Database` | Target database name. Created if absent; skipped if present. |
+| `-Database` | Target database name. Must not exist yet; the import creates it. |
 | `-TrustedConnection` | Use Windows Authentication |
 | `-User` / `-Password` | SQL Authentication credentials (alternative to `-TrustedConnection`). `-Password` is a `SecureString` (use `Read-Host -AsSecureString`) |
 | `-ApplyCCI $true` | Create clustered columnstore indexes on fact tables after load |
 | `-DropPKBeforeLoad $true` | Drop PKs and FKs **before** the data load. Removes per-row validation overhead. Definitions saved to `[admin].[_PK_Backup]`. |
 | `-RestorePKAfterLoad $true` | Restore PKs and FKs from `[admin].[_PK_Backup]` after load (and after CCI apply). Requires `-DropPKBeforeLoad $true`. Cannot be combined with `-DropPK $true`. |
 | `-DropPK $true` | Drop PKs and FKs **after** load (analytics-only end state, smallest DB). Keeps constraints active during the load. |
+| `-ServerDataPath` | The `-RunPath` folder as SQL Server sees it, when it runs in a container or on another machine. See [Which files are loaded](#which-files-are-loaded). |
+| `-OdbcDriver` | ODBC driver to connect with (default `ODBC Driver 17 for SQL Server`), e.g. `ODBC Driver 18 for SQL Server`. |
+| `-TrustServerCertificate` | Accept the server's certificate without checking it. Needed for a SQL Server container with ODBC Driver 18, which encrypts the connection and refuses the container's self-signed certificate. Use it only for a server you trust, such as one on your own computer. In the web wizard: **Trust the server certificate**. |
 | `-LoadWorkers <N>` | Parallel `BULK INSERT` worker count for multi-chunk fact tables (default `4`). Each worker holds its own pyodbc connection. |
 | `-Verify` | Run post-import data integrity checks (executes `verify.RunAll`) |
 | `-IdentifierCase` | `pascal` (default) or `snake`. `pascal` runs the PascalCase scripts packaged with the run. `snake` re-renders the DDL/constraints/views/indexes/load in `lower_snake_case` from the run's config before importing (cosmetic on case-insensitive SQL Server; the CSV data files are never touched). `snake` skips the PascalCase-only verification diagnostics, so it pairs with `-Verify` as a no-op. Runs generated before `config/sql_generation.json` existed re-render from the packaged `config.yaml` and warn if the run used CLI overrides (e.g. `--sales-rows`) at generation. |
@@ -169,11 +172,49 @@ For a 200M-row Sales fact table on a typical NVMe box with 8 cores, the fast-loa
 
 ## Why `-DropPKBeforeLoad $true` is faster than `-DropPK $true`
 
-`-DropPK $true` drops constraints **after** the load. During the load, SQL Server still validates every row against PKs (uniqueness checks on the clustered index) and every FK (lookup into the parent dimension). At scale, this dominates load time — the BULK INSERT is no longer bandwidth-bound, it's CPU-bound on validation.
+`-DropPK $true` drops constraints **after** the load. During the load, SQL Server still maintains every primary key index, and parallel loads into one table wait for each other. `BULK INSERT` itself skips foreign keys; the importer checks them after the load.
 
-`-DropPKBeforeLoad $true` drops constraints **before** the load, turning each target table into a heap with no FK relationships. `BULK INSERT` then runs at raw write speed. The restore step (`-RestorePKAfterLoad $true`) re-adds PKs and FKs from `[admin].[_PK_Backup]` after the data is in place — at this point SQL Server can validate against fully-populated tables in bulk, which is much faster than row-by-row validation during load.
+`-DropPKBeforeLoad $true` drops constraints **before** the load, turning each target table into a heap with no FK relationships. `BULK INSERT` then runs at raw write speed. The restore step (`-RestorePKAfterLoad $true`) re-adds PKs and FKs from `[admin].[_PK_Backup]` after the data is in place — at this point SQL Server can validate against fully-populated tables in bulk, which is much faster than maintaining the indexes row by row.
 
 The trade-off: if the data has bad rows (duplicates, orphan FKs), you find out at restore time rather than load time. For trusted generator output this is fine. For untrusted/edited CSVs, prefer the defensive variant.
+
+---
+
+## Constraint checks
+
+`BULK INSERT` does not check foreign keys or CHECK constraints and leaves them "not trusted", which also stops the optimizer from using them. After loading, the importer checks every one of them, so they end up trusted. With `-RestorePKAfterLoad $true`, restoring the keys checks them.
+
+If a key or rule does not hold, or a key cannot be restored, the import still runs the remaining steps, then fails with exit code 1 and names each one. The rows stay in the database so you can investigate. Definitions of keys that were not restored stay in `[admin].[_PK_Backup]`.
+
+---
+
+## Which files are loaded
+
+The importer loads the CSV files inside the folder given as `-RunPath`, even when the dataset was moved or copied after generation. If one is missing, it stops before creating the database.
+
+SQL Server opens the files itself. If it runs in a container or on another machine, it needs the same folder too, usually under a different path. Give that path as `-ServerDataPath` (in the web wizard: **Dataset folder on the server**, under the advanced options):
+
+```powershell
+.\scripts\run_sql_server_import.ps1 `
+  -RunPath ".\generated_datasets\<your-run-folder>" `
+  -ServerDataPath "/data/<your-run-folder>" `
+  -Server "localhost,1433" `
+  -Database Sales `
+  -User sa -Password $pwd `
+  -OdbcDriver "ODBC Driver 18 for SQL Server" -TrustServerCertificate
+```
+
+This example fits a SQL Server 2025 container (image `mcr.microsoft.com/mssql/server:2025-latest`) started with `-v "<repo>\generated_datasets:/data"`. `-TrustServerCertificate` is needed with ODBC Driver 18, because the container's certificate is self-signed; Driver 17 does not check it by default. Paths you edited in the load scripts are not used; this option replaces them.
+
+The importer still checks the files under `-RunPath`, while SQL Server loads the ones under `-ServerDataPath`, so both must hold the same files. Copy them unchanged: the CSV files end their lines with a line feed only, and a copy that turns that into Windows line endings cannot be loaded (see Troubleshooting). The `SQL Server for Linux import` workflow (`.github/workflows/sql-server-linux-import.yml`) tests this on GitHub: it generates a small dataset, starts SQL Server 2025 for Linux in a container with the datasets mounted at `/data`, imports with ODBC Driver 18 and `--trust-server-certificate`, and then runs `scripts/sql/check_sql_server_import.py`. That script compares every table's rows with its CSV files, looks up the names with accents or symbols to see that they loaded unchanged, and fails on any failed verification check. It runs when the import code changes, or by hand from the Actions tab.
+
+### SQL Server for Linux needs version 2025
+
+The CSV files are UTF-8. On Windows the load scripts say so with `CODEPAGE = '65001'`, but SQL Server for Linux refuses that option. SQL Server 2025 for Linux reads the files correctly without it, so the importer leaves it out there. SQL Server 2017, 2019 and 2022 for Linux cannot read UTF-8 text into the `NVARCHAR` columns at all: names such as `Nestlé` or symbols such as `₹` load garbled, whatever the collation. The importer therefore stops before creating the database on those versions and asks for SQL Server 2025, for example the container image `mcr.microsoft.com/mssql/server:2025-latest`.
+
+If you run the packaged load scripts by hand on SQL Server 2025 for Linux, remove the `CODEPAGE = '65001',` lines first.
+
+If you run the packaged `sql/sqlserver/load` scripts by hand instead, they still hold the original folder's absolute paths.
 
 ---
 
@@ -225,11 +266,17 @@ The import generates stored procedures in the `admin` and `verify` schemas for o
 
 ## Troubleshooting
 
-**"Database already exists, skipping import"**
+**"Database 'X' already exists. Import aborted to avoid partial drops / FK failures."**
 Drop the database first, or use a different `-Database` name.
 
+**`Cannot obtain the required interface ("IID_IColumnsInfo") from OLE DB provider "BULK"` (error 7301)**
+A CSV file no longer has the layout the load script expects. Most often its line endings changed: the files end each line with a line feed only (`ROWTERMINATOR = '0x0a'`), and a copy or an editor that writes Windows line endings leaves a carriage return in the last column. Copy the dataset again without converting it (for git, mark `*.csv` as `-text`).
+
+**`Keyword or statement option 'CODEPAGE' is not supported on the 'Linux' platform` (error 16202)**
+The packaged load scripts were run by hand on SQL Server for Linux. Use the importer, which leaves the option out there, or remove the `CODEPAGE = '65001',` lines. This needs SQL Server 2025 for Linux; see [SQL Server for Linux needs version 2025](#sql-server-for-linux-needs-version-2025).
+
 **`BULK INSERT` fails with code-page errors**
-Generated CSVs are UTF-8. Make sure your SQL Server collation supports Unicode (modern installs do by default). The generated `BULK INSERT` statements use `CODEPAGE = '65001'`.
+Generated CSVs are UTF-8. The generated `BULK INSERT` statements use `CODEPAGE = '65001'`, and columns with accents or symbols (product, place and currency names, addresses) are `NVARCHAR`, so they load correctly under any collation. Datasets generated before this change use `VARCHAR` there and show `₹` as `?`; generate them again to fix it.
 
 **`-RestorePKAfterLoad $true` fails with duplicate-key errors**
 The data has duplicate PKs. This is the trade-off of pre-dropping constraints — bad rows aren't caught until restore. Investigate the source CSVs, fix, and retry. For repeated debugging cycles, switch to defensive load (no PK flags).

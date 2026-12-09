@@ -54,7 +54,7 @@ class PostgresDialect(Dialect):
     }
 
     def _render_base(self, spec: ColumnSpec) -> str:
-        if spec.sql_type is SqlType.VARCHAR:
+        if spec.sql_type in (SqlType.VARCHAR, SqlType.NVARCHAR):  # the database is UTF-8
             (n,) = spec.args
             return "TEXT" if n == "MAX" else f"VARCHAR({n})"
         return super()._render_base(spec)

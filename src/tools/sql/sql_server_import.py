@@ -7,16 +7,18 @@ import re
 from pathlib import Path
 from typing import Iterable, List, Tuple
 
-from src.exceptions import SqlServerImportError
+from src.exceptions import SqlServerImportError, ValidationError
 from src.tools.sql._import_common import (
     _extract_tables_from_create_sql,
     _log,
     _run_with_spinner,
+    check_load_files,
     find_create_sql as _find_create_sql,
     find_prepare_load_script,
     find_finish_load_script,
     list_sql_files,
     ordered_load_files,
+    rebase_load_paths,
 )
 from src.tools.sql.sql_helpers import odbc_brace, sql_escape_literal
 
@@ -350,17 +352,94 @@ def _execute_cci_with_progress(cursor, sql_file: Path, target_tables: list[str])
         _log("WARN", f"    {t}: no CCI")
 
 
-def _restore_primary_keys_with_progress(cursor, *, elapsed_from: float) -> None:
-    """Restore saved PK/UQ/FK definitions while showing pipeline activity."""
+def _sql_reason(exc: "pyodbc.Error") -> str:
+    """The first server message of an error, without the driver's prefixes."""
+    first = str(exc.args[-1]).split("; [")[0]
+    return re.sub(r"^(?:\[[^\]]*\]\s*)+", "", first).removesuffix(" (SQLExecDirectW)")
+
+
+def _restore_primary_keys_with_progress(cursor, *, elapsed_from: float) -> list[str]:
+    """Restore saved PK/UQ/FK definitions while showing pipeline activity.
+
+    Returns the keys that could not be restored, with the reason. The procedure
+    keeps a failed key's row in ``[admin].[_PK_Backup]`` but can only print
+    SQL Server's last message ("See previous errors"), so each failed key is
+    tried once more from here, where the first message is available.
+    """
+    failed: list[str] = []
+
     def _restore_constraints() -> None:
         cursor.execute("EXEC [admin].[ManagePrimaryKeys] @Action = 'RESTORE'")
         _drain_results(cursor)
+        cursor.execute(
+            "SELECT id, constraint_name, table_name, definition_sql FROM [admin].[_PK_Backup] "
+            "ORDER BY CASE constraint_type WHEN 'FK' THEN 1 ELSE 0 END, id"
+        )
+        for key_id, name, table, definition in cursor.fetchall():
+            try:
+                cursor.execute(definition)
+                _drain_results(cursor)
+            except pyodbc.Error as exc:
+                failed.append(f"{name} on {table}: {_sql_reason(exc)}")
+            else:
+                cursor.execute("DELETE FROM [admin].[_PK_Backup] WHERE id = ?", key_id)
 
     _run_with_spinner(
         "Restoring Primary Keys & Foreign Keys",
         _restore_constraints,
         elapsed_from=elapsed_from,
     )
+    return failed
+
+
+def _check_loaded_constraints(cursor) -> list[str]:
+    """Check the loaded rows against every foreign key and CHECK constraint.
+
+    BULK INSERT skips both, which leaves them "not trusted": rows may break
+    them and the optimizer ignores them. Returns the constraints that failed.
+    """
+    cursor.execute(
+        "SELECT s.name, t.name, c.name FROM ("
+        "  SELECT parent_object_id, name FROM sys.foreign_keys"
+        "  WHERE is_not_trusted = 1 AND is_disabled = 0"
+        "  UNION ALL"
+        "  SELECT parent_object_id, name FROM sys.check_constraints"
+        "  WHERE is_not_trusted = 1 AND is_disabled = 0"
+        ") c "
+        "JOIN sys.tables t ON t.object_id = c.parent_object_id "
+        "JOIN sys.schemas s ON s.schema_id = t.schema_id "
+        "ORDER BY s.name, t.name, c.name"
+    )
+    pending = cursor.fetchall()
+    if not pending:
+        return []
+
+    started = _time.time()
+    _log("INFO", f"  Checking loaded rows against {len(pending)} foreign keys and value rules")
+    failed: list[str] = []
+    done = [0]
+
+    def _check_all() -> None:
+        for schema, table, name in pending:
+            target = f"{_quote_ident(schema)}.{_quote_ident(table)}"
+            try:
+                cursor.execute(f"ALTER TABLE {target} WITH CHECK CHECK CONSTRAINT {_quote_ident(name)}")
+                _drain_results(cursor)
+            except pyodbc.IntegrityError as exc:
+                failed.append(f"{name} on {table}: {_sql_reason(exc)}")
+            done[0] += 1
+
+    _run_with_spinner(
+        "Checking constraints", _check_all, detail=lambda: f" ({done[0]}/{len(pending)})",
+    )
+    for problem in failed:
+        _log("FAIL", f"    {problem}")
+    _log(
+        "WARN" if failed else "DONE",
+        f"  {len(pending) - len(failed)} of {len(pending)} constraints hold "
+        f"({_time.time() - started:.1f}s)",
+    )
+    return failed
 
 
 _BULK_INSERT_SPLIT_RE = re.compile(
@@ -495,12 +574,51 @@ def _split_load_statements(sql_text: str) -> list[tuple[str, str]]:
     return result
 
 
+_CODEPAGE_RE = re.compile(
+    r"\bCODEPAGE\s*=\s*'[^']*'\s*,\s*|,\s*CODEPAGE\s*=\s*'[^']*'", flags=re.IGNORECASE
+)
+_LINUX_RE = re.compile(r"\bon Linux\b")
+_RELEASE_YEARS = {14: 2017, 15: 2019, 16: 2022, 17: 2025}
+
+
+def without_codepage(sql_text: str) -> str:
+    """Remove ``CODEPAGE`` from BULK INSERT options.
+
+    SQL Server for Linux refuses the option; SQL Server 2025 for Linux reads
+    the UTF-8 files correctly without it.
+    """
+    return _CODEPAGE_RE.sub("", sql_text)
+
+
+def check_linux_server(version: str, major: int | None) -> bool:
+    """Return True for SQL Server for Linux; refuse versions that garble text.
+
+    ``version`` is ``@@VERSION``, ``major`` the product major version. SQL Server
+    2017, 2019 and 2022 for Linux reject ``CODEPAGE`` and, without it, read the
+    UTF-8 files' accents and symbols (``é``, ``₹``) into NVARCHAR columns wrongly.
+    """
+    if not _LINUX_RE.search(version or ""):
+        return False
+    if major is not None and major < 17:
+        release = _RELEASE_YEARS.get(major, f"version {major}")
+        raise SqlServerImportError(
+            f"SQL Server {release} for Linux cannot read the dataset's UTF-8 files into "
+            "NVARCHAR columns: names with accents or symbols such as ₹ would load garbled. "
+            "Use SQL Server 2025 for Linux (container image "
+            "mcr.microsoft.com/mssql/server:2025-latest), or SQL Server on Windows."
+        )
+    return True
+
+
 def _execute_load_with_progress(
     cursor,
     sql_file: Path,
     *,
     db_conn_str: str | None = None,
     load_workers: int = 1,
+    run_dir: Path | None = None,
+    server_data_path: str | None = None,
+    linux: bool = False,
 ) -> None:
     """Execute a load script with a live spinner, aggregating per table.
 
@@ -512,11 +630,19 @@ def _execute_load_with_progress(
     When ``load_workers > 1`` and ``db_conn_str`` is provided, multi-chunk
     table groups are loaded in parallel across dedicated worker connections.
     Single-chunk groups and preamble batches still run on the outer cursor.
+
+    ``run_dir`` is the dataset whose files are loaded and ``server_data_path``
+    the same folder as the server sees it; see ``rebase_load_paths``.
+    ``linux`` leaves out ``CODEPAGE``, which SQL Server for Linux refuses.
     """
     time = _time
     threading = _threading
 
     sql_text = _read_sql_text(sql_file)
+    if run_dir is not None:
+        sql_text = rebase_load_paths(sql_text, run_dir, server_data_path)
+    if linux:
+        sql_text = without_codepage(sql_text)
     statements = _split_load_statements(sql_text)
 
     if not statements:
@@ -661,9 +787,12 @@ def database_exists(cursor, database: str) -> bool:
     return cursor.fetchone() is not None
 
 
-def _quote_db_name(database: str) -> str:
+def _quote_ident(name: str) -> str:
     # Safe bracket quoting for SQL Server identifiers
-    return f"[{database.replace(']', ']]')}]"
+    return f"[{name.replace(']', ']]')}]"
+
+
+_quote_db_name = _quote_ident
 
 
 def _with_database(connection_string: str, database: str) -> str:
@@ -944,7 +1073,7 @@ def _run_verify(cursor) -> None:
             info += 1
         else:
             failed += 1
-            detail = f"  → {_desc}" if _desc and _desc != check else ""
+            detail = f" - {_desc}" if _desc and _desc != check else ""
             _log("FAIL", f"    [{suite}] {check}  ({actual}){detail}")
 
     # Second result set: summary (TotalChecks, Passed, Failed, Info, Verdict)
@@ -956,6 +1085,15 @@ def _run_verify(cursor) -> None:
             _log(level, f"  Verification: {passed} passed, {failed} failed, {info} info - {verdict}")
 
     _drain_results(cursor)
+
+
+def _raise_for_problems(database: str, problems: list[str]) -> None:
+    """Fail an import whose rows loaded but break the model's keys or rules."""
+    if problems:
+        raise SqlServerImportError(
+            f"The rows were loaded into '{database}', but {len(problems)} key(s) or "
+            "value rule(s) do not hold, so the data is damaged:\n  " + "\n  ".join(problems)
+        )
 
 
 def import_sql_server(
@@ -975,6 +1113,7 @@ def import_sql_server(
     load_workers: int = 4,
     manage_recovery: bool = True,
     sql_root_override: Path | None = None,
+    server_data_path: str | None = None,
 ) -> None:
     if pyodbc is None:
         raise SqlServerImportError(
@@ -1010,11 +1149,22 @@ def import_sql_server(
             "or under 'sql/sqlserver/schema/tables/'."
         )
 
+    try:
+        check_load_files(
+            [_read_sql_text(f) for f in ordered_load_files(load_dir)], [_read_sql_text(f) for f in tables_files], run_dir,
+        )
+    except (FileNotFoundError, ValidationError) as exc:
+        raise SqlServerImportError(str(exc)) from exc
+
     _t_total = _time.time()
+    # Found after loading; raised at the end so later steps still run.
+    problems: list[str] = []
 
     # --- Header ---
     _log("INFO", "SQL Server Import")
     _log("INFO", f"  Server: {server}")
+    if server_data_path:
+        _log("INFO", f"  Data folder on the server: {server_data_path}")
 
     # Concurrent BULK INSERT with TABLOCK only parallelizes into a table with
     # NO indexes. Constraints (including a nonclustered PK) are applied in the
@@ -1031,6 +1181,13 @@ def import_sql_server(
         with pyodbc.connect(connection_string, autocommit=True) as conn:
             _try_disable_query_timeout(conn)
             cursor = conn.cursor()
+
+            version, major = cursor.execute(
+                "SELECT @@VERSION, CAST(SERVERPROPERTY('ProductMajorVersion') AS int)"
+            ).fetchone()
+            linux = check_linux_server(version, major)
+            if linux:
+                _log("INFO", "  Platform: Linux (loading UTF-8 without CODEPAGE)")
 
             db_existed = database_exists(cursor, database)
             if db_existed:
@@ -1168,6 +1325,9 @@ def import_sql_server(
                         load_file,
                         db_conn_str=db_conn_str,
                         load_workers=file_workers,
+                        run_dir=run_dir,
+                        server_data_path=server_data_path,
+                        linux=linux,
                     )
                     # Release any outer-cursor work between load files.
                     conn.commit()
@@ -1229,7 +1389,8 @@ def import_sql_server(
 
         _log("DONE", f"SQL Server Import completed in {_time.time() - _t_total:.1f}s")
 
-    except pyodbc.Error as exc:
+    # FileNotFoundError: a CSV went missing after the check above.
+    except (pyodbc.Error, FileNotFoundError) as exc:
         raise SqlServerImportError(
             f"Failed importing SQL into database '{database}'. Details: {exc.args}."
             + _orphan_db_hint(database)
@@ -1248,6 +1409,9 @@ def import_sql_server(
                 execute_sql_batches(cursor, cci_proc_file)
             if pk_proc_file.is_file():
                 execute_sql_batches(cursor, pk_proc_file)
+
+            # Before any drop, so that saved definitions come back trusted too.
+            problems += [f"broken: {p}" for p in _check_loaded_constraints(cursor)]
 
             # 3.2 Drop PK/FK constraints via stored proc (only when --drop-pk is set)
             #     Must run BEFORE CCI apply — CCI requires no clustered rowstore index.
@@ -1356,15 +1520,22 @@ def import_sql_server(
                 if pk_backup_count == 0 and uq_backup_count == 0 and fk_backup_count == 0:
                     _log("INFO", "    No backup definitions found in [admin].[_PK_Backup] — nothing to restore")
                 else:
-                    _restore_primary_keys_with_progress(
+                    missing = _restore_primary_keys_with_progress(
                         cursor,
                         elapsed_from=_t_total,
                     )
-                    _log(
-                        "DONE",
-                        f"  Restored {pk_backup_count} PKs, {uq_backup_count} UQs, "
-                        f"{fk_backup_count} FKs in {_time.time() - _t_restore:.1f}s",
-                    )
+                    if missing:
+                        for key in missing:
+                            _log("FAIL", f"    Not restored: {key}")
+                        _log("WARN", f"  {len(missing)} key(s) could not be restored; their "
+                                     "definitions stay in [admin].[_PK_Backup]")
+                        problems += [f"not restored: {key}" for key in missing]
+                    else:
+                        _log(
+                            "DONE",
+                            f"  Restored {pk_backup_count} PKs, {uq_backup_count} UQs, "
+                            f"{fk_backup_count} FKs in {_time.time() - _t_restore:.1f}s",
+                        )
 
     except pyodbc.Error as exc:
         raise SqlServerImportError(
@@ -1388,6 +1559,7 @@ def import_sql_server(
 
     # Step 5: optional verification (run verify.RunAll scorecard)
     if not verify:
+        _raise_for_problems(database, problems)
         return
 
     _log("INFO", "=" * 60)
@@ -1408,3 +1580,4 @@ def import_sql_server(
     # Grand total (import + drop-pk + CCI + verify)
     _log("INFO", "=" * 60)
     _log("DONE", f"Total pipeline time: {_time.time() - _t_total:.1f}s")
+    _raise_for_problems(database, problems)

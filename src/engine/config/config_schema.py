@@ -8,9 +8,16 @@ Typed config models with attribute access::
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import Any, Dict, List, Literal, Optional, Union
+from typing import Annotated, Any, Dict, List, Literal, Optional, Union
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationInfo,
+    model_validator,
+)
 
 
 # =========================================================================
@@ -157,6 +164,50 @@ Mapping.register(_Base)  # pyright: ignore
 
 
 # =========================================================================
+# Shared value checks
+# =========================================================================
+
+def _is_lenient(info: ValidationInfo) -> bool:
+    """True when re-reading the config of an existing dataset (load_config lenient)."""
+    return bool(info.context and info.context.get("lenient"))
+
+
+def _check_rate(value: float, info: ValidationInfo) -> float:
+    if not _is_lenient(info) and not 0.0 <= value <= 1.0:
+        raise ValueError(f"must be between 0 and 1 (0.05 means 5%), got {value:g}")
+    return value
+
+
+# A share or probability written as a fraction.
+Rate = Annotated[float, AfterValidator(_check_rate)]
+
+
+def _one_of(*choices: str) -> AfterValidator:
+    """Case-insensitive choice; stores the canonical spelling."""
+    canonical = {c.lower(): c for c in choices}
+
+    def check(value: str, info: ValidationInfo) -> str:
+        match = canonical.get(value.strip().lower())
+        if match is not None:
+            return match
+        if _is_lenient(info):
+            return value
+        raise ValueError(f"must be one of {', '.join(choices)}; got {value!r}")
+
+    return AfterValidator(check)
+
+
+def _int_between(low: int, high: Optional[int] = None) -> AfterValidator:
+    def check(value: int, info: ValidationInfo) -> int:
+        if not _is_lenient(info) and (value < low or (high is not None and value > high)):
+            limit = f"at least {low}" if high is None else f"between {low} and {high}"
+            raise ValueError(f"must be {limit}, got {value}")
+        return value
+
+    return AfterValidator(check)
+
+
+# =========================================================================
 # config.yaml — sub-models (alphabetical by section)
 # =========================================================================
 
@@ -246,8 +297,8 @@ class WeeklyFiscalConfig(_Base):
     # implicit choice is the direct generate_date_table(weekly_cfg=None) call.
     enabled: bool = True
     first_day_of_week: int = 0
-    weekly_type: str = "Last"
-    quarter_week_type: str = "445"
+    weekly_type: Annotated[str, _one_of("Last", "Nearest")] = "Last"
+    quarter_week_type: Annotated[str, _one_of("445", "454", "544")] = "445"
     type_start_fiscal_year: int = 1
 
 
@@ -259,7 +310,7 @@ class DatesIncludeConfig(_Base):
 
 
 class DatesTableConfig(_Base):
-    fiscal_start_month: int = 5
+    fiscal_start_month: Annotated[int, _int_between(1, 12)] = 5
     as_of_date: Optional[str] = None
     spaced_column_names: bool = False
     # Calendar coverage beyond the final sales date for returns, complaints,
@@ -274,7 +325,9 @@ class DatesTableConfig(_Base):
         if isinstance(data, dict) and "fiscal_month_offset" in data:
             data = dict(data)
             if "fiscal_start_month" not in data:
-                data["fiscal_start_month"] = data.pop("fiscal_month_offset")
+                offset = data.pop("fiscal_month_offset")
+                # 0 meant "no offset": the fiscal year starts in January.
+                data["fiscal_start_month"] = 1 if offset == 0 else offset
             else:
                 data.pop("fiscal_month_offset")
         return data
@@ -318,9 +371,9 @@ class StoreAssignmentsConfig(_Base):
 
 class TransfersConfig(_Base):
     enabled: bool = False
-    annual_rate: float = 0.05
+    annual_rate: Rate = 0.05
     min_tenure_months: int = 6
-    same_region_pref: float = 0.7
+    same_region_pref: Rate = 0.7
     eligible_roles: List[str] = Field(default_factory=lambda: [
         "Sales Associate",
         "Cashier",
@@ -356,9 +409,10 @@ class ExchangeRatesConfig(_Base):
     from_currencies: List[str] = ["USD"]
     to_currencies: List[str] = [
         "CAD", "GBP", "EUR", "INR", "AUD", "CNY", "JPY",
-        "NOK", "PLN", "SEK", "CHF",
+        "NOK", "PLN", "SEK", "CHF", "DKK",
     ]
-    base_currency: str = "USD"
+    # The FX master file is USD-based; cross rates are triangulated from it.
+    base_currency: Annotated[str, _one_of("USD")] = "USD"
     future_annual_drift: float = 0.02
     include_monthly: bool = True
     master_file: str = "./data/exchange_rates_master/fx_master.parquet"
@@ -389,7 +443,7 @@ class GeographyConfig(_Base):
 
 class ShrinkageConfig(_Base):
     enabled: bool = True
-    rate: float = 0.02
+    rate: Rate = 0.02
 
 
 class InventoryForecastConfig(_Base):
@@ -429,7 +483,7 @@ class InventoryOrderOutcomesConfig(_Base):
 class InventoryStockingConfig(_Base):
     # Pairs whose trailing 12-month demand averages under this many units a
     # month are stocked at one hub per product and pool. 0 disables pooling.
-    pool_below_units_per_month: float = Field(1.0, ge=0.0)
+    pool_below_units_per_month: float = Field(3.0, ge=0.0)
     pool_scope: Literal["continent", "country", "product"] = "continent"
     # A stock point opens once it has had demand in this many of the trailing 12 months.
     activation_demand_months: int = Field(3, ge=1, le=12)
@@ -442,7 +496,7 @@ class InventoryConfig(_Base):
     seed: int = 42
     grain: Literal["monthly", "quarterly"] = "monthly"
     partition_by: Optional[List[str]] = ["Year"]
-    abc_filter: Optional[List[str]] = None
+    abc_filter: Optional[List[Annotated[str, _one_of("A", "B", "C")]]] = None
     shrinkage: ShrinkageConfig = ShrinkageConfig()
     forecast: InventoryForecastConfig = Field(default_factory=InventoryForecastConfig)
     service_level: InventoryServiceLevelConfig = Field(default_factory=InventoryServiceLevelConfig)
@@ -470,14 +524,14 @@ class PackagingConfig(_Base):
 
 class CustomersSCD2Config(_Base):
     enabled: bool = False
-    change_rate: float = 0.15
+    change_rate: Rate = 0.15
     max_versions: int = 4
 
 
 class ProductsSCD2Config(_Base):
     enabled: bool = False
     revision_frequency: int = Field(default=12, ge=1)   # months between price revisions
-    price_drift: float = 0.05                            # ~5% price change per revision
+    price_drift: Rate = 0.05                             # ~5% price change per revision
     max_versions: int = Field(default=4, ge=1)           # max version rows per product
     # Probability a product accrues an additional revision (geometric draw).
     # Default 0.40 yields roughly 60/24/10/6 across versions 1..4 — most
@@ -488,12 +542,46 @@ class ProductsSCD2Config(_Base):
 
 # -- Products --
 
+class _NewlyStrict(_Base):
+    """A section that accepted any key before it had a schema.
+
+    Configs packaged with existing datasets may hold such keys, so they are
+    dropped when reading one of those, and rejected otherwise.
+    """
+    @model_validator(mode="before")
+    @classmethod
+    def _drop_unknown_when_lenient(cls, data: Any, info: ValidationInfo) -> Any:
+        if _is_lenient(info) and isinstance(data, dict):
+            return {k: v for k, v in data.items() if k in cls.model_fields}
+        return data
+
+
+class SupplierAssignmentConfig(_NewlyStrict):
+    enabled: bool = True
+    # by_brand: a few suppliers per brand, in the trade the product belongs to.
+    strategy: Annotated[str, _one_of("by_brand", "by_base_product", "by_subcategory", "uniform")] = "by_brand"
+    seed: Optional[int] = None
+
+
+class SuppliersConfig(_NewlyStrict):
+    num_suppliers: Annotated[int, _int_between(1)] = 250
+    start_key: Annotated[int, _int_between(1)] = 1
+    seed: Optional[int] = None
+    override: Optional[Dict[str, Any]] = None  # override.seed
+    include_country: bool = True
+    include_reliability: bool = True
+    countries: Optional[List[str]] = None
+    parquet_compression: str = "snappy"
+    parquet_compression_level: Optional[int] = None
+
+
 class ProductsConfig(_Base):
     catalog: Literal["contoso", "synthetic", "all"] = "all"
     num_products: Optional[int] = None
     active_ratio: float = 0.98
     value_scale: float = 1.0
-    price_range: List[float] = [10.0, 3000.0]
+    # Limits on ListPrice. The shipped catalog runs from $0.95 to $5,412.
+    price_range: List[float] = [0.99, 5500.0]
     margin_range: List[float] = [0.20, 0.35]
     brand_normalize: bool = False
     brand_normalize_alpha: float = 0.35
@@ -501,9 +589,7 @@ class ProductsConfig(_Base):
     # precedence chain (override.seed -> defaults.seed -> fallback) applies
     # via resolve_seed(), so products honor the global seed and random mode.
     seed: Optional[int] = None
-    # SupplierKey assignment: {enabled, strategy, seed}.
-    # strategy is one of "by_base_product" (default), "by_subcategory", "uniform".
-    supplier_assignment: Optional[Dict[str, Any]] = None
+    supplier_assignment: Optional[SupplierAssignmentConfig] = None
     # Expanded pricing dict (populated by _expand_products_pricing)
     pricing: Optional[Dict[str, Any]] = None
     # SCD Type 2 settings (nested block)
@@ -534,9 +620,11 @@ class PromotionHolidaysConfig(_Base):
     """Year-to-year variation of the holiday calendar."""
     # +/- fraction points around each holiday's run-level base depth.
     depth_jitter: float = Field(0.03, ge=0, le=0.5)
-    # Yearly probability that a holiday changes its channel scope.
+    # Yearly probability that a holiday changes its channel scope (only for
+    # holidays that can run in more than one).
     channel_change: float = Field(0.05, ge=0, le=1)
-    # +/- days on each boundary, limited to a quarter of the event.
+    # A sale may start this many days later and end this many days earlier, at
+    # most a quarter of its length and never missing the holiday itself.
     boundary_jitter_days: int = Field(3, ge=0, le=30)
     # Holiday name -> number of product categories it covers (drawn once per run).
     category_events: Dict[str, int] = Field(
@@ -546,7 +634,7 @@ class PromotionHolidaysConfig(_Base):
     @model_validator(mode="after")
     def _check_events(self) -> "PromotionHolidaysConfig":
         from src.defaults import PROMOTION_HOLIDAYS
-        known = {h[0] for h in PROMOTION_HOLIDAYS}
+        known = {h.name for h in PROMOTION_HOLIDAYS}
         for name, k in self.category_events.items():
             if name not in known:
                 raise ValueError(
@@ -591,10 +679,19 @@ class PromotionsConfig(_Base):
 
 class ReturnsConfig(_Base):
     enabled: bool = False
-    return_rate: float = 0.03
+    return_rate: Rate = 0.03
     min_days_after_sale: int = 1
     max_days_after_sale: int = 60
     min_lag_days: int = 0
+
+    @model_validator(mode="after")
+    def _check_day_range(self, info: ValidationInfo) -> "ReturnsConfig":
+        if not _is_lenient(info) and self.min_days_after_sale > self.max_days_after_sale:
+            raise ValueError(
+                "returns.min_days_after_sale must be <= returns.max_days_after_sale "
+                f"(got {self.min_days_after_sale} and {self.max_days_after_sale})"
+            )
+        return self
 
 
 # -- Sales --
@@ -625,9 +722,9 @@ class SalespersonPerformanceConfig(_Base):
 
 class SalesConfig(_Base):
     total_rows: int = 1_000_000
-    max_lines_per_order: int = 5
+    max_lines_per_order: Annotated[int, _int_between(1)] = 5
     file_format: str = "parquet"
-    sales_output: str = "sales"
+    sales_output: Annotated[str, _one_of("sales", "sales_order", "both")] = "sales"
 
     # Merge (flattened from sales.merge block)
     merge_parquet: bool = True
@@ -654,10 +751,12 @@ class SalesConfig(_Base):
     chunk_size: int = 1_000_000
     workers: Optional[int] = None
     row_group_size: int = 1_000_000
-    compression: str = "snappy"
+    compression: Annotated[
+        str, _one_of("snappy", "zstd", "gzip", "brotli", "lz4", "none")
+    ] = "snappy"
     quality_report: bool = False
 
-    # Order ID run identifier (0..999)
+    # DEPRECATED: accepted but ignored (order numbers come from date and chunk)
     order_id_run_id: Optional[int] = None
     # Advanced chunk size tuning
     tune_chunk: bool = False
@@ -722,10 +821,10 @@ class StoreOpeningConfig(_Base):
 
 
 class AssortmentCoverageConfig(_Base):
-    Online: float = 1.00
-    Hypermarket: float = 0.85
-    Supermarket: float = 0.50
-    Convenience: float = 0.25
+    Online: Rate = 1.00
+    Hypermarket: Rate = 0.85
+    Supermarket: Rate = 0.50
+    Convenience: Rate = 0.25
 
 
 class AssortmentConfig(_Base):
@@ -736,7 +835,7 @@ class AssortmentConfig(_Base):
 
 class StoreClosingConfig(_Base):
     enabled: bool = True
-    close_share: float = 0.10
+    close_share: Rate = 0.10
 
 
 class WarehousesConfig(_Base):
@@ -782,12 +881,12 @@ class StoresConfig(_Base):
 
 class WishlistsConfig(_Base):
     enabled: bool = False
-    participation_rate: float = 0.35
+    participation_rate: Rate = 0.35
     avg_items: float = 3.5
     max_items: int = 20
     pre_browse_days: int = 90
-    affinity_strength: float = 0.6
-    conversion_rate: float = 0.30
+    affinity_strength: Rate = 0.6
+    conversion_rate: Rate = 0.30
     seed: Optional[int] = 500
     write_chunk_rows: int = 250_000
 
@@ -796,11 +895,11 @@ class WishlistsConfig(_Base):
 
 class ComplaintsConfig(_Base):
     enabled: bool = False
-    complaint_rate: float = 0.03
-    repeat_complaint_rate: float = 0.15
+    complaint_rate: Rate = 0.03
+    repeat_complaint_rate: Rate = 0.15
     max_complaints: int = 5
-    resolution_rate: float = 0.85
-    escalation_rate: float = 0.10
+    resolution_rate: Rate = 0.85
+    escalation_rate: Rate = 0.10
     min_days_after_anchor: int = Field(0, ge=0, le=3660)
     max_days_after_anchor: int = Field(30, ge=0, le=3660)
     avg_response_days: int = 5
@@ -823,12 +922,12 @@ class ComplaintsConfig(_Base):
 class SubscriptionsConfig(_Base):
     enabled: bool = False
     generate_bridge: bool = False
-    participation_rate: float = 0.65
+    participation_rate: Rate = 0.65
     avg_subscriptions_per_customer: float = 1.5
     max_subscriptions: int = 5
-    churn_rate: float = 0.25
-    trial_rate: float = 0.30
-    trial_conversion_rate: float = 0.85
+    churn_rate: Rate = 0.25
+    trial_rate: Rate = 0.30
+    trial_conversion_rate: Rate = 0.85
     trial_days: int = 14
     seed: Optional[int] = 700
     write_chunk_rows: int = 250_000
@@ -881,7 +980,7 @@ class AppConfig(_Base):
     # Dimension configs with minimal models
     currency: Optional[CurrencyConfig] = None
     employee_store_assignments: Optional[Dict[str, Any]] = None
-    suppliers: Optional[Dict[str, Any]] = None
+    suppliers: Optional[SuppliersConfig] = None
     time: Optional[Dict[str, Any]] = None
     sales_channels: Optional[Dict[str, Any]] = None
     loyalty_tiers: Optional[Dict[str, Any]] = None
@@ -893,7 +992,7 @@ class AppConfig(_Base):
     model_yaml_path: Optional[str] = None
 
     @classmethod
-    def from_raw_dict(cls, raw: Dict[str, Any]) -> "AppConfig":
+    def from_raw_dict(cls, raw: Dict[str, Any], *, lenient: bool = False) -> "AppConfig":
         """Build an AppConfig from a raw (pre-normalized) dict.
 
         This does NOT run the transformation pipeline (scale distribution,
@@ -902,7 +1001,7 @@ class AppConfig(_Base):
         """
         # Strip internal normalizer metadata keys (prefixed with _)
         cleaned = _strip_internal_keys(raw)
-        return cls.model_validate(cleaned)
+        return cls.model_validate(cleaned, context={"lenient": lenient})
 
 
 def _strip_internal_keys(d: Dict[str, Any]) -> Dict[str, Any]:
@@ -968,10 +1067,10 @@ class MacroDemandConfig(_Base):
     trend: Optional[str] = None
     monthly_seasonality: Optional[List[float]] = None
     seasonality: Optional[Any] = None
-    # Derived constants (set by trend resolver, read by chunk_builder)
-    bootstrap_months: Optional[int] = None
+    # Limits on the customers who may buy in a month (set by the trend preset)
     max_distinct_ratio: Optional[float] = None
     min_distinct_customers: Optional[int] = None
+    bootstrap_months: Optional[int] = None  # DEPRECATED: accepted but ignored
 
 
 # -- Quantity --
@@ -989,7 +1088,7 @@ class QuantityElasticityConfig(_Base):
     # stronger price sensitivity. 0 disables the price term.
     price_elasticity: float = 0.5
     # Reference price the elasticity is measured against. None = the median
-    # catalog ListPrice (auto, computed once per run from the product pool).
+    # ListPrice of the product's own subcategory.
     reference_price: Optional[float] = None
     # Clamp the multiplicative price factor so extreme prices don't blow up qty.
     factor_clip: List[float] = [0.4, 2.5]
@@ -1004,18 +1103,35 @@ class QuantityModelConfig(_Base):
     min_qty: int = 1
     max_qty: int = 8
     truncate_at_max: bool = True
-    max_redraw_attempts: int = Field(default=8, ge=0, le=32)
-    monthly_factors: List[float] = [1.0] * 12
+    max_redraw_attempts: Optional[int] = None   # no longer used; accepted with a warning
+    monthly_factors: List[float] = Field([1.0] * 12, min_length=12, max_length=12)
     noise_sigma: float = 0.12
     elasticity: QuantityElasticityConfig = QuantityElasticityConfig()
+
+    @model_validator(mode="after")
+    def _check_qty_range(self) -> "QuantityModelConfig":
+        if self.min_qty > self.max_qty:
+            raise ValueError(
+                f"quantity.min_qty must be <= quantity.max_qty (got {self.min_qty} and {self.max_qty})"
+            )
+        return self
 
 
 # -- Pricing --
 
+def _check_factor_clip(value: List[float]) -> List[float]:
+    if len(value) != 2 or not all(0 <= v < float("inf") for v in value) or max(value) <= 0:
+        raise ValueError(f"must be [min, max], two numbers >= 0 with a maximum above 0; got {value}")
+    return value
+
+
 class InflationConfig(_Base):
-    annual_rate: float = 0.05
-    month_volatility_sigma: float = 0.012
-    factor_clip: List[float] = [1.00, 1.30]
+    """Price changes of products without price history. Each product changes its
+    price once or twice a year and then catches up with inflation."""
+    annual_rate: float = 0.03
+    # How much a price change differs from inflation (standard deviation).
+    month_volatility_sigma: float = 0.008
+    factor_clip: Annotated[List[float], AfterValidator(_check_factor_clip)] = [1.00, 3.00]
     volatility_seed: int = 123
     apply_with_scd2: bool = True
 
@@ -1028,7 +1144,7 @@ class MarkdownLadderEntry(_Base):
 
 class MarkdownConfig(_Base):
     enabled: bool = True
-    max_pct_of_price: float = 0.50
+    max_pct_of_price: Rate = 0.50
     min_net_price: float = 0.01
     allow_negative_margin: bool = False
     # DiscountAmount is always reconciled with the assigned PromotionKey: only
@@ -1060,11 +1176,8 @@ class DiscountAppearanceConfig(_Base):
 
 class AppearanceConfig(_Base):
     enabled: bool = True
-    # The posted UnitPrice/UnitCost snap is always deterministic per
-    # (ProductID, month): the stochastic round + ending are hash-seeded on
-    # (product, month) instead of the per-row chunk RNG, so every sales line for
-    # the same product-month carries the same posted price (per-line variation
-    # lives only in DiscountAmount). See CLAUDE.md gotcha #26.
+    # Every sales line of a product and month carries the same posted UnitPrice
+    # and UnitCost (per-line variation lives only in DiscountAmount).
     unit_price: PriceAppearanceUnitConfig = PriceAppearanceUnitConfig()
     unit_cost: PriceAppearanceUnitConfig = PriceAppearanceUnitConfig()
     discount: DiscountAppearanceConfig = DiscountAppearanceConfig()
@@ -1115,8 +1228,8 @@ class LagDaysConfig(_Base):
 
 
 class ReturnQuantityConfig(_Base):
-    full_line_probability: float = 0.85
-    split_return_rate: float = 0.0
+    full_line_probability: Rate = 0.85
+    split_return_rate: Rate = 0.0
     max_splits: int = 3
 
     @model_validator(mode="before")
@@ -1194,17 +1307,21 @@ class SeasonalSpikeConfig(_Base):
 
 
 class CustomersDemandConfig(_Base):
+    # Share of the customers who may buy in a month, its 24-month wave and its
+    # random variation. Buyers also depend on the orders of the month.
     distinct_ratio: float = 0.55
-    new_customer_share: float = 0.10
-    max_new_fraction_per_month: float = 0.015
-    cycle_amplitude: float = 0.35
-    discovery_shape: float = 0.0
+    cycle_amplitude: float = 0.14
     # Mean forward lag (in months) between a customer becoming eligible and
     # first transacting, in the closed-form discovery schedule. 0 = customers
     # debut the month they become eligible; larger spreads discovery later.
     discovery_lag_scale: float = 1.0
-    participation_noise: float = 0.10
+    participation_noise: float = 0.04
     seasonal_spikes: Optional[List[SeasonalSpikeConfig]] = None
+    # DEPRECATED: accepted but ignored. New customers start to buy soon after
+    # they join (see discovery_lag_scale).
+    new_customer_share: Optional[float] = None
+    max_new_fraction_per_month: Optional[float] = None
+    discovery_shape: Optional[float] = None
 
 
 # =========================================================================
@@ -1263,8 +1380,8 @@ class FulfillmentConfig(_Base):
     higher friction => higher return probability and shorter return lag.
     """
     enabled: bool = True
-    p_early: float = 0.10       # share of lines delivered early
-    p_delayed: float = 0.08     # per-line late share (p_ontime = 1 - both); order-grain
+    p_early: Rate = 0.10        # share of lines delivered early
+    p_delayed: Rate = 0.08      # per-line late share (p_ontime = 1 - both); order-grain
                                 # late rate = 1-(1-p)^lines_per_order (~13-14% typical)
     delay_distribution: Literal["uniform", "triangular"] = "triangular"
     delay_min: int = 1
@@ -1288,19 +1405,15 @@ class FulfillmentConfig(_Base):
 
 
 class BasketConfig(_Base):
-    """Order-level basket-theme correlation. Each order is assigned a
-    hash-seeded "theme" (a group of product subcategories); a share of its lines
-    are biased toward that theme's subcategories, so a multi-line order holds
-    complementary items and market-basket mining recovers real association rules
-    instead of only marginal frequencies.
-
-    Hash-seeded on OrderNumber+OrderLineNumber (never the chunk RNG), so it only
-    changes *which* product a line carries — chunk/worker deterministic, no
-    effect on row counts or customer assignment.
+    """Products bought together. A share of the lines after the first of an order
+    come from a subcategory that goes with the first product (a laptop with
+    computer accessories; see ``BASKET_GROUPS`` in ``src/defaults.py``), so
+    market-basket analysis finds believable rules. It only changes which product
+    a line carries, never row counts or customers.
     """
     enabled: bool = True
-    num_themes: int = Field(default=6, ge=2)   # subcategory groups
-    strength: float = 0.5                       # share of off-theme lines redirected
+    strength: Rate = 0.5                # share of later lines that match the first
+    num_themes: Optional[int] = None    # no longer used; accepted with a warning
 
 
 class IncomeProductPreferenceConfig(_Base):
@@ -1321,9 +1434,12 @@ class OrganizationSegmentConfig(_Base):
     enabled: bool = True
     business_channel_share: float = Field(default=0.70, ge=0.0, le=1.0)
     b2b_channel_share: float = Field(default=0.70, ge=0.0, le=1.0)
-    quantity_multiplier: float = Field(default=1.45, ge=1.0, le=4.0)
-    company_scale_strength: float = Field(default=0.30, ge=0.0, le=1.5)
-    procurement_strength: float = Field(default=0.15, ge=0.0, le=1.0)
+    # Units per line compared with a person, for a company of middle size.
+    quantity_multiplier: float = Field(default=4.0, ge=1.0, le=50.0)
+    # The largest company buys exp(strength) times as much as the smallest.
+    company_scale_strength: float = Field(default=2.2, ge=0.0, le=5.0)
+    # Companies that order rarely buy up to exp(strength) times as much at a time.
+    procurement_strength: float = Field(default=0.3, ge=0.0, le=2.0)
     category_strength: float = Field(default=0.55, ge=0.0, le=3.0)
 
 

@@ -2,7 +2,9 @@
 
 Change the partition layout of an **already-generated** Delta Lake dataset without regenerating from scratch. Useful for switching between `Year`, `Year+Month`, or unpartitioned layouts after a run, or for recompressing while repartitioning in one pass.
 
-The script streams each partitioned table partition-by-partition, so memory stays bounded even for large fact tables. Unpartitioned tables (dimensions, small facts) are skipped automatically.
+The script streams each fact table one partition (or one year) at a time, so memory stays bounded even for large fact tables. Dimension tables and unpartitioned facts without a `Year` column are skipped automatically.
+
+Every change can be undone. The `Year` and `Month` columns are always kept as columns, so a table made unpartitioned with `--partition-by none` keeps them, is found again by its `Year` column, and can be partitioned later. A column the target layout needs but the table lacks (for example `Month` on a table partitioned by year) is derived from the table's first date column.
 
 ---
 
@@ -65,12 +67,15 @@ python scripts/repartition_delta.py `
 ```
 
 ### Keep current partition, only recompress
-Not directly supported — `--partition-by` is required. If the table is already at the target layout it's skipped, so this works as a recompress-only pass:
+Not supported: a table already at the target layout is skipped, and `--compression` is not applied to it. To recompress, switch to another layout with `--compression` and back:
 ```powershell
-# Already partitioned by year? This recompresses without touching layout.
 python scripts/repartition_delta.py `
   "generated_datasets\<your-run-folder>" `
-  --partition-by year `
+  --partition-by none `
+  --compression ZSTD
+python scripts/repartition_delta.py `
+  "generated_datasets\<your-run-folder>" `
+  --partition-by year-month `
   --compression ZSTD
 ```
 
@@ -103,7 +108,7 @@ python scripts/optimize_delta.py `
 | `--partition-by` | Target layout: `none`, `year`, or `year-month` | yes |
 | `--compression` | Optional recompression codec: `UNCOMPRESSED`, `SNAPPY`, `GZIP`, `BROTLI`, `LZ4`, `ZSTD`, `LZ4_RAW` | no (keep existing) |
 
-Tables already at the requested layout are skipped without modification.
+Tables already at the requested layout are skipped without modification, also when `--compression` is given.
 
 ---
 
@@ -147,7 +152,10 @@ If you want to also compact small files within the new partition layout, run [de
 Check the path. The dataset folder must contain a `facts/` subfolder with `_delta_log/` directories inside. If you generated with `--format parquet`, this script doesn't apply.
 
 **Out-of-memory on a single partition**
-A single source partition is too large to fit in memory. The current implementation streams between partitions, not within. Workarounds: temporarily lower the row group size in source files (re-run `optimize_parquet.py` first), or regenerate at a smaller scale.
+A single source partition is too large to fit in memory. The current implementation streams between partitions, not within. Workaround: regenerate at a smaller scale or with a finer partition layout. Do not run `optimize_parquet.py` on Delta tables; it skips them, because rewriting their files breaks the Delta log.
+
+**"rows have no Year value; the table was left unchanged"**
+Some rows have an empty Year (or partition value), so no partition would hold them. The script refuses rather than lose them; fill in Year for those rows first.
 
 **Table came out empty after switching to `none`**
 Check the log for write errors. The atomic swap only happens after a successful write — an empty result usually means a failed write rolled back. The original table should still be intact.

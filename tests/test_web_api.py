@@ -20,7 +20,7 @@ import web.shared_state as _state
 @pytest.fixture()
 def client():
     """Create a TestClient for the FastAPI app."""
-    return TestClient(app)
+    return TestClient(app, base_url="http://localhost")
 
 
 @pytest.fixture(autouse=True)
@@ -28,10 +28,14 @@ def _restore_shared_state():
     """Save and restore shared state so tests don't contaminate each other."""
     with _state._cfg_lock:
         orig_cfg = copy.deepcopy(_state._cfg)
+        orig_models = copy.deepcopy(_state._models_cfg)
+        orig_models_text = _state._models_yaml_text
         orig_disk_yaml = _state._cfg_disk_yaml
     yield
     with _state._cfg_lock:
         _state._cfg = orig_cfg
+        _state._models_cfg = orig_models
+        _state._models_yaml_text = orig_models_text
         _state._cfg_disk_yaml = orig_disk_yaml
 
 
@@ -105,6 +109,15 @@ class TestPostConfig:
         assert resp.status_code == 200
         data = client.get("/api/config").json()
         assert data["salesRows"] == 5000
+
+    def test_posting_the_form_back_keeps_the_trends_share_of_customers(self, client):
+        client.post("/api/config", json={"values": {"firstYearPct": None}})
+        form = client.get("/api/config").json()
+        assert form["firstYearPct"] is None
+        assert client.post("/api/config", json={"values": form}).status_code == 200
+        assert client.get("/api/config").json()["firstYearPct"] is None
+        client.post("/api/config", json={"values": {"firstYearPct": 0.4}})
+        assert client.get("/api/config").json()["firstYearPct"] == 0.4
 
     def test_update_returns_ok_field(self, client):
         resp = client.post("/api/config", json={"values": {"workers": 2}})

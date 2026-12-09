@@ -29,7 +29,9 @@ if TYPE_CHECKING:
 
 # Bump when the warehouse version-key layout changes. Shared by the stores flow
 # (which writes + stamps the version) and the check below.
-WAREHOUSES_SCHEMA_VERSION = 4  # v4: inventory targets moved to warehouse grain
+# v6: no warehouse for a handful of stores, size follows them, country follows the
+# city, and small countries that join a warehouse do not move it.
+WAREHOUSES_SCHEMA_VERSION = 7
 
 
 def build_warehouse_version_cfg(cfg: AppConfig, stores_df: pd.DataFrame) -> dict:
@@ -78,5 +80,5 @@ def run_warehouses(cfg: AppConfig, parquet_folder: Path) -> None:
     # rebuild — it rewrites both files and re-stamps this version.
     from src.dimensions.stores import run_stores  # lazy: avoid an import cycle
 
-    delete_version("stores")
+    delete_version("stores", parquet_folder)
     run_stores(cfg, parquet_folder)

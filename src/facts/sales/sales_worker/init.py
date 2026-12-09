@@ -26,181 +26,18 @@ from ..prep.worker_cfg_schema import SalesWorkerCfg, validate_worker_cfg
 
 EMPLOYEE_KEY_MIN_NON_MANAGER = 40_000_000
 
-# Default assortment coverage ratios by StoreType
-_DEFAULT_ASSORTMENT_COVERAGE = {
-    "Online": 1.0,
-    "Hypermarket": 0.85,
-    "Supermarket": 0.50,
-    "Convenience": 0.25,
-}
-
-# Knuth multiplicative hash constant (2^32 * phi)
-_HASH_MULT = np.int64(2654435761)
-
-
-def _build_store_subcat_matrix(
-    store_keys: np.ndarray,
-    store_type_arr: np.ndarray,
-    product_subcat_key: np.ndarray,
-    coverage_cfg: dict,
-    seed: int = 42,
-) -> tuple:
-    """Build a compact store × subcategory boolean inclusion matrix.
-
-    Returns ``(unique_subcats, matrix)`` where *matrix* is a bool array of
-    shape ``(max_store_key + 1, n_subcats)`` indicating which subcategories
-    each store stocks.  Workers expand this to product row indices on-the-fly,
-    avoiding the huge materialised jagged array.
-    """
-    unique_subcats = np.unique(product_subcat_key)
-    n_subcats = len(unique_subcats)
-
-    max_sk = int(store_keys.max()) + 1
-    matrix = np.zeros((max_sk, n_subcats), dtype=np.bool_)
-
-    seed_offset = np.int64(seed * 31 + 7)
-    sc_hash_term = np.abs(unique_subcats.astype(np.int64) * np.int64(40503))
-
-    for sk, st in zip(store_keys, store_type_arr):
-        sk_int = int(sk)
-        coverage = float(coverage_cfg.get(str(st), coverage_cfg.get("default", 0.50)))
-
-        if coverage >= 1.0:
-            matrix[sk_int, :] = True
-            continue
-
-        threshold = int(coverage * 10000)
-        hashes = np.abs((np.int64(sk_int) * _HASH_MULT + sc_hash_term + seed_offset) % np.int64(10000))
-        included_mask = hashes < threshold
-
-        if included_mask.any():
-            matrix[sk_int] = included_mask
-        else:
-            best_idx = int(np.argmin(hashes))
-            matrix[sk_int, best_idx] = True
-
-    return unique_subcats, matrix
-
-
-class _LazyStoreAssortment:
-    """Lazy store-product assortment that expands rows on first access per store.
-
-    Avoids expanding all 200 stores × 1M products at init (4+ GB).  Each store's
-    product row indices are built on first lookup and cached thereafter.
-    Supports ``len()`` and ``[]`` access like a list.
-    """
-    __slots__ = ("_cache", "_subcat_matrix", "_unique_subcats",
-                 "_subcat_to_rows", "_all_rows", "_n_products", "_max_sk")
-
-    def __init__(
-        self,
-        unique_subcats: np.ndarray,
-        subcat_matrix: np.ndarray,
-        product_subcat_key: np.ndarray,
-        n_products: int,
-    ):
-        self._subcat_matrix = subcat_matrix
-        self._unique_subcats = unique_subcats
-        self._n_products = n_products
-        self._max_sk = subcat_matrix.shape[0]
-        self._cache: dict = {}
-        self._all_rows: np.ndarray | None = None
-
-        # Build subcat → row indices once (shared across all stores)
-        self._subcat_to_rows: dict[int, np.ndarray] = {}
-        for sc in unique_subcats:
-            self._subcat_to_rows[int(sc)] = np.flatnonzero(product_subcat_key == sc)
-
-    def __len__(self):
-        return self._max_sk
-
-    def __getitem__(self, sk_int: int):
-        if sk_int < 0 or sk_int >= self._max_sk:
-            return None
-        cached = self._cache.get(sk_int)
-        if cached is not None:
-            return cached
-
-        row_mask = self._subcat_matrix[sk_int]
-        if not row_mask.any():
-            return None
-
-        if row_mask.all():
-            if self._all_rows is None:
-                self._all_rows = np.arange(self._n_products, dtype=np.int32)
-            result = self._all_rows
-        else:
-            included = [self._subcat_to_rows[int(sc)]
-                        for sc in self._unique_subcats[row_mask]]
-            result = np.concatenate(included).astype(np.int32)
-
-        self._cache[sk_int] = result
-        return result
-
-
-def _expand_store_assortment_from_matrix(
-    store_keys: np.ndarray,
-    unique_subcats: np.ndarray,
-    subcat_matrix: np.ndarray,
-    product_subcat_key: np.ndarray,
-    n_products: int,
-) -> "_LazyStoreAssortment":
-    """Return a lazy assortment that expands stores on first access.
-
-    Only the ``subcat_to_rows`` index is built eagerly (~40 scans of
-    ``product_subcat_key``).  Per-store row arrays are materialized on
-    demand, keeping memory proportional to actual stores accessed.
-    """
-    return _LazyStoreAssortment(
-        unique_subcats, subcat_matrix, product_subcat_key, n_products,
-    )
-
+_SHOPPING_FIELDS = (
+    "product_target_gender", "product_delivery_kind", "product_subcat_pos",
+    "product_base_weight", "product_extra_units", "product_price_rank",
+    "subcat_cycle_months", "subcat_repeat", "subcat_price_level", "subcat_category",
+    "subcat_companions", "store_carries_subcat", "store_home_weight", "store_backup_weight",
+    "geo_is_south", "store_is_south", "store_is_online",
+    "customer_gender_code_by_key", "customer_digital_access_by_key",
+)
 
 # ---------------------------------------------------------------------
 # Small helpers (kept close to monolith behavior for compatibility)
 # ---------------------------------------------------------------------
-
-
-def build_buckets_from_key(
-    key: Any,
-    *,
-    max_key: Optional[int] = None,
-    max_buckets: int = 1_000_000,
-) -> list[np.ndarray]:
-    """
-    Build index buckets for non-negative integer keys.
-
-    Returns: buckets[k] = row indices where key == k.
-
-    Safety:
-      - By default, refuses to allocate more than `max_buckets` buckets to avoid OOM
-        if called with raw, high-magnitude surrogate keys (e.g., EmployeeKey ~ 40,000,000+).
-      - Override via `max_key=` or `max_buckets=` if you *intend* to allocate a large table.
-    """
-    key_np = np.asarray(key, dtype=np.int32)
-    if key_np.size == 0:
-        return []
-    if key_np.min() < 0:
-        raise SalesError("Key values must be non-negative integers")
-
-    max_k = int(key_np.max()) if max_key is None else int(max_key)
-    K = max_k + 1
-    if K > int(max_buckets):
-        raise SalesError(
-            f"Refusing to allocate {K:,} buckets (max_key={max_k:,}); "
-            f"set max_key/max_buckets explicitly if this is intended."
-        )
-
-    order = np.argsort(key_np, kind="mergesort")
-    k_sorted = key_np[order]
-    starts = np.flatnonzero(np.r_[True, k_sorted[1:] != k_sorted[:-1]])
-    ends = np.r_[starts[1:], k_sorted.size]
-
-    buckets: list[np.ndarray] = [np.empty(0, dtype=np.int32) for _ in range(K)]
-    for s, e in zip(starts, ends):
-        k = int(k_sorted[int(s)])
-        buckets[k] = order[int(s) : int(e)].astype(np.int32, copy=False)
-    return buckets
 
 
 def as_int64(x: Any) -> np.ndarray:
@@ -234,14 +71,6 @@ def dense_map(mapping: Optional[dict]) -> Optional[np.ndarray]:
 def infer_T_from_date_pool(date_pool: Any) -> int:
     dp = np.asarray(date_pool, dtype="datetime64[D]")
     return int(np.unique(dp.astype("datetime64[M]")).size)
-
-
-# back-compat alias (keep older imports stable)
-def _build_buckets_from_brand_key(brand_key) -> list:
-    """Back-compat alias for build_buckets_from_key. Prefer direct call in new code."""
-    arr = np.asarray(brand_key, dtype=np.int32)
-    max_key = int(arr.max()) if arr.size > 0 else None
-    return build_buckets_from_key(brand_key, max_key=max_key)
 
 
 # ---------------------------------------------------------------------
@@ -439,72 +268,6 @@ def _build_salesperson_effective_by_store(
 
 
 # ---------------------------------------------------------------------
-# Brand popularity model helper (unchanged)
-# ---------------------------------------------------------------------
-
-
-def _build_brand_prob_by_month_rotate_winner(
-    rng: np.random.Generator,
-    *,
-    T: int,
-    B: int,
-    winner_boost: float = 2.5,
-    noise_sd: float = 0.15,
-    min_share: float = 0.02,
-    year_len_months: int = 12,
-    brand_product_counts: np.ndarray | None = None,
-    count_exponent: float = 0.25,
-) -> np.ndarray:
-    if T <= 0 or B <= 0:
-        raise SalesError(f"Invalid T/B for brand_prob_by_month: T={T}, B={B}")
-
-    year_len = max(1, int(year_len_months))
-
-    if brand_product_counts is not None and len(brand_product_counts) == B:
-        counts = np.maximum(brand_product_counts.astype(np.float64), 1.0)
-        exp = float(np.clip(count_exponent, 0.0, 1.0))
-        base = counts ** exp if exp > 0.0 else np.ones_like(counts)
-        base = base / base.sum()
-    else:
-        base = np.ones(B, dtype=np.float64) / float(B)
-
-    out = np.empty((T, B), dtype=np.float64)
-
-    n_years = max(1, (T + year_len - 1) // year_len)
-    full_cycles = (n_years + B - 1) // B
-    winner_sequence = np.tile(np.arange(B, dtype=np.int64), full_cycles)
-    for c in range(full_cycles):
-        chunk = winner_sequence[c * B : (c + 1) * B]
-        rng.shuffle(chunk)
-    winner_sequence = winner_sequence[:n_years]
-
-    # Tapered co-winners ensure short runs (where year_idx never reaches most
-    # brands, e.g. B=70 with n_years=3) still show popularity variation across
-    # a meaningful slice of the catalog.
-    boost = float(winner_boost)
-    last = len(winner_sequence) - 1
-    tapers = (1.0, 0.5, 0.25)
-    for t in range(T):
-        year_idx = t // year_len
-        v = base.copy()
-        seen: set[int] = set()
-        for offset, taper in enumerate(tapers):
-            idx = int(winner_sequence[min(year_idx + offset, last)])
-            if idx in seen:
-                continue
-            seen.add(idx)
-            v[idx] *= 1.0 + taper * (boost - 1.0)
-
-        if noise_sd > 0:
-            v *= np.exp(rng.normal(loc=0.0, scale=float(noise_sd), size=B))
-        if min_share > 0:
-            v = np.maximum(v, float(min_share))
-        s = float(v.sum())
-        out[t] = (v / s) if s > 0 else base
-    return out
-
-
-# ---------------------------------------------------------------------
 # Main entrypoint
 # ---------------------------------------------------------------------
 
@@ -520,15 +283,11 @@ def init_sales_worker(worker_cfg: SalesWorkerCfg) -> None:
     from .io import reset_dir_cache
     from .task import reset_task_caches
     from ..sales_logic.columns import reset_sales_channels_cache
-    from ..sales_logic.core.orders import _reset_month_demand
     from ..sales_models.quantity_model import _reset_cache as _reset_quantity_cache
     from ..sales_models.pricing_pipeline import _reset_caches as _reset_pricing_caches
     reset_dir_cache()
     reset_task_caches()
     reset_sales_channels_cache()
-    # _MONTH_DEMAND caches the lines-per-order curve derived from State.models_cfg;
-    # a reused worker rebound to a different run must not serve the previous curve.
-    _reset_month_demand()
     _reset_quantity_cache()
     _reset_pricing_caches()
     # from-wire completeness check: abort at pool spawn (naming the field) if the
@@ -549,7 +308,6 @@ def init_sales_worker(worker_cfg: SalesWorkerCfg) -> None:
 
     try:
         product_np = worker_cfg["product_np"]
-        product_brand_key = worker_cfg.get("product_brand_key")
         product_category_id_by_pool = worker_cfg.get("product_category_id_by_pool")
         product_brand_id_by_pool = worker_cfg.get("product_brand_id_by_pool")
         product_color_id_by_pool = worker_cfg.get("product_color_id_by_pool")
@@ -712,29 +470,6 @@ def init_sales_worker(worker_cfg: SalesWorkerCfg) -> None:
     product_brand_factors = worker_cfg["product_brand_factors"]
     product_color_factors = worker_cfg["product_color_factors"]
 
-    # Brand buckets come from the coordinator's pre-computed flat index +
-    # offsets (shared memory, no per-worker argsort). The coordinator publishes
-    # them whenever product_brand_key is present (_prebuild_shared_structures),
-    # so the worker only resolves — it never rebuilds. Absent flat index means
-    # no brand key, hence no buckets.
-    _brand_flat_idx = worker_cfg.get("_brand_flat_idx")
-    _brand_flat_offsets = worker_cfg.get("_brand_flat_offsets")
-    if _brand_flat_idx is not None and _brand_flat_offsets is not None:
-        _brand_flat_idx = resolve_array(_brand_flat_idx)
-        _brand_flat_offsets = resolve_array(_brand_flat_offsets)
-        B = len(_brand_flat_offsets) - 1
-        brand_to_row_idx = [None] * B
-        for b in range(B):
-            s, e = int(_brand_flat_offsets[b]), int(_brand_flat_offsets[b + 1])
-            if e > s:
-                brand_to_row_idx[b] = _brand_flat_idx[s:e]
-            else:
-                brand_to_row_idx[b] = np.empty(0, dtype=np.int32)
-        if product_brand_key is not None:
-            product_brand_key = as_int32(product_brand_key)
-    else:
-        brand_to_row_idx = None
-
     store_keys = as_int32(store_keys)
 
     # ------------------------------------------------------------
@@ -814,31 +549,6 @@ def init_sales_worker(worker_cfg: SalesWorkerCfg) -> None:
     _store_reno_end_day_dense = _dense_by_store_key(
         worker_cfg.get("store_reno_end_day"), _FAR_PAST,
     )
-
-    # ------------------------------------------------------------
-    # Store-product assortment (optional)
-    # ------------------------------------------------------------
-    store_to_product_rows = None
-
-    # The coordinator expands the compact subcat matrix whenever assortment is
-    # enabled with a subcategory key and store types (_prebuild_shared_structures
-    # publishes it under exactly that condition), so the worker only resolves and
-    # expands — it never rebuilds from scratch. Absent matrix means no assortment.
-    _assort_matrix_desc = worker_cfg.get("_assortment_subcat_matrix")
-    _assort_subcats_desc = worker_cfg.get("_assortment_unique_subcats")
-    if _assort_matrix_desc is not None and _assort_subcats_desc is not None:
-        _subcat_matrix = resolve_array(_assort_matrix_desc)
-        _unique_subcats = resolve_array(_assort_subcats_desc)
-        product_subcat_key_arr = worker_cfg.get("product_subcat_key")
-        if product_subcat_key_arr is not None:
-            product_subcat_key_arr = np.asarray(product_subcat_key_arr, dtype=np.int32)
-            store_to_product_rows = _expand_store_assortment_from_matrix(
-                store_keys=store_keys,
-                unique_subcats=_unique_subcats,
-                subcat_matrix=_subcat_matrix,
-                product_subcat_key=product_subcat_key_arr,
-                n_products=len(product_np),
-            )
 
     # ------------------------------------------------------------
     # Filter employee assignment rows to sales-eligible roles
@@ -1122,11 +832,6 @@ def init_sales_worker(worker_cfg: SalesWorkerCfg) -> None:
         ):
             raise SalesError("Customer SCD2 grids must share a pool-aligned shape")
 
-    # The legacy rotating-winner path is retained only for config compatibility.
-    # Unified hierarchical temporal mix is the sole production owner of brand
-    # movement, so no second brand probability layer is bound.
-    brand_prob_by_month = None
-
     store_to_geo_arr = dense_map(store_to_geo) if isinstance(store_to_geo, Mapping) else None
     geo_to_currency_arr = dense_map(geo_to_currency) if isinstance(geo_to_currency, Mapping) else None
 
@@ -1159,9 +864,6 @@ def init_sales_worker(worker_cfg: SalesWorkerCfg) -> None:
     bind_globals(
         {
             "product_np": product_np,
-            "brand_to_row_idx": brand_to_row_idx,
-            "product_brand_key": product_brand_key,
-            "brand_prob_by_month": brand_prob_by_month,
             "product_category_id_by_pool": product_category_id_by_pool,
             "product_brand_id_by_pool": product_brand_id_by_pool,
             "product_color_id_by_pool": product_color_id_by_pool,
@@ -1207,6 +909,7 @@ def init_sales_worker(worker_cfg: SalesWorkerCfg) -> None:
             # clamps OrderDate backward inside a customer's churn day.
             "customer_last_eff_end_by_key": worker_cfg.get("customer_last_eff_end_by_key"),
             "customer_loyalty_tier_by_key": worker_cfg.get("customer_loyalty_tier_by_key"),
+            "customer_end_day_by_any_key": worker_cfg.get("customer_end_day_by_any_key"),
             "customer_income_score_by_key": customer_income_score_by_key,
             "customer_is_organization_by_key": customer_is_organization_by_key,
             "customer_org_scale_score_by_key": customer_org_scale_score_by_key,
@@ -1267,27 +970,27 @@ def init_sales_worker(worker_cfg: SalesWorkerCfg) -> None:
             "wishlists_enabled": bool(worker_cfg.get("wishlists_enabled", False)),
             "complaints_enabled": bool(worker_cfg.get("complaints_enabled", False)),
 
-            "store_to_product_rows": store_to_product_rows,
+            # What people buy and where they shop (prep/shopping.py)
+            **{name: worker_cfg.get(name) for name in _SHOPPING_FIELDS},
+            "digital_access_shares": worker_cfg.get("digital_access_shares") or (1.0, 1.0),
 
-            # Product profile attributes for weighted sampling
+            # Product profile attributes
             "product_popularity": worker_cfg.get("product_popularity"),
             "product_seasonality": worker_cfg.get("product_seasonality"),
             "product_return_risk_by_key": worker_cfg.get("product_return_risk_by_key"),
+            "product_is_download_by_key": worker_cfg.get("product_is_download_by_key"),
             "product_defect_risk_by_key": worker_cfg.get("product_defect_risk_by_key"),
-            "product_price_score": worker_cfg.get("product_price_score"),
             "product_category_key": worker_cfg.get("product_category_key"),
-            # Per-product SubcategoryKey for basket-theme correlation.
-            "product_subcat_key": worker_cfg.get("product_subcat_key"),
 
             # Column correlation data
             "customer_geo_key": worker_cfg.get("customer_geo_key"),
             "geo_to_country_id": worker_cfg.get("geo_to_country_id"),
             "store_to_country_id": worker_cfg.get("store_to_country_id"),
-            "country_to_store_keys": worker_cfg.get("country_to_store_keys"),
             "store_channel_keys": worker_cfg.get("store_channel_keys"),
             "channel_prob_by_store": worker_cfg.get("channel_prob_by_store"),
             "product_channel_eligible": worker_cfg.get("product_channel_eligible"),
             "promo_channel_group": worker_cfg.get("promo_channel_group"),
+            "promo_country_id": worker_cfg.get("promo_country_id"),
             "channel_fulfillment_days": worker_cfg.get("channel_fulfillment_days"),
             "_channel_to_elig_group": worker_cfg.get("_channel_to_elig_group"),
 

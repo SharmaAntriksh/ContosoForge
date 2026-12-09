@@ -266,6 +266,9 @@ def generate_wishlist_items(
 
             # --- Conversion: pick from actual purchases ---
             if has_purch and _conv_rolls[pos] < conversion_rate:
+                # Added up to pre_browse_days before the purchase, but never
+                # before the window opens: a purchase soon after the account
+                # opened gets a shorter lead, spread over the days available.
                 avail = [
                     (product_idx, purchase_ns)
                     for product_idx, purchase_ns in purch_list
@@ -278,24 +281,15 @@ def generate_wishlist_items(
                     product_idx, purchase_ns = avail[
                         min(int(r * len(avail)), len(avail) - 1)
                     ]
-                    date_lo = max(
-                        int(earliest_ns[i]),
-                        purchase_ns - int(pre_browse_days) * NS_PER_DAY,
+                    room_days = min(
+                        int(pre_browse_days),
+                        (purchase_ns - int(earliest_ns[i])) // NS_PER_DAY,
                     )
-                    date_hi = min(int(latest_ns[i]), purchase_ns)
-                    if date_hi >= date_lo:
-                        span_days = max(
-                            1,
-                            (date_hi - date_lo) // NS_PER_DAY + 1,
-                        )
-                        date_offset = min(
-                            int(_date_rands[pos] * span_days),
-                            span_days - 1,
-                        )
-                        out_date_ns[pos] = date_lo + date_offset * NS_PER_DAY
-                        out_prod_idx[pos] = product_idx
-                        chosen_set.add(product_idx)
-                        picked = True
+                    lead_ns = int(_date_rands[pos] * (room_days + 1)) * NS_PER_DAY
+                    out_date_ns[pos] = min(int(latest_ns[i]), purchase_ns - lead_ns)
+                    out_prod_idx[pos] = product_idx
+                    chosen_set.add(product_idx)
+                    picked = True
 
             # --- Affinity: pick from same subcategory ---
             if not picked and j > 0 and _aff_rolls[pos] < affinity_strength:

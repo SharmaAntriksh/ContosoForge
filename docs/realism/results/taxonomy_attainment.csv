@@ -1,14 +1,14 @@
 name,model,seed,overrides,categories_meeting_gm,categories_with_sales,clearance_flagged_share,over_cap_share_min,over_cap_share_min_category,over_cap_share_max,over_cap_share_max_category,subcategories,return_threshold_exceeded,return_threshold_exceeded_year_min,return_threshold_exceeded_year_max,assortment_target_met,coverage_over_target_dec_2021,coverage_stocked_dec_2021,coverage_over_target_dec_2022,coverage_stocked_dec_2022,coverage_over_target_dec_2023,coverage_stocked_dec_2023,coverage_over_target_dec_2024,coverage_stocked_dec_2024,coverage_over_target_dec_2025,coverage_stocked_dec_2025,secs
-T01,current,1,"{""defaults.seed"": 1}",9,16,0.06502890173410404,0.0,Clothing & Apparel,0.0811038550663577,Automotive,85,11,14,19,40,39,85,73,84,58,85,9,85,10,84,19.0
-T02,current,2,"{""defaults.seed"": 2}",10,16,0.06332107199159222,0.0,Clothing & Apparel,0.09135191556809835,Food & Beverage,85,12,10,20,44,41,85,76,85,58,85,14,84,9,84,19.2
-T03,current,3,"{""defaults.seed"": 3}",10,16,0.06200735680504467,0.0,Clothing & Apparel,0.06102049513773197,Food & Beverage,85,11,9,16,42,38,85,79,84,60,85,13,85,15,85,18.5
-T04,current,4,"{""defaults.seed"": 4}",10,16,0.0663426169206516,0.0,Clothing & Apparel,0.10054464950432977,Food & Beverage,85,9,9,18,47,42,85,82,85,61,85,20,85,14,85,19.1
-T05,current,5,"{""defaults.seed"": 5}",11,16,0.06463478717813978,0.0,Clothing & Apparel,0.06157701947175631,Food & Beverage,85,13,11,17,44,42,85,75,85,54,85,20,85,15,83,19.5
-T06,current,6,"{""defaults.seed"": 6}",9,16,0.06542301629006832,0.0,Clothing & Apparel,0.10604369319087865,Food & Beverage,85,12,11,15,43,45,85,78,85,58,84,19,84,10,85,18.6
-T07,current,7,"{""defaults.seed"": 7}",8,16,0.0663426169206516,0.0,Clothing & Apparel,0.09928438330095547,Computers,85,8,8,17,41,42,85,78,85,64,85,22,85,9,85,19.7
-T08,current,8,"{""defaults.seed"": 8}",9,16,0.0651602732527588,0.0,Clothing & Apparel,0.04916781187967629,Food & Beverage,85,10,11,17,44,37,85,79,85,57,85,15,84,8,84,19.0
-T09,current,9,"{""defaults.seed"": 9}",7,16,0.06594850236468734,0.0,Clothing & Apparel,0.112274302389203,Food & Beverage,85,9,11,17,44,33,84,76,85,54,85,15,85,10,85,18.8
-T10,current,10,"{""defaults.seed"": 10}",14,16,0.06607987388334209,0.0,Clothing & Apparel,0.0770890691271672,Food & Beverage,85,11,12,19,46,43,85,82,85,66,84,22,85,14,84,18.6
-T11,current,11,"{""defaults.seed"": 11}",10,16,0.059248554913294796,0.0,Clothing & Apparel,0.07050375772006846,Food & Beverage,85,10,13,21,43,45,85,80,85,58,84,17,85,15,85,19.4
-T12,current,12,"{""defaults.seed"": 12}",12,16,0.0637151865475565,0.0,Clothing & Apparel,0.046611917351033115,Food & Beverage,85,12,11,18,42,40,85,81,85,58,84,20,85,9,85,18.9
-T42,current,42,"{""defaults.seed"": 42}",6,16,0.06450341565948503,0.0,Clothing & Apparel,0.1184175668913549,Office & Stationery,85,9,11,16,41,40,85,74,84,64,84,15,84,13,85,18.9
+T01,current,1,"{""defaults.seed"": 1}",10,16,0.32288236069029114,0.0,Clothing & Apparel,0.08325548756777051,Food & Beverage,85,32,29,34,38,51,73,45,73,40,72,43,77,38,74,18.7
+T02,current,2,"{""defaults.seed"": 2}",9,16,0.32855828623997896,0.0,Clothing & Apparel,0.06397547990468344,Food & Beverage,85,28,25,32,38,50,73,45,76,38,73,34,75,36,76,18.7
+T03,current,3,"{""defaults.seed"": 3}",6,16,0.3314909856560074,0.0,Clothing & Apparel,0.10673302004681698,Food & Beverage,85,30,27,34,40,50,73,43,75,44,77,34,76,35,76,18.5
+T04,current,4,"{""defaults.seed"": 4}",9,16,0.31970015781167804,0.0028626142577932207,Clothing & Apparel,0.1113355749588734,Food & Beverage,85,27,26,32,42,47,71,45,75,43,77,35,75,29,73,20.9
+T05,current,5,"{""defaults.seed"": 5}",4,16,0.32369182224559556,0.0,Clothing & Apparel,0.1284297714538351,Food & Beverage,85,31,26,34,42,48,73,44,74,40,73,38,75,34,77,20.4
+T06,current,6,"{""defaults.seed"": 6}",9,16,0.3246514075243357,0.0,Clothing & Apparel,0.09176389122997235,Food & Beverage,85,30,24,32,39,45,72,46,75,46,79,39,75,35,76,21.5
+T07,current,7,"{""defaults.seed"": 7}",6,16,0.3210623192216671,0.0,Clothing & Apparel,0.09836521834350034,Food & Beverage,85,29,27,32,37,48,73,44,72,37,74,40,76,35,73,20.9
+T08,current,8,"{""defaults.seed"": 8}",10,16,0.330919146694759,0.0,Clothing & Apparel,0.0835580589024536,Food & Beverage,85,26,24,29,38,47,72,47,78,41,75,39,75,32,75,20.4
+T09,current,9,"{""defaults.seed"": 9}",7,16,0.3275884752006315,0.0009977672341613174,Clothing & Apparel,0.10598039215686275,Food & Beverage,85,29,25,34,42,50,73,47,74,42,74,42,74,38,75,20.6
+T10,current,10,"{""defaults.seed"": 10}",8,16,0.3210055277704659,0.0,Clothing & Apparel,0.06039001511095567,Food & Beverage,85,29,24,34,43,50,73,45,75,40,73,39,76,33,75,20.8
+T11,current,11,"{""defaults.seed"": 11}",11,16,0.3181937862032649,2.5902206220414823e-05,Clothing & Apparel,0.06020213724150105,Food & Beverage,85,27,26,36,41,49,72,49,76,39,72,42,75,42,76,21.1
+T12,current,12,"{""defaults.seed"": 12}",8,16,0.3242141260028936,0.0,Clothing & Apparel,0.09075679056468906,Food & Beverage,85,28,25,31,38,49,71,52,79,41,75,36,73,37,76,21.2
+T42,current,42,"{""defaults.seed"": 42}",6,16,0.3213157894736842,0.0,Clothing & Apparel,0.06770120661773853,Food & Beverage,85,26,26,33,38,48,71,49,79,42,73,44,80,39,76,20.8

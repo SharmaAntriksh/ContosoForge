@@ -6,6 +6,7 @@ from typing import Any, Dict, Optional, Sequence
 import numpy as np
 import pandas as pd
 
+from src.defaults import SUPPLIER_SECTOR_WEIGHTS
 from src.exceptions import DimensionError
 from src.utils.config_helpers import as_dict as _as_dict, int_or as _int_or, bool_or as _bool_or
 from src.utils.config_precedence import resolve_seed
@@ -47,13 +48,9 @@ _NOUN = np.array(
     dtype=object,
 )
 
-_SECTOR = np.array(
-    [
-        "Foods", "Beverages", "Home", "Electronics", "Apparel", "Beauty", "Pharma",
-        "Stationery", "Toys", "Sports", "Furniture", "Kitchen", "Garden", "Personal Care",
-    ],
-    dtype=object,
-)
+# Products are matched to suppliers through the sector in the supplier's name.
+_SECTOR = np.array(list(SUPPLIER_SECTOR_WEIGHTS), dtype=object)
+_SECTOR_P = np.array(list(SUPPLIER_SECTOR_WEIGHTS.values()), dtype=float)
 
 _SUFFIX = np.array(
     ["Ltd", "Pvt Ltd", "Inc", "LLC", "GmbH", "S.A.", "Co.", "Group"],
@@ -102,7 +99,7 @@ def generate_suppliers_table(
     # Deterministic-ish name composition using RNG
     adj = rng.choice(_ADJ, size=num_suppliers, replace=True)
     noun = rng.choice(_NOUN, size=num_suppliers, replace=True)
-    sector = rng.choice(_SECTOR, size=num_suppliers, replace=True)
+    sector = rng.choice(_SECTOR, size=num_suppliers, replace=True, p=_SECTOR_P)
     suffix = rng.choice(_SUFFIX, size=num_suppliers, replace=True)
 
     # Slightly bias private label naming to look distinct
@@ -152,6 +149,10 @@ def generate_suppliers_table(
 # Pipeline entrypoint
 # ---------------------------------------------------------
 
+# Raise when the generated table changes for the same settings.
+SUPPLIERS_SCHEMA_VERSION = 2  # v2: sectors match the catalog
+
+
 def run_suppliers(cfg: Dict[str, Any], parquet_folder: Path) -> None:
     """
     Pipeline wrapper for suppliers dimension generation.
@@ -193,7 +194,7 @@ def run_suppliers(cfg: Dict[str, Any], parquet_folder: Path) -> None:
     # Make seed explicit even if supplied via override/defaults
     version_cfg["seed"] = int(seed)
 
-    version_cfg["schema_version"] = 1
+    version_cfg["schema_version"] = SUPPLIERS_SCHEMA_VERSION
     if include_unassigned:
         version_cfg["include_unassigned"] = True
     version_cfg["_sig"] = {

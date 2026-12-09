@@ -15,15 +15,15 @@ from src.facts.complaints.runner import (
     _ComplaintsCfg,
     _read_cfg,
     _SEVERITY_VALUES,
-    _SEVERITY_WEIGHTS,
-    _SEVERITY_CDF,
+    _SEVERITY_CDF_BY_TYPE,
     _CHANNEL_VALUES,
-    _CHANNEL_WEIGHTS,
-    _CHANNEL_CDF,
+    _CHANNEL_CDF_PHYSICAL,
+    _CHANNEL_CDF_REMOTE,
+    _CHANNEL_CDF_GENERAL,
     _STATUS_VALUES,
     _RESOLUTION_TYPES,
-    _RESOLUTION_WEIGHTS,
-    _RESOLUTION_CDF,
+    _RESOLUTION_CDF_BY_TYPE,
+    _TYPE_NAMES,
     _ORDER_TYPES_FLAT,
     _GENERAL_TYPES_FLAT,
     _COMPLAINT_TYPES_ORDER,
@@ -162,23 +162,16 @@ class TestMicroAggregateComplaints:
 
 
 class TestComplaintsConstants:
-    def test_severity_weights_sum(self):
-        assert _SEVERITY_WEIGHTS.sum() == pytest.approx(1.0)
+    def test_cdfs_end_at_one(self):
+        for cdf in (_SEVERITY_CDF_BY_TYPE, _RESOLUTION_CDF_BY_TYPE):
+            np.testing.assert_allclose(cdf[:, -1], 1.0)
+        for cdf in (_CHANNEL_CDF_PHYSICAL, _CHANNEL_CDF_REMOTE, _CHANNEL_CDF_GENERAL):
+            assert cdf[-1] == pytest.approx(1.0)
 
-    def test_severity_cdf_normalized(self):
-        assert _SEVERITY_CDF[-1] == pytest.approx(1.0)
-
-    def test_channel_weights_sum(self):
-        assert _CHANNEL_WEIGHTS.sum() == pytest.approx(1.0)
-
-    def test_channel_cdf_normalized(self):
-        assert _CHANNEL_CDF[-1] == pytest.approx(1.0)
-
-    def test_resolution_weights_sum(self):
-        assert _RESOLUTION_WEIGHTS.sum() == pytest.approx(1.0)
-
-    def test_resolution_cdf_normalized(self):
-        assert _RESOLUTION_CDF[-1] == pytest.approx(1.0)
+    def test_every_type_has_its_own_tables(self):
+        all_types = set(_COMPLAINT_TYPES_ORDER) | set(_COMPLAINT_TYPES_GENERAL)
+        assert set(_TYPE_NAMES) == all_types
+        assert len(_SEVERITY_CDF_BY_TYPE) == len(_RESOLUTION_CDF_BY_TYPE) == len(_TYPE_NAMES)
 
     def test_status_values(self):
         assert set(_STATUS_VALUES) == {"Resolved", "Closed", "Open", "Escalated"}
@@ -500,9 +493,11 @@ class TestGenerateRowsBatch:
             cfg=_ComplaintsCfg(resolution_rate=1.0, escalation_rate=0.0),
         )
 
-        # All resolved → all should have resolution types
+        # Every resolved complaint has a resolution type.
         valid_res_types = set(_RESOLUTION_TYPES)
-        for rt in result["res_type"]:
+        resolved = result["res_date_ns"] != -1
+        assert resolved.any()
+        for rt in result["res_type"][resolved]:
             assert rt in valid_res_types
 
     def test_unresolved_have_no_resolution(self):
@@ -514,11 +509,11 @@ class TestGenerateRowsBatch:
             complaints_per=np.array([20], dtype=np.int32),
             cust_orders={},
             g_start_ns=0,
-            g_end_ns=365 * self.NS_PER_DAY,
+            g_end_ns=30 * self.NS_PER_DAY,
             cfg=_ComplaintsCfg(resolution_rate=0.0, escalation_rate=0.5),
         )
 
-        # None resolved → all res_type should be None, res_date should be -1
+        # Slow complaints take longer than the 30 days of data: none resolved → all res_type should be None, res_date should be -1
         assert all(rt is None for rt in result["res_type"])
         assert np.all(result["res_date_ns"] == -1)
         assert np.all(result["resp_days"] == -1)
@@ -621,3 +616,130 @@ class TestArraysToTable:
 
         keys = table.column("ComplaintKey").to_pylist()
         assert keys == [11, 12, 13, 14]
+
+
+# ===================================================================
+# Realistic complaint details (review part 10)
+# ===================================================================
+
+
+class TestComplaintRealism:
+    DAY = 86_400_000_000_000
+
+    def _orders(self, late: bool, physical: bool = False, n: int = 4):
+        day = self.DAY
+        order = np.full(n, 10 * day, dtype=np.int64)
+        delivery = order + 5 * day
+        due = delivery - (2 * day if late else -2 * day)
+        return (
+            np.arange(1, n + 1, dtype=np.int64), np.ones(n, dtype=np.int64),
+            order, delivery, due, np.full(n, physical),
+        )
+
+    def _run(self, cust_orders, n=4000, **cfg):
+        return _generate_rows_batch(
+            np.random.default_rng(7),
+            complainer_keys=np.array(sorted(cust_orders) or [1], dtype=np.int64),
+            complaints_per=np.full(max(len(cust_orders), 1), n, dtype=np.int32),
+            cust_orders=cust_orders,
+            g_start_ns=0,
+            g_end_ns=720 * self.DAY,
+            cfg=_ComplaintsCfg(**cfg),
+        )
+
+    def test_late_delivery_only_about_late_lines(self):
+        # Customer 1 has one late line among on-time ones; customer 2 none.
+        late = list(self._orders(late=False))
+        late[4] = late[4].copy()
+        late[4][2] = late[3][2] - self.DAY
+        res = self._run({1: tuple(late), 2: self._orders(late=False)})
+        is_late = (res["type"] == "Late Delivery") & (res["so"] >= 0)
+        assert is_late.any()
+        assert set(res["ckey"][is_late]) == {1}
+        assert set(res["so"][is_late]) == {3}
+
+    def test_severity_depends_on_type(self):
+        res = self._run({})
+        share_critical = {
+            t: np.mean(res["severity"][res["type"] == t] == "Critical")
+            for t in set(res["type"])
+        }
+        assert max(share_critical.values()) - min(share_critical.values()) > 0.05
+
+    def test_channel_follows_order_channel(self):
+        store = self._run({1: self._orders(late=False, physical=True)})
+        online = self._run({1: self._orders(late=False, physical=False)})
+        def in_store(r):
+            return np.mean(r["channel"][r["so"] >= 0] == "In-Store")
+        assert in_store(store) > in_store(online) + 0.2
+
+    def test_only_recent_complaints_stay_open(self):
+        res = self._run({}, resolution_rate=0.9, max_response_days=30)
+        open_ = res["res_date_ns"] == -1
+        assert open_.any()
+        age_days = (720 * self.DAY - res["date_ns"][open_]) // self.DAY
+        assert age_days.max() <= 30 * 6
+        assert set(res["status"][open_]) <= {"Open", "Escalated"}
+        assert set(res["status"][~open_]) <= {"Resolved", "Closed"}
+
+    def test_complaints_of_a_customer_who_left_are_settled(self):
+        # The customer leaves 20 days before the end: even the slow
+        # complaints are settled by their last day, none stay open.
+        day = self.DAY
+        res = _generate_rows_batch(
+            np.random.default_rng(7),
+            complainer_keys=np.array([1], dtype=np.int64),
+            complaints_per=np.array([2000], dtype=np.int32),
+            cust_orders={},
+            customer_bounds={1: (0, 700 * day)},
+            g_start_ns=0,
+            g_end_ns=720 * day,
+            cfg=_ComplaintsCfg(resolution_rate=0.5, max_response_days=30),
+        )
+        assert (res["res_date_ns"] >= 0).all()
+        assert (res["res_date_ns"] <= 700 * day).all()
+        assert set(res["status"]) <= {"Resolved", "Closed"}
+        days = (res["res_date_ns"] - res["date_ns"]) // day
+        assert (days == res["resp_days"]).all()
+
+
+class TestCustomerVersions:
+    def test_person_and_dated_version(self):
+        import pandas as pd
+        from src.facts.shared.customer_versions import build_customer_versions
+
+        df = pd.DataFrame({
+            "CustomerKey": [10, 11, 12, 20],
+            "CustomerID": [1, 1, 1, 2],
+            "EffectiveStartDate": pd.to_datetime(
+                ["2020-01-01", "2021-01-01", "2022-01-01", "2020-01-01"]
+            ),
+            "IsCurrent": [0, 0, 1, 1],
+        })
+        v = build_customer_versions(df)
+        assert v.has_history
+        np.testing.assert_array_equal(v.to_person(np.array([10, 11, 12, 20, 99])), [12, 12, 12, 20, 99])
+        dates = pd.to_datetime(["2019-06-01", "2021-06-01", "2023-01-01", "2021-06-01"])
+        out = v.version_on(np.array([12, 12, 12, 20]), dates.to_numpy().astype("datetime64[ns]").view(np.int64))
+        np.testing.assert_array_equal(out, [10, 11, 12, 20])
+
+    def test_versions_of_some_persons_give_the_same_dated_version(self):
+        import pandas as pd
+        from src.facts.shared.customer_versions import build_customer_versions
+
+        df = pd.DataFrame({
+            "CustomerKey": [10, 11, 12, 20, 21],
+            "CustomerID": [1, 1, 1, 2, 2],
+            "EffectiveStartDate": pd.to_datetime(
+                ["2020-01-01", "2021-01-01", "2022-01-01", "2020-01-01", "2022-06-01"]
+            ),
+            "IsCurrent": [0, 0, 1, 0, 1],
+        })
+        v = build_customer_versions(df)
+        part = v.for_persons(np.array([12]))
+        # Only the versions of person 12 travel with a wishlist chunk.
+        assert part.version_key.size == 3
+        dates = pd.to_datetime(["2019-06-01", "2021-06-01", "2023-01-01"])
+        ns = dates.to_numpy().astype("datetime64[ns]").view(np.int64)
+        keys = np.array([12, 12, 12])
+        np.testing.assert_array_equal(part.version_on(keys, ns), v.version_on(keys, ns))

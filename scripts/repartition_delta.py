@@ -1,8 +1,11 @@
 """Change the partition layout of Delta Lake tables in a generated dataset.
 
 Reads each table partition-by-partition (streaming) to keep memory low,
-then rewrites with the new layout. Unpartitioned tables (dimensions, etc.)
-are automatically skipped.
+then rewrites with the new layout. The Year and Month columns are always kept
+as columns, so every change can be undone: a fact table made unpartitioned
+with ``--partition-by none`` is found again by its Year column and can be
+partitioned later. Dimension tables are never touched (the Dates dimension
+has a Year column but is not a fact table).
 
 Usage:
     # Demote Year+Month -> Year (fewer, larger files)
@@ -28,7 +31,7 @@ from pathlib import Path
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT_ROOT))
 
-from src.exceptions import PackagingError
+from src.exceptions import PackagingError  # noqa: E402
 
 _PARTITION_PRESETS = {
     "none": [],
@@ -64,14 +67,10 @@ def _find_date_col(schema) -> str | None:
     return None
 
 
-def _ensure_partition_cols(table, target_cols: list[str], current_cols: list[str]):
-    """Add missing Year/Month columns; drop partition cols not in target."""
+def _ensure_partition_cols(table, target_cols: list[str]):
+    """Add missing Year/Month columns; existing ones are kept, never dropped."""
     import pyarrow as pa
     import pyarrow.compute as pc
-
-    cols_to_drop = [c for c in current_cols if c not in target_cols and c in table.column_names]
-    if cols_to_drop:
-        table = table.drop_columns(cols_to_drop)
 
     col_names = set(table.column_names)
     missing = [c for c in target_cols if c not in col_names]
@@ -113,6 +112,27 @@ def _get_partition_values(dt, col: str) -> list:
     return sorted(values)
 
 
+def _column_values(dt, col: str) -> list:
+    """Sorted distinct values of a data column (reads that column only)."""
+    import pyarrow.compute as pc
+    column = dt.to_pyarrow_dataset().to_table(columns=[col]).column(col)
+    return sorted(v for v in pc.unique(column).to_pylist() if v is not None)
+
+
+def _is_repartitionable(table_path: Path, root: Path, dt) -> bool:
+    """Partitioned tables, and unpartitioned fact tables that carry a Year column.
+
+    The full path is checked for a ``dimensions`` folder, so the Dates dimension
+    is left alone also when the folder passed is ``dimensions`` itself.
+    """
+    if _get_partition_cols(dt):
+        return True
+    if "dimensions" in table_path.resolve().parts:
+        return False
+    names = {f.name for f in dt.schema().fields}
+    return "Year" in names
+
+
 def _writer_props(compression: str | None):
     """Build WriterProperties if compression is specified."""
     if not compression:
@@ -126,10 +146,11 @@ def repartition_table(
     target_cols: list[str],
     compression: str | None = None,
 ) -> dict:
-    """Repartition a single Delta table by streaming per-partition.
+    """Repartition a single Delta table by streaming one Year (or partition) at a time.
 
-    Skips unpartitioned tables (returns skipped=True).
+    Returns skipped=True when the table already has the target layout.
     """
+    import pyarrow.compute as pc
     from deltalake import DeltaTable, write_deltalake
 
     dt = DeltaTable(str(table_path))
@@ -147,8 +168,14 @@ def repartition_table(
     if tmp_path.exists():
         shutil.rmtree(tmp_path)
 
-    stream_col = current_cols[0]
-    partition_values = _get_partition_values(dt, stream_col)
+    if current_cols:
+        stream_col = current_cols[0]
+        partition_values = _get_partition_values(dt, stream_col)
+    else:
+        stream_col = "Year"
+        partition_values = _column_values(dt, stream_col)
+    source = dt.to_pyarrow_dataset()
+    source_rows = source.count_rows()
 
     write_kwargs = {"writer_properties": wp}
     if target_cols:
@@ -156,8 +183,8 @@ def repartition_table(
 
     first = True
     for val in partition_values:
-        chunk = dt.to_pyarrow_table(filters=[(stream_col, "=", val)])
-        chunk = _ensure_partition_cols(chunk, target_cols, current_cols)
+        chunk = source.to_table(filter=pc.field(stream_col) == val)
+        chunk = _ensure_partition_cols(chunk, target_cols)
         total_rows += chunk.num_rows
 
         write_deltalake(
@@ -166,6 +193,16 @@ def repartition_table(
             **write_kwargs,
         )
         first = False
+
+    # Rows with an empty Year (or partition value) match no streamed value.
+    # Never swap in a table that lost rows: keep the original as it is.
+    if total_rows != source_rows:
+        if tmp_path.exists():
+            shutil.rmtree(tmp_path)
+        raise PackagingError(
+            f"{table_path.name}: {source_rows - total_rows:,} of {source_rows:,} rows "
+            f"have no {stream_col} value; the table was left unchanged"
+        )
 
     # Swap in the rewritten table without a window where the original is gone:
     # move the original aside, promote the temp, then delete the backup. If the
@@ -222,20 +259,23 @@ def main():
     target_cols = _PARTITION_PRESETS[args.partition_by]
 
     from deltalake import DeltaTable
+    from deltalake.exceptions import DeltaError
 
     all_tables = find_delta_tables(root)
-    # Only process tables that are already partitioned
+    # Partitioned tables, and fact tables left unpartitioned by an earlier
+    # --partition-by none (they keep their Year column).
     tables = []
     for tp in all_tables:
         try:
             dt = DeltaTable(str(tp))
-            if _get_partition_cols(dt):
-                tables.append(tp)
-        except Exception:
-            pass
+        except (DeltaError, OSError) as e:
+            print(f"  Cannot open {tp.relative_to(root)}: {e}")
+            continue
+        if _is_repartitionable(tp, root, dt):
+            tables.append(tp)
 
     if not tables:
-        print(f"No partitioned Delta tables found in {root}")
+        print(f"No partitioned Delta fact tables found in {root}")
         return 0
 
     target_label = ", ".join(target_cols) if target_cols else "none"

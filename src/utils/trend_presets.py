@@ -29,6 +29,10 @@ import copy
 from collections.abc import Mapping
 from typing import Any, Dict, List, Optional
 
+import numpy as np
+import pandas as pd
+
+from src.defaults import PRICE_CHANGE_INTERVALS
 from src.engine.config.config_schema import CustomersDemandConfig, MacroDemandConfig
 from src.exceptions import ConfigError
 from src.utils.config_merge import pydantic_to_explicit_dict, deep_merge
@@ -45,6 +49,11 @@ _SEASONALITY_PRESETS: Dict[str, List[float]] = {
     "retail": [
         0.85, 0.80, 0.90, 0.92, 0.95, 0.98,
         1.00, 0.97, 0.95, 1.05, 1.30, 1.33,
+    ],
+    # Mild retail: a quiet start of the year and a modest year-end peak
+    "mild-retail": [
+        0.93, 0.92, 0.97, 0.97, 0.98, 0.98,
+        0.98, 0.98, 0.96, 1.00, 1.13, 1.20,
     ],
     # Summer-dominant: Jun-Aug peak, winter trough
     "summer-peak": [
@@ -76,8 +85,10 @@ VALID_SEASONALITY_PRESETS = frozenset(_SEASONALITY_PRESETS.keys())
 # ================================================================
 # Each preset is a complete business shape definition:
 #   - macro:     year_level_factors, noise, shocks, seasonality
-#   - lifecycle: acquisition curve, churn, initial customer spread
-#   - customers: participation ratios, discovery, seasonal spikes
+#   - lifecycle: acquisition curve, churn, and the customers who exist when the
+#                data begins (initial_active_customers) with the months before it
+#                in which they joined (initial_spread_months)
+#   - customers: share of customers who may buy in a month and its variation
 #
 # year_level_factors are designed for 10-20 years; shorter/longer date
 # ranges work via the existing "once" mode clamping logic.
@@ -95,15 +106,14 @@ _TREND_PRESETS: Dict[str, Dict[str, Any]] = {
             "values": [1.0, 1.06, 1.12, 1.18, 1.24, 1.28, 1.34, 1.40, 1.48, 1.55,
                         1.63, 1.71, 1.80, 1.89, 1.99, 2.09, 2.19, 2.30, 2.42, 2.54],
         },
-        "monthly_seasonality": "flat",
+        "monthly_seasonality": "mild-retail",
         "noise_std": 0.06,
         "shock_probability": 0.03,
         "shock_impact": [-0.08, 0.05],
         "row_share_of_growth": 0.70,
         "early_month_cap": {"enabled": False},
         "eligible_blend": 0.0,
-        "bootstrap_months": 1,
-        "max_distinct_ratio": 0.70,
+        "max_distinct_ratio": 0.85,
         "min_distinct_customers": 250,
         "lifecycle": {
             "enable_churn": True,
@@ -116,13 +126,10 @@ _TREND_PRESETS: Dict[str, Dict[str, Any]] = {
         },
         "customers": {
             "distinct_ratio": 0.65,
-            "new_customer_share": 0.12,
-            "max_new_fraction_per_month": 0.06,
-            "cycle_amplitude": 0.15,
-            "discovery_shape": 0.0,
-            "participation_noise": 0.10,
+            "cycle_amplitude": 0.06,
+            "participation_noise": 0.04,
             "seasonal_spikes": [
-                {"month": 11, "boost": 0.25},
+                {"month": 11, "boost": 0.13},
                 {"month": 12, "boost": 0.20},
             ],
         },
@@ -140,7 +147,7 @@ _TREND_PRESETS: Dict[str, Dict[str, Any]] = {
             "values": [0.16, 0.20, 0.25, 0.30, 0.37, 0.45, 0.55, 0.67, 0.82, 1.0,
                         1.22, 1.49, 1.82, 2.22, 2.71, 3.31, 4.04, 4.93, 6.02, 7.35],
         },
-        "monthly_seasonality": "flat",
+        "monthly_seasonality": "mild-retail",
         "noise_std": 0.05,
         "shock_probability": 0.06,
         "shock_impact": [-0.05, 0.20],
@@ -151,8 +158,7 @@ _TREND_PRESETS: Dict[str, Dict[str, Any]] = {
             "redistribute_excess": True,
         },
         "eligible_blend": 0.0,
-        "bootstrap_months": 8,
-        "max_distinct_ratio": 0.60,
+        "max_distinct_ratio": 0.70,
         "min_distinct_customers": 150,
         "lifecycle": {
             "enable_churn": True,
@@ -165,16 +171,11 @@ _TREND_PRESETS: Dict[str, Dict[str, Any]] = {
         },
         "customers": {
             "distinct_ratio": 0.50,
-            "new_customer_share": 0.15,
-            "max_new_fraction_per_month": 0.08,
-            "cycle_amplitude": 0.35,
-            "discovery_shape": 0.2,
-            "participation_noise": 0.20,
+            "cycle_amplitude": 0.14,
+            "participation_noise": 0.08,
             "seasonal_spikes": [
-                {"month": 3,  "boost": 0.25},
-                {"month": 7,  "boost": 0.20},
-                {"month": 11, "boost": 0.50},
-                {"month": 12, "boost": 0.40},
+                {"month": 11, "boost": 0.13},
+                {"month": 12, "boost": 0.20},
             ],
         },
     },
@@ -191,7 +192,7 @@ _TREND_PRESETS: Dict[str, Dict[str, Any]] = {
             "values": [1.0, 1.15, 1.35, 1.80, 2.00, 1.85, 2.10, 2.40, 2.30, 2.70,
                         2.55, 2.85, 3.10, 2.95, 3.25, 3.50, 3.35, 3.65, 3.90, 3.80],
         },
-        "monthly_seasonality": "flat",
+        "monthly_seasonality": "mild-retail",
         "noise_std": 0.06,
         "shock_probability": 0.08,
         "shock_impact": [-0.15, 0.20],
@@ -202,8 +203,7 @@ _TREND_PRESETS: Dict[str, Dict[str, Any]] = {
             "redistribute_excess": True,
         },
         "eligible_blend": 0.0,
-        "bootstrap_months": 6,
-        "max_distinct_ratio": 0.65,
+        "max_distinct_ratio": 0.80,
         "min_distinct_customers": 200,
         "lifecycle": {
             "enable_churn": True,
@@ -216,17 +216,11 @@ _TREND_PRESETS: Dict[str, Dict[str, Any]] = {
         },
         "customers": {
             "distinct_ratio": 0.55,
-            "new_customer_share": 0.08,
-            "max_new_fraction_per_month": 0.05,
-            "cycle_amplitude": 0.40,
-            "discovery_shape": 0.0,
-            "participation_noise": 0.25,
+            "cycle_amplitude": 0.16,
+            "participation_noise": 0.10,
             "seasonal_spikes": [
-                {"month": 3,  "boost": 0.30},
-                {"month": 7,  "boost": 0.25},
-                {"month": 9,  "boost": 0.20},
-                {"month": 11, "boost": 0.65},
-                {"month": 12, "boost": 0.45},
+                {"month": 11, "boost": 0.13},
+                {"month": 12, "boost": 0.20},
             ],
         },
     },
@@ -242,7 +236,7 @@ _TREND_PRESETS: Dict[str, Dict[str, Any]] = {
             "values": [1.0, 1.15, 1.40, 2.00, 3.20, 4.80, 5.50, 6.00, 6.30, 6.80,
                         7.50, 8.30, 9.20, 10.2, 11.3, 12.5, 13.8, 15.3, 17.0, 18.8],
         },
-        "monthly_seasonality": "flat",
+        "monthly_seasonality": "mild-retail",
         "noise_std": 0.07,
         "shock_probability": 0.10,
         "shock_impact": [-0.15, 0.25],
@@ -253,8 +247,7 @@ _TREND_PRESETS: Dict[str, Dict[str, Any]] = {
             "redistribute_excess": True,
         },
         "eligible_blend": 0.0,
-        "bootstrap_months": 8,
-        "max_distinct_ratio": 0.55,
+        "max_distinct_ratio": 0.65,
         "min_distinct_customers": 150,
         "lifecycle": {
             "enable_churn": True,
@@ -267,17 +260,11 @@ _TREND_PRESETS: Dict[str, Dict[str, Any]] = {
         },
         "customers": {
             "distinct_ratio": 0.45,
-            "new_customer_share": 0.15,
-            "max_new_fraction_per_month": 0.08,
-            "cycle_amplitude": 0.50,
-            "discovery_shape": 0.3,
-            "participation_noise": 0.30,
+            "cycle_amplitude": 0.20,
+            "participation_noise": 0.12,
             "seasonal_spikes": [
-                {"month": 3,  "boost": 0.40},
-                {"month": 7,  "boost": 0.35},
-                {"month": 9,  "boost": 0.30},
-                {"month": 11, "boost": 0.80},
-                {"month": 12, "boost": 0.60},
+                {"month": 11, "boost": 0.13},
+                {"month": 12, "boost": 0.20},
             ],
         },
     },
@@ -295,34 +282,30 @@ _TREND_PRESETS: Dict[str, Dict[str, Any]] = {
             "values": [1.0, 0.82, 0.67, 0.55, 0.45, 0.37, 0.30, 0.25, 0.20, 0.16,
                         0.13, 0.11, 0.09, 0.07, 0.06, 0.05, 0.04, 0.03, 0.025, 0.02],
         },
-        "monthly_seasonality": "flat",
+        "monthly_seasonality": "mild-retail",
         "noise_std": 0.05,
         "shock_probability": 0.06,
         "shock_impact": [-0.20, 0.05],
         "row_share_of_growth": 1.0,
         "early_month_cap": {"enabled": False},
         "eligible_blend": 0.0,
-        "bootstrap_months": 3,
-        "max_distinct_ratio": 0.75,
+        "max_distinct_ratio": 0.80,
         "min_distinct_customers": 200,
         "lifecycle": {
             "enable_churn": True,
             "base_monthly_churn": 0.045,
             "min_tenure_months": 6,
             "initial_active_customers": 0.90,
-            "initial_spread_months": 0,
+            "initial_spread_months": 60,
             "acquisition_curve": "logistic",
             "acquisition_params": {"midpoint": 0.70, "steepness": 3.0},
         },
         "customers": {
             "distinct_ratio": 0.60,
-            "new_customer_share": 0.03,
-            "max_new_fraction_per_month": 0.02,
-            "cycle_amplitude": 0.20,
-            "discovery_shape": -0.3,
-            "participation_noise": 0.15,
+            "cycle_amplitude": 0.08,
+            "participation_noise": 0.06,
             "seasonal_spikes": [
-                {"month": 11, "boost": 0.30},
+                {"month": 11, "boost": 0.13},
                 {"month": 12, "boost": 0.20},
             ],
         },
@@ -338,7 +321,7 @@ _TREND_PRESETS: Dict[str, Dict[str, Any]] = {
             "mode": "repeat",
             "values": [1.0, 1.80, 3.50, 4.50, 2.50, 1.20, 0.65, 0.45, 0.35, 0.30],
         },
-        "monthly_seasonality": "flat",
+        "monthly_seasonality": "mild-retail",
         "noise_std": 0.08,
         "shock_probability": 0.12,
         "shock_impact": [-0.25, 0.30],
@@ -349,8 +332,7 @@ _TREND_PRESETS: Dict[str, Dict[str, Any]] = {
             "redistribute_excess": True,
         },
         "eligible_blend": 0.0,
-        "bootstrap_months": 6,
-        "max_distinct_ratio": 0.60,
+        "max_distinct_ratio": 0.75,
         "min_distinct_customers": 200,
         "lifecycle": {
             "enable_churn": True,
@@ -363,14 +345,11 @@ _TREND_PRESETS: Dict[str, Dict[str, Any]] = {
         },
         "customers": {
             "distinct_ratio": 0.50,
-            "new_customer_share": 0.12,
-            "max_new_fraction_per_month": 0.07,
-            "cycle_amplitude": 0.45,
-            "discovery_shape": 0.0,
-            "participation_noise": 0.25,
+            "cycle_amplitude": 0.18,
+            "participation_noise": 0.10,
             "seasonal_spikes": [
-                {"month": 11, "boost": 0.40},
-                {"month": 12, "boost": 0.30},
+                {"month": 11, "boost": 0.13},
+                {"month": 12, "boost": 0.20},
             ],
         },
     },
@@ -386,15 +365,14 @@ _TREND_PRESETS: Dict[str, Dict[str, Any]] = {
             "mode": "repeat",
             "values": [1.0, 0.72, 0.52, 0.65, 0.85, 0.80, 0.73, 0.66, 0.60, 0.55],
         },
-        "monthly_seasonality": "flat",
+        "monthly_seasonality": "mild-retail",
         "noise_std": 0.06,
         "shock_probability": 0.08,
         "shock_impact": [-0.18, 0.10],
         "row_share_of_growth": 1.0,
         "early_month_cap": {"enabled": False},
         "eligible_blend": 0.0,
-        "bootstrap_months": 3,
-        "max_distinct_ratio": 0.70,
+        "max_distinct_ratio": 0.80,
         "min_distinct_customers": 250,
         "lifecycle": {
             "enable_churn": True,
@@ -407,13 +385,10 @@ _TREND_PRESETS: Dict[str, Dict[str, Any]] = {
         },
         "customers": {
             "distinct_ratio": 0.60,
-            "new_customer_share": 0.06,
-            "max_new_fraction_per_month": 0.04,
-            "cycle_amplitude": 0.25,
-            "discovery_shape": 0.0,
-            "participation_noise": 0.15,
+            "cycle_amplitude": 0.10,
+            "participation_noise": 0.06,
             "seasonal_spikes": [
-                {"month": 11, "boost": 0.25},
+                {"month": 11, "boost": 0.13},
                 {"month": 12, "boost": 0.20},
             ],
         },
@@ -423,6 +398,7 @@ _TREND_PRESETS: Dict[str, Dict[str, Any]] = {
     # seasonal-dominant — Nearly flat trend, strong seasonal swings.
     #                     THIS is the only preset where seasonality
     #                     IS the story. ~2x peak-to-trough ratio.
+    #                     The factors are revenue (see _REVENUE_TRENDS).
     # ------------------------------------------------------------------
     "seasonal-dominant": {
         "base_level": 1.0,
@@ -431,20 +407,18 @@ _TREND_PRESETS: Dict[str, Dict[str, Any]] = {
             "mode": "repeat",
             "values": [1.0, 1.08, 0.92, 1.12, 0.96, 0.88, 1.05, 0.94, 1.10, 0.98],
         },
-        # Smooth wave peaking in Nov, trough in Feb
-        # Dec wraps gently toward Jan (1.12->0.94) to avoid sharp V-dips
+        # Trough in February, a small summer peak and a high one at year-end
         "monthly_seasonality": [
-            0.94, 0.88, 0.90, 0.93, 0.97, 1.00,
-            1.02, 1.01, 0.98, 1.06, 1.16, 1.12,
+            0.78, 0.72, 0.80, 0.88, 0.95, 1.02,
+            1.06, 1.02, 0.95, 1.10, 1.36, 1.36,
         ],
-        "noise_std": 0.10,
+        "noise_std": 0.05,
         "shock_probability": 0.04,
         "shock_impact": [-0.10, 0.08],
         "row_share_of_growth": 1.0,
         "early_month_cap": {"enabled": False},
         "eligible_blend": 0.0,
-        "bootstrap_months": 3,
-        "max_distinct_ratio": 0.70,
+        "max_distinct_ratio": 0.90,
         "min_distinct_customers": 250,
         "lifecycle": {
             "enable_churn": True,
@@ -456,46 +430,39 @@ _TREND_PRESETS: Dict[str, Dict[str, Any]] = {
             "acquisition_params": {"midpoint": 0.40, "steepness": 4.0},
         },
         "customers": {
-            "distinct_ratio": 0.65,
-            "new_customer_share": 0.08,
-            "max_new_fraction_per_month": 0.05,
-            "cycle_amplitude": 0.30,
-            "discovery_shape": 0.0,
-            "participation_noise": 0.15,
+            "distinct_ratio": 0.58,
+            "cycle_amplitude": 0.12,
+            "participation_noise": 0.06,
             "seasonal_spikes": [
-                {"month": 3,  "boost": 0.20},
-                {"month": 7,  "boost": 0.25},
-                {"month": 11, "boost": 0.55},
-                {"month": 12, "boost": 0.40},
+                {"month": 11, "boost": 0.36},
+                {"month": 12, "boost": 0.36},
             ],
         },
     },
 
     # ------------------------------------------------------------------
-    # plateau — Growth for 4 years, then revenue flatlines.
-    #           Plateau-phase factors DECLINE to offset inflation so
-    #           revenue stays flat rather than drifting up.
+    # plateau — Growth for 4 years, then revenue flatlines: the factors
+    #           are revenue (see _REVENUE_TRENDS).
     # ------------------------------------------------------------------
     "plateau": {
         "base_level": 1.0,
         "yearly_growth": 0.0,
         "year_level_factors": {
-            "mode": "repeat",
-            "values": [1.0, 1.18, 1.40, 1.65, 1.51, 1.37, 1.24, 1.13, 1.03, 0.93],
+            "mode": "once",
+            "values": [1.0, 1.30, 1.60, 1.95, 1.95, 1.95, 1.95, 1.95, 1.95, 1.95],
         },
-        "monthly_seasonality": "flat",
+        "monthly_seasonality": "mild-retail",
         "noise_std": 0.05,
         "shock_probability": 0.05,
         "shock_impact": [-0.12, 0.08],
-        "row_share_of_growth": 0.70,
+        "row_share_of_growth": 1.0,
         "early_month_cap": {
             "enabled": True,
             "max_rows_per_customer": 25,
             "redistribute_excess": True,
         },
         "eligible_blend": 0.0,
-        "bootstrap_months": 6,
-        "max_distinct_ratio": 0.65,
+        "max_distinct_ratio": 0.75,
         "min_distinct_customers": 200,
         "lifecycle": {
             "enable_churn": True,
@@ -508,14 +475,11 @@ _TREND_PRESETS: Dict[str, Dict[str, Any]] = {
         },
         "customers": {
             "distinct_ratio": 0.55,
-            "new_customer_share": 0.08,
-            "max_new_fraction_per_month": 0.05,
-            "cycle_amplitude": 0.25,
-            "discovery_shape": 0.0,
-            "participation_noise": 0.15,
+            "cycle_amplitude": 0.10,
+            "participation_noise": 0.06,
             "seasonal_spikes": [
-                {"month": 11, "boost": 0.30},
-                {"month": 12, "boost": 0.25},
+                {"month": 11, "boost": 0.13},
+                {"month": 12, "boost": 0.20},
             ],
         },
     },
@@ -532,15 +496,14 @@ _TREND_PRESETS: Dict[str, Dict[str, Any]] = {
             "mode": "repeat",
             "values": [1.0, 1.20, 0.70, 1.25, 0.68, 1.15, 0.73, 0.52, 1.05, 0.72],
         },
-        "monthly_seasonality": "flat",
+        "monthly_seasonality": "mild-retail",
         "noise_std": 0.14,
         "shock_probability": 0.15,
         "shock_impact": [-0.30, 0.35],
         "row_share_of_growth": 1.0,
         "early_month_cap": {"enabled": False},
         "eligible_blend": 0.0,
-        "bootstrap_months": 3,
-        "max_distinct_ratio": 0.70,
+        "max_distinct_ratio": 0.85,
         "min_distinct_customers": 250,
         "lifecycle": {
             "enable_churn": True,
@@ -553,14 +516,11 @@ _TREND_PRESETS: Dict[str, Dict[str, Any]] = {
         },
         "customers": {
             "distinct_ratio": 0.60,
-            "new_customer_share": 0.10,
-            "max_new_fraction_per_month": 0.06,
-            "cycle_amplitude": 0.40,
-            "discovery_shape": 0.0,
-            "participation_noise": 0.30,
+            "cycle_amplitude": 0.16,
+            "participation_noise": 0.12,
             "seasonal_spikes": [
-                {"month": 11, "boost": 0.30},
-                {"month": 12, "boost": 0.25},
+                {"month": 11, "boost": 0.13},
+                {"month": 12, "boost": 0.20},
             ],
         },
     },
@@ -576,34 +536,30 @@ _TREND_PRESETS: Dict[str, Dict[str, Any]] = {
             "mode": "repeat",
             "values": [1.0, 0.75, 0.54, 0.60, 0.62, 0.45, 0.33, 0.36, 0.38, 0.39],
         },
-        "monthly_seasonality": "flat",
+        "monthly_seasonality": "mild-retail",
         "noise_std": 0.06,
         "shock_probability": 0.10,
         "shock_impact": [-0.22, 0.12],
         "row_share_of_growth": 1.0,
         "early_month_cap": {"enabled": False},
         "eligible_blend": 0.0,
-        "bootstrap_months": 3,
-        "max_distinct_ratio": 0.70,
+        "max_distinct_ratio": 0.80,
         "min_distinct_customers": 250,
         "lifecycle": {
             "enable_churn": True,
             "base_monthly_churn": 0.030,
             "min_tenure_months": 5,
             "initial_active_customers": 0.85,
-            "initial_spread_months": 0,
+            "initial_spread_months": 60,
             "acquisition_curve": "logistic",
             "acquisition_params": {"midpoint": 0.65, "steepness": 3.0},
         },
         "customers": {
             "distinct_ratio": 0.58,
-            "new_customer_share": 0.04,
-            "max_new_fraction_per_month": 0.03,
-            "cycle_amplitude": 0.20,
-            "discovery_shape": -0.2,
-            "participation_noise": 0.15,
+            "cycle_amplitude": 0.08,
+            "participation_noise": 0.06,
             "seasonal_spikes": [
-                {"month": 11, "boost": 0.25},
+                {"month": 11, "boost": 0.13},
                 {"month": 12, "boost": 0.20},
             ],
         },
@@ -623,7 +579,7 @@ _TREND_PRESETS: Dict[str, Dict[str, Any]] = {
             "values": [0.05, 0.06, 0.08, 0.12, 0.20, 0.35, 0.55, 0.80, 1.10, 1.45,
                         1.85, 2.30, 2.80, 3.35, 3.95, 4.60, 5.30, 6.05, 6.85, 7.70],
         },
-        "monthly_seasonality": "flat",
+        "monthly_seasonality": "mild-retail",
         "noise_std": 0.08,
         "shock_probability": 0.08,
         "shock_impact": [-0.10, 0.25],
@@ -634,8 +590,7 @@ _TREND_PRESETS: Dict[str, Dict[str, Any]] = {
             "redistribute_excess": True,
         },
         "eligible_blend": 0.0,
-        "bootstrap_months": 10,
-        "max_distinct_ratio": 0.50,
+        "max_distinct_ratio": 0.65,
         "min_distinct_customers": 100,
         "lifecycle": {
             "enable_churn": True,
@@ -648,14 +603,11 @@ _TREND_PRESETS: Dict[str, Dict[str, Any]] = {
         },
         "customers": {
             "distinct_ratio": 0.45,
-            "new_customer_share": 0.18,
-            "max_new_fraction_per_month": 0.10,
-            "cycle_amplitude": 0.35,
-            "discovery_shape": 0.3,
-            "participation_noise": 0.25,
+            "cycle_amplitude": 0.14,
+            "participation_noise": 0.10,
             "seasonal_spikes": [
-                {"month": 11, "boost": 0.30},
-                {"month": 12, "boost": 0.25},
+                {"month": 11, "boost": 0.13},
+                {"month": 12, "boost": 0.20},
             ],
         },
     },
@@ -670,8 +622,9 @@ _TREND_PRESETS: Dict[str, Dict[str, Any]] = {
         "base_level": 1.0,
         "yearly_growth": 0.0,
         "year_level_factors": {
-            "mode": "repeat",
-            "values": [1.0, 1.18, 1.38, 1.60, 1.85, 2.12, 2.42, 2.75, 3.10, 3.50],
+            "mode": "once",
+            "values": [1.0, 1.18, 1.38, 1.60, 1.85, 2.12, 2.42, 2.75, 3.10, 3.50,
+                        3.92, 4.36, 4.82, 5.30, 5.80, 6.32, 6.86, 7.42, 8.00, 8.60],
         },
         "monthly_seasonality": "retail",
         "noise_std": 0.05,
@@ -684,8 +637,7 @@ _TREND_PRESETS: Dict[str, Dict[str, Any]] = {
             "redistribute_excess": True,
         },
         "eligible_blend": 0.0,
-        "bootstrap_months": 6,
-        "max_distinct_ratio": 0.65,
+        "max_distinct_ratio": 0.85,
         "min_distinct_customers": 200,
         "lifecycle": {
             "enable_churn": True,
@@ -698,17 +650,11 @@ _TREND_PRESETS: Dict[str, Dict[str, Any]] = {
         },
         "customers": {
             "distinct_ratio": 0.55,
-            "new_customer_share": 0.10,
-            "max_new_fraction_per_month": 0.06,
-            "cycle_amplitude": 0.35,
-            "discovery_shape": 0.0,
-            "participation_noise": 0.20,
+            "cycle_amplitude": 0.14,
+            "participation_noise": 0.08,
             "seasonal_spikes": [
-                {"month": 3,  "boost": 0.25},
-                {"month": 7,  "boost": 0.20},
-                {"month": 9,  "boost": 0.15},
-                {"month": 11, "boost": 0.60},
-                {"month": 12, "boost": 0.45},
+                {"month": 11, "boost": 0.30},
+                {"month": 12, "boost": 0.33},
             ],
         },
     },
@@ -716,53 +662,49 @@ _TREND_PRESETS: Dict[str, Dict[str, Any]] = {
     # ------------------------------------------------------------------
     # slow-decline — Gentle, steady erosion over time. Softer than
     #                "decline" — more like a brand slowly losing relevance
-    #                rather than collapsing. ~10%/yr revenue drop.
+    #                rather than collapsing. ~10%/yr revenue drop: the
+    #                factors are revenue (see _REVENUE_TRENDS).
     # ------------------------------------------------------------------
     "slow-decline": {
         "base_level": 1.0,
         "yearly_growth": 0.0,
         "year_level_factors": {
-            "mode": "repeat",
-            "values": [1.0, 0.91, 0.83, 0.75, 0.68, 0.62, 0.56, 0.51, 0.47, 0.42],
+            "mode": "once",
+            "values": [1.0, 0.90, 0.81, 0.73, 0.66, 0.59, 0.53, 0.48, 0.43, 0.39,
+                        0.35, 0.31, 0.28, 0.25, 0.23, 0.21, 0.19, 0.17, 0.15, 0.14],
         },
-        "monthly_seasonality": "flat",
+        "monthly_seasonality": "mild-retail",
         "noise_std": 0.04,
         "shock_probability": 0.04,
         "shock_impact": [-0.08, 0.06],
         "row_share_of_growth": 1.0,
         "early_month_cap": {"enabled": False},
         "eligible_blend": 0.0,
-        "bootstrap_months": 3,
-        "max_distinct_ratio": 0.70,
+        "max_distinct_ratio": 0.80,
         "min_distinct_customers": 250,
         "lifecycle": {
             "enable_churn": True,
             "base_monthly_churn": 0.030,
             "min_tenure_months": 8,
             "initial_active_customers": 0.92,
-            "initial_spread_months": 0,
+            "initial_spread_months": 60,
             "acquisition_curve": "logistic",
             "acquisition_params": {"midpoint": 0.60, "steepness": 3.0},
         },
         "customers": {
             "distinct_ratio": 0.62,
-            "new_customer_share": 0.05,
-            "max_new_fraction_per_month": 0.03,
-            "cycle_amplitude": 0.18,
-            "discovery_shape": -0.15,
-            "participation_noise": 0.12,
+            "cycle_amplitude": 0.07,
+            "participation_noise": 0.05,
             "seasonal_spikes": [
-                {"month": 11, "boost": 0.25},
-                {"month": 12, "boost": 0.18},
+                {"month": 11, "boost": 0.13},
+                {"month": 12, "boost": 0.20},
             ],
         },
     },
 
     # ------------------------------------------------------------------
-    # stagnation — Truly flat revenue from day one. Factors stay at 1.0
-    #              because inflation naturally offsets the baseline demand
-    #              decay from customer lifecycle churn, producing flat
-    #              revenue. No growth, no decline.
+    # stagnation — Truly flat revenue from day one. No growth, no decline:
+    #              the factors are revenue (see _REVENUE_TRENDS).
     # ------------------------------------------------------------------
     "stagnation": {
         "base_level": 1.0,
@@ -778,24 +720,20 @@ _TREND_PRESETS: Dict[str, Dict[str, Any]] = {
         "row_share_of_growth": 1.0,
         "early_month_cap": {"enabled": False},
         "eligible_blend": 0.0,
-        "bootstrap_months": 3,
-        "max_distinct_ratio": 0.70,
+        "max_distinct_ratio": 0.75,
         "min_distinct_customers": 250,
         "lifecycle": {
             "enable_churn": False,
             "base_monthly_churn": 0.0,
             "min_tenure_months": 0,
             "initial_active_customers": 1.0,
-            "initial_spread_months": 0,
+            "initial_spread_months": 60,
             "acquisition_curve": "logistic",
             "acquisition_params": {"midpoint": 0.50, "steepness": 2.0},
         },
         "customers": {
-            "distinct_ratio": 0.80,
-            "new_customer_share": 0.0,
-            "max_new_fraction_per_month": 0.0,
+            "distinct_ratio": 0.70,
             "cycle_amplitude": 0.0,
-            "discovery_shape": 0.0,
             "participation_noise": 0.02,
             "seasonal_spikes": [],
         },
@@ -803,6 +741,14 @@ _TREND_PRESETS: Dict[str, Dict[str, Any]] = {
 }
 
 VALID_TRENDS = frozenset(_TREND_PRESETS.keys())
+
+# Presets whose year_level_factors state revenue, not sales volume. Resolving one
+# divides them by the configured price inflation, so revenue has the stated shape
+# at any inflation setting. The other presets have volume factors.
+# The number of years is fixed for normal date ranges: the temporal mix reads the
+# whole list, so a later end date must not change it.
+_REVENUE_TRENDS = frozenset({"plateau", "seasonal-dominant", "slow-decline", "stagnation"})
+_MIN_REVENUE_TREND_YEARS = 30
 
 # Backward compatibility: map deprecated customers.profile names to trend presets.
 _PROFILE_TO_TREND: Dict[str, Optional[str]] = {
@@ -852,19 +798,49 @@ def _resolve_seasonality(preset: dict, overrides: dict) -> list:
     )
 
 
-def _apply_first_year_pct(fyr: float, lifecycle: dict, demand: CustomersDemandConfig) -> None:
-    """Derive acquisition knobs from a single first_year_pct value.
+def _dataset_months(cfg) -> int:
+    """Calendar months in the configured date range, or 0 without one."""
+    dates = getattr(getattr(cfg, "defaults", None), "dates", None)
+    if dates is None or not dates.start or not dates.end:
+        return 0
+    start, end = pd.Timestamp(dates.start), pd.Timestamp(dates.end)
+    return (end.year - start.year) * 12 + end.month - start.month + 1
 
-    fyr = 0.30 means 30% of customers exist in year 1, 70% acquired later.
-    fyr = 0.80 means 80% in year 1, only 20% acquired later.
-    """
-    remaining = 1.0 - fyr
 
-    lifecycle["initial_active_customers"] = fyr
-    lifecycle["initial_spread_months"] = 12
+def _sales_prices_inflate(inflation, cfg) -> bool:
+    """Whether sales apply *inflation*. With product price history they do not."""
+    if inflation is None or not inflation.apply_with_scd2:
+        return False
+    scd2 = getattr(getattr(cfg, "products", None), "scd2", None)
+    has_history = (
+        scd2 is not None and scd2.enabled
+        and scd2.max_versions > 1 and scd2.revision_probability > 0 and scd2.price_drift > 0
+        and _dataset_months(cfg) > scd2.revision_frequency
+    )
+    return not has_history
 
-    demand.new_customer_share = round(0.04 + remaining * 0.12, 3)
-    demand.max_new_fraction_per_month = round(0.02 + remaining * 0.06, 3)
+
+def _volume_factors(revenue_factors: dict, inflation, n_years: int) -> dict:
+    """Yearly sales volume that gives *revenue_factors* under price inflation."""
+    values = np.asarray(revenue_factors["values"], dtype=np.float64)
+    years = np.arange(n_years)
+    if revenue_factors["mode"] == "repeat":
+        revenue = values[years % values.size]
+    else:
+        revenue = values[np.minimum(years, values.size - 1)]
+
+    lo, hi = sorted(float(v) for v in inflation.factor_clip)
+    months = np.arange(n_years * 12)
+    rate = float(np.clip(float(inflation.annual_rate), -0.5, 2.0))  # as in the pricing pipeline
+    # A price follows inflation up to its last change. Products change theirs in
+    # different months, so the time since then is spread evenly over the interval.
+    price = np.zeros(months.size)
+    for interval, share in PRICE_CHANGE_INTERVALS.items():
+        for since in range(interval):
+            level = (1.0 + rate) ** (np.maximum(months - since, 0) / 12.0)
+            price += share / interval * np.clip(level, lo, hi)
+    price = price.reshape(-1, 12).mean(axis=1)
+    return {"mode": "once", "values": (revenue * price[0] / price).tolist()}
 
 
 # ================================================================
@@ -949,6 +925,15 @@ def resolve_trend_preset(
     # Resolve seasonality to a concrete 12-value list
     preset["monthly_seasonality"] = _resolve_seasonality(preset, overrides)
 
+    own_factors = overrides.get("year_level_factors") or {}
+    if trend_name in _REVENUE_TRENDS and not {"values", "factor_values"} & set(own_factors):
+        inflation = getattr(getattr(models_cfg, "pricing", None), "inflation", None)
+        if _sales_prices_inflate(inflation, cfg):
+            preset["year_level_factors"] = _volume_factors(
+                {**preset["year_level_factors"], **own_factors}, inflation,
+                max(_MIN_REVENUE_TREND_YEARS, -(-_dataset_months(cfg) // 12)),
+            )
+
     # Remove intermediate keys not part of MacroDemandConfig fields
     overrides.pop("trend", None)
     overrides.pop("seasonality", None)
@@ -994,7 +979,8 @@ def resolve_trend_preset(
                     raise ConfigError(
                         f"customers.first_year_pct must be between 0.05 and 1.0, got {fyr}"
                     )
-                _apply_first_year_pct(fyr, cust_cfg.lifecycle, models_cfg.customers)
+                # 0.30 means that 30% of the customers exist when the data begins.
+                cust_cfg.lifecycle["initial_active_customers"] = fyr
 
     info(f"Trend preset: '{trend_name}' applied"
          + (f" (seasonality: {overrides.get('seasonality', 'from preset')})"

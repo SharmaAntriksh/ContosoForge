@@ -79,6 +79,14 @@ class _TableCache:
     def __init__(self) -> None:
         self._full: Dict[str, pd.DataFrame] = {}      # path -> full DataFrame
         self._partial: Dict[Tuple, pd.DataFrame] = {}  # (path, col_tuple) -> subset
+        self._counts: Dict[str, Optional[int]] = {}    # path -> rows
+
+    def row_count(self, path: Path) -> Optional[int]:
+        """Rows in a table, or None when unreadable. Counting a CSV reads all of it."""
+        key = str(path)
+        if key not in self._counts:
+            self._counts[key] = _row_count_fast(path)
+        return self._counts[key]
 
     def get(self, path: Path, columns: Optional[List[str]] = None) -> Optional[pd.DataFrame]:
         key = str(path)
@@ -143,15 +151,15 @@ def _read_table_uncached(path: Path, columns: Optional[List[str]] = None) -> Opt
     if path.is_dir():
         # Delta table?
         if (path / "_delta_log").is_dir():
+            from deltalake import DeltaTable
+            from deltalake.exceptions import DeltaError
             try:
-                from deltalake import DeltaTable
                 dt = DeltaTable(str(path))
-                df = dt.to_pandas()
-                if columns:
-                    available = [c for c in columns if c in df.columns]
-                    df = df[available]
-                return df
-            except (OSError, ValueError, KeyError, TypeError):
+                if not columns:
+                    return dt.to_pandas()
+                published = {f.name for f in dt.schema().fields}
+                return dt.to_pandas(columns=[c for c in columns if c in published])
+            except (DeltaError, OSError, ValueError, KeyError, TypeError):
                 return None
 
         # CSV chunk directory
@@ -188,21 +196,12 @@ def _row_count_fast(path: Path) -> Optional[int]:
     if path.is_dir():
         # Delta table
         if (path / "_delta_log").is_dir():
+            from deltalake import DeltaTable
+            from deltalake.exceptions import DeltaError
             try:
-                from deltalake import DeltaTable
-                dt = DeltaTable(str(path))
-                # read just one column to count rows cheaply
-                files = dt.files()
-                if files:
-                    import pyarrow.parquet as pq
-                    total = 0
-                    for f in files:
-                        fp = path / f
-                        if fp.exists():
-                            total += pq.read_metadata(str(fp)).num_rows
-                    return total
-            except (OSError, ValueError, KeyError, TypeError):
-                pass
+                return int(DeltaTable(str(path)).to_pyarrow_dataset().count_rows())
+            except (DeltaError, OSError, ValueError, KeyError, TypeError):
+                return None
 
         # Directory of parquet files — sum metadata
         pqs = sorted(path.glob("*.parquet"))
@@ -322,6 +321,21 @@ def _check_referential_integrity(
         ("sales", "fact", "EmployeeKey", "employees", "EmployeeKey"),
         ("sales", "fact", "ChannelKey", "channels", "ChannelKey"),
         ("sales", "fact", "TimeKey", "time", "TimeKey"),
+        # The same keys when orders are split into header and detail
+        ("order_header", "fact", "CustomerKey", "customers", "CustomerKey"),
+        ("order_header", "fact", "StoreKey", "stores", "StoreKey"),
+        ("order_header", "fact", "PromotionKey", "promotions", "PromotionKey"),
+        ("order_header", "fact", "CurrencyKey", "currency", "CurrencyKey"),
+        ("order_header", "fact", "EmployeeKey", "employees", "EmployeeKey"),
+        ("order_header", "fact", "ChannelKey", "channels", "ChannelKey"),
+        ("order_header", "fact", "TimeKey", "time", "TimeKey"),
+        ("order_detail", "fact", "ProductKey", "products", "ProductKey"),
+        # Customer facts → dimensions
+        ("complaints", "fact", "CustomerKey", "customers", "CustomerKey"),
+        ("customer_wishlists", "fact", "CustomerKey", "customers", "CustomerKey"),
+        ("customer_wishlists", "fact", "ProductKey", "products", "ProductKey"),
+        ("customer_subscriptions", "dim", "CustomerKey", "customers", "CustomerKey"),
+        ("customer_subscriptions", "dim", "PlanKey", "plans", "PlanKey"),
         # Sales return → dimensions (snapshot-at-sale keys carried from the sold line)
         ("returns", "fact", "ReturnReasonKey", "return_reason", "ReturnReasonKey"),
         ("returns", "fact", "CustomerKey", "customers", "CustomerKey"),
@@ -335,6 +349,12 @@ def _check_referential_integrity(
             "warehouses", "WarehouseKey",
         ),
         # Dimension internal FKs
+        ("products", "dim", "SubcategoryKey", "product_subcategory", "SubcategoryKey"),
+        ("product_subcategory", "dim", "CategoryKey", "product_category", "CategoryKey"),
+        ("product_profile", "dim", "ProductKey", "products", "ProductKey"),
+        ("product_profile", "dim", "SupplierKey", "suppliers", "SupplierKey"),
+        ("promotion_category_scope", "dim", "PromotionKey", "promotions", "PromotionKey"),
+        ("promotion_category_scope", "dim", "CategoryKey", "product_category", "CategoryKey"),
         ("customers", "dim", "GeographyKey", "geography", "GeographyKey"),
         ("stores", "dim", "GeographyKey", "geography", "GeographyKey"),
         ("warehouses", "dim", "GeographyKey", "geography", "GeographyKey"),
@@ -477,9 +497,8 @@ def _check_referential_integrity(
             src_keys, dim_keys, src_name, fk_col, dim_name,
         )
 
-    # --- Fact-to-fact links: returns / complaints → OrderHeader ---
-    # OrderNumber is the order PK in the header; returns and complaints
-    # reference it. CHUNK-1's cross-chunk duplicate order numbers would also
+    # --- Fact-to-fact links: detail / returns / complaints → OrderHeader ---
+    # OrderNumber is the order PK in the header; the other three reference it. CHUNK-1's cross-chunk duplicate order numbers would also
     # surface here as orphan references when the join no longer resolves.
     header_path = _find_table(facts_folder, "order_header")
     if header_path is not None:
@@ -488,6 +507,7 @@ def _check_referential_integrity(
             # (fact_table, fk_column) — OrderNumber nulls are dropped by the
             # unique extractor, so unlinked complaints are correctly ignored.
             fact_link_checks = [
+                ("order_detail", "OrderNumber"),
                 ("returns", "OrderNumber"),
                 ("complaints", "OrderNumber"),
             ]
@@ -517,6 +537,9 @@ def _check_referential_integrity(
                 ("sales", "fact", "OrderDate"),
                 ("sales", "fact", "DueDate"),
                 ("sales", "fact", "DeliveryDate"),
+                ("order_header", "fact", "OrderDate"),
+                ("order_detail", "fact", "DueDate"),
+                ("order_detail", "fact", "DeliveryDate"),
                 ("returns", "fact", "ReturnDate"),
                 ("complaints", "fact", "ComplaintDate"),
                 ("complaints", "fact", "ResolutionDate"),
@@ -581,6 +604,8 @@ def _check_referential_integrity(
                 if result is None:
                     continue
                 col_min, col_max = result
+                if pd.isna(col_min) or pd.isna(col_max):
+                    continue  # no dates at all, e.g. no complaint resolved yet
                 in_range = col_min >= date_min and col_max <= date_max
                 msg = f"{col_min.date()} to {col_max.date()}"
                 if not in_range:
@@ -616,19 +641,30 @@ def _check_nulls_and_duplicates(
         # Fact PK: OrderNumber is the true PK of the order header (when emitted).
         # Cross-chunk duplicate order numbers (CHUNK-1) surface here as duplicate PKs.
         ("order_header", "OrderNumber", facts_folder),
+        # Composite fact keys.
+        ("sales", ("OrderNumber", "OrderLineNumber"), facts_folder),
+        ("order_detail", ("OrderNumber", "OrderLineNumber"), facts_folder),
+        ("returns", ("OrderNumber", "OrderLineNumber", "ReturnSequence"), facts_folder),
+        ("complaints", "ComplaintKey", facts_folder),
+        ("customer_wishlists", "WishlistKey", facts_folder),
     ]
 
-    for table_name, pk_col, folder in pk_checks:
+    for table_name, pk, folder in pk_checks:
         path = _find_table(folder, table_name)
         if path is None:
             continue
 
-        df = cache.get(path, columns=[pk_col])
-        if df is None or pk_col not in df.columns:
+        key_cols = [pk] if isinstance(pk, str) else list(pk)
+        pk_col = "+".join(key_cols)
+        df = cache.get(path, columns=key_cols)
+        if df is None and table_name == "dates":
+            key_cols = ["Date Key"]  # dates.spaced_column_names
+            df = cache.get(path, columns=key_cols)
+        if not _has_columns(df, key_cols):
             continue
 
         # Null check
-        null_count = int(df[pk_col].isna().sum())
+        null_count = int(df[key_cols].isna().any(axis=1).sum())
         report.checks.append(CheckResult(
             name=f"Null PK: {table_name}.{pk_col}",
             passed=null_count == 0,
@@ -637,7 +673,7 @@ def _check_nulls_and_duplicates(
         ))
 
         # Duplicate check
-        dup_count = int(df[pk_col].duplicated().sum())
+        dup_count = int(df.duplicated(key_cols).sum())
         report.checks.append(CheckResult(
             name=f"Duplicate PK: {table_name}.{pk_col}",
             passed=dup_count == 0,
@@ -646,9 +682,73 @@ def _check_nulls_and_duplicates(
         ))
 
 
+# Published by every run, whatever its settings.
+_REQUIRED_DIMENSIONS = (
+    "channels", "currency", "customers", "dates", "employees", "geography",
+    "product_category", "product_subcategory", "products", "promotions", "stores", "time",
+)
+_REQUIRED_FACTS = {
+    "sales": ("sales",),
+    "sales_order": ("order_header", "order_detail"),
+    "both": ("sales", "order_header", "order_detail"),
+}
+
+
+def _check_tables_present(
+    report: QualityReport,
+    dims_folder: Path,
+    facts_folder: Path,
+    cache: _TableCache,
+    cfg: Any = None,
+) -> None:
+    """Fail on missing, empty or unreadable tables.
+
+    Every other check skips a table it cannot read, so without this a dataset
+    that lost its Sales table would pass with fewer checks.
+    """
+    mode = _config_value(cfg, "sales", "sales_output", default=None)
+    if mode not in _REQUIRED_FACTS:  # standalone report: judge by what is there
+        split = any(_find_table(facts_folder, t) for t in _REQUIRED_FACTS["sales_order"])
+        flat = _find_table(facts_folder, "sales") is not None
+        mode = "both" if split and flat else "sales_order" if split else "sales"
+
+    problems = []
+    for folder, names in ((dims_folder, _REQUIRED_DIMENSIONS), (facts_folder, _REQUIRED_FACTS[mode])):
+        for name in names:
+            path = _find_table(folder, name)
+            if path is None:
+                problems.append(f"{name} is missing")
+            elif cache.row_count(path) == 0:
+                problems.append(f"{name} is empty")
+    for folder in (dims_folder, facts_folder):
+        for item in sorted(folder.iterdir()) if folder.is_dir() else []:
+            is_table = item.is_dir() or item.suffix in (".parquet", ".csv")
+            if is_table and cache.row_count(item) is None:
+                problems.append(f"{item.name} cannot be read")
+    report.checks.append(CheckResult(
+        name="Required tables present",
+        passed=not problems,
+        message="; ".join(problems) or "All required tables are present and readable",
+        category="Completeness",
+    ))
+
+
 # ============================================================================
 # Analytical integrity checks
 # ============================================================================
+
+
+def _flat_sales_from_orders(
+    cache: _TableCache, facts_folder: Path, columns: List[str],
+) -> Optional[pd.DataFrame]:
+    """The flat Sales columns rebuilt from OrderHeader and OrderDetail."""
+    header = _load_available_columns(cache, _find_table(facts_folder, "order_header"), columns)
+    detail = _load_available_columns(cache, _find_table(facts_folder, "order_detail"), columns)
+    if not _has_columns(header, ["OrderNumber"]) or not _has_columns(detail, ["OrderNumber"]):
+        return None
+    shared = [c for c in header.columns if c in detail.columns and c != "OrderNumber"]
+    return detail.merge(
+        header.drop(columns=shared).drop_duplicates("OrderNumber"), on="OrderNumber", how="left")
 
 def _has_columns(df: Optional[pd.DataFrame], columns: Sequence[str]) -> bool:
     """Return whether *df* contains every requested column."""
@@ -740,6 +840,8 @@ def _check_return_amount_integrity(
     amount is ``ReturnQuantity * ReturnNetPrice``.
     """
     sales_cols = ["OrderNumber", "OrderLineNumber", "NetPrice"]
+    if "Quantity" in sales.columns:
+        sales_cols.append("Quantity")
     return_line_col = (
         "OrderLineNumber" if "OrderLineNumber" in returns.columns else "LineNumber"
     )
@@ -784,6 +886,20 @@ def _check_return_amount_integrity(
         ),
         category="Analytical Integrity",
     ))
+
+    if "Quantity" in joined.columns:
+        lines = joined.groupby(["OrderNumber", "LineNumber"]).agg(
+            returned=("ReturnQuantity", "sum"), sold=("Quantity", "first"))
+        over = int((lines["returned"] > pd.to_numeric(lines["sold"])).sum())
+        report.checks.append(CheckResult(
+            name="Returned quantity within sold quantity",
+            passed=over == 0,
+            message=(
+                "No order line has more units returned than sold"
+                if over == 0 else f"{over} order line(s) with more units returned than sold"
+            ),
+            category="Analytical Integrity",
+        ))
 
 
 def _check_complaint_chronology(
@@ -951,6 +1067,10 @@ def _check_subscription_lifecycle(
         "SubscriptionKey", "TerminationReason", period_start_col, period_end_col,
     }
     if termination_cols.issubset(subscriptions.columns):
+        if "IsFirstPeriod" in subscriptions.columns:
+            # The start of subscriptions from before the data is not in their rows.
+            started = subscriptions.loc[subscriptions["IsFirstPeriod"].astype(bool), "SubscriptionKey"]
+            subscriptions = subscriptions[subscriptions["SubscriptionKey"].isin(started)]
         subscription_bounds = subscriptions.groupby(
             "SubscriptionKey", as_index=False,
         ).agg(
@@ -995,8 +1115,12 @@ def _check_promotion_alignment(
     *,
     min_rank_correlation: float = 0.5,
     new_customer_window_months: Optional[int] = None,
+    store_countries: Optional[pd.DataFrame] = None,
 ) -> None:
-    """Check nominal/realized promotion depth and audience eligibility."""
+    """Check nominal/realized promotion depth and eligibility.
+
+    ``store_countries`` has ``StoreKey, Country``.
+    """
     sales_cols = ["PromotionKey", "UnitPrice", "DiscountAmount"]
     promo_cols = ["PromotionKey", "DiscountPct"]
     if not _has_columns(sales, sales_cols) or not _has_columns(promotions, promo_cols):
@@ -1011,7 +1135,7 @@ def _check_promotion_alignment(
     )
     promo_extra = [audience_col] if audience_col is not None else []
     promo_extra.extend(
-        column for column in ["PromotionCategory", "StartDate", "EndDate"]
+        column for column in ["PromotionCategory", "PromotionCountry", "StartDate", "EndDate"]
         if column in promotions.columns and column not in promo_extra
     )
     merged = sales.merge(
@@ -1094,6 +1218,25 @@ def _check_promotion_alignment(
             message=(
                 "All Store/Online promotions match the sale channel group"
                 if invalid_count == 0 else f"{invalid_count} channel mismatch(es)"
+            ),
+            category="Analytical Integrity",
+        ))
+
+    if (
+        store_countries is not None
+        and _has_columns(sales, ["StoreKey"])
+        and _has_columns(promotions, ["PromotionCountry"])
+    ):
+        store_country = merged["StoreKey"].map(
+            store_countries.drop_duplicates("StoreKey").set_index("StoreKey")["Country"])
+        limited = merged["PromotionCountry"].notna() & merged["PromotionCountry"].ne("All")
+        invalid_count = int((limited & merged["PromotionCountry"].ne(store_country)).sum())
+        report.checks.append(CheckResult(
+            name="Promotion country eligibility",
+            passed=invalid_count == 0,
+            message=(
+                "All promotions of one country are sold by its stores"
+                if invalid_count == 0 else f"{invalid_count} sale(s) in another country"
             ),
             category="Analytical Integrity",
         ))
@@ -1245,13 +1388,22 @@ def _check_quantity_ceiling(
     report: QualityReport,
     sales: pd.DataFrame,
     *,
+    customers: Optional[pd.DataFrame] = None,
     max_qty: Optional[int] = None,
     terminal_share_limit: float = 0.20,
     dominance_ratio: float = 1.25,
 ) -> None:
-    """Flag a dominant terminal bucket characteristic of hard clipping."""
+    """Flag a dominant terminal bucket characteristic of hard clipping.
+
+    The limit applies to people. Companies can buy more at a time, so their lines
+    are left out when *customers* says who they are.
+    """
     if not _has_columns(sales, ["Quantity"]) or sales.empty:
         return
+    if _has_columns(sales, ["CustomerKey"]) and _has_columns(customers, ["CustomerKey", "CustomerType"]):
+        is_company = customers["CustomerType"].astype("string").str.casefold() == "organization"
+        companies = customers.loc[is_company.fillna(False), "CustomerKey"]
+        sales = sales.loc[~sales["CustomerKey"].isin(companies)]
     qty = pd.to_numeric(sales["Quantity"], errors="coerce").dropna()
     if qty.empty:
         return
@@ -1821,7 +1973,11 @@ def _check_store_organizational_geography(
     stores: pd.DataFrame,
     geography: pd.DataFrame,
 ) -> None:
-    """Validate the country-bounded store hierarchy and structured identities."""
+    """Validate the store hierarchy and its structured identities.
+
+    Small countries of a zone share districts and regions, so only the zone is a
+    boundary.
+    """
     store_columns = [
         "GeographyKey", "StoreZone", "StoreDistrict", "StoreRegion",
         "StoreDistrictId", "StoreRegionId",
@@ -1851,22 +2007,20 @@ def _check_store_organizational_geography(
     district_boundary = hierarchy.groupby(
         "StoreDistrictId", dropna=False,
     ).agg(
-        Countries=("Country", lambda values: values.nunique(dropna=False)),
         Zones=("StoreZone", lambda values: values.nunique(dropna=False)),
         Regions=("StoreRegionId", lambda values: values.nunique(dropna=False)),
     )
     bad_districts = district_boundary[
-        district_boundary["Countries"].ne(1)
-        | district_boundary["Zones"].ne(1)
+        district_boundary["Zones"].ne(1)
         | district_boundary["Regions"].ne(1)
     ]
     missing_country = int(hierarchy["Country"].isna().sum())
     district_passed = bad_districts.empty and missing_country == 0
     report.checks.append(CheckResult(
-        name="Store district country integrity",
+        name="Store district zone and region integrity",
         passed=district_passed,
         message=(
-            "Every district belongs to one country, zone, and region"
+            "Every district belongs to one zone and region"
             if district_passed else
             f"{len(bad_districts)} invalid district(s); "
             f"{missing_country} store(s) without country"
@@ -1881,18 +2035,15 @@ def _check_store_organizational_geography(
     region_boundary = hierarchy.groupby(
         "StoreRegionId", dropna=False,
     ).agg(
-        Countries=("Country", lambda values: values.nunique(dropna=False)),
         Zones=("StoreZone", lambda values: values.nunique(dropna=False)),
     )
-    bad_regions = region_boundary[
-        region_boundary["Countries"].ne(1) | region_boundary["Zones"].ne(1)
-    ]
+    bad_regions = region_boundary[region_boundary["Zones"].ne(1)]
     region_passed = bad_regions.empty and missing_country == 0
     report.checks.append(CheckResult(
-        name="Store region country and zone integrity",
+        name="Store region zone integrity",
         passed=region_passed,
         message=(
-            "Every region belongs to one country within one zone"
+            "Every region belongs to one zone"
             if region_passed else f"{len(bad_regions)} invalid region(s)"
         ),
         details=(
@@ -2206,21 +2357,24 @@ def _check_store_lifecycle_causality(
     ).ne("Leased")
     successor = pd.to_numeric(stores["SuccessorStoreKey"], errors="coerce")
     store_key = pd.to_numeric(stores["StoreKey"], errors="coerce")
-    moved_invalid = reason.eq("Moved Location") & (
-        successor.isna() | successor.eq(store_key)
+    franchise_invalid = reason.eq("Franchise Ended") & ~stores["OwnershipType"].astype(
+        "string",
+    ).isin(["Franchise", "Licensed"])
+    moved = reason.eq("Moved Location")
+    moved_invalid = (moved & (successor.isna() | successor.eq(store_key))) | (
+        ~moved & successor.notna()
     )
-    renovation_invalid = reason.eq("Renovation") & (
-        renovation_start.isna()
-        | renovation_end.isna()
-        | renovation_end.ne(closing)
-        | renovation_end.lt(renovation_start)
-    )
+    # A store that moved is replaced by one of the same type in the same city.
+    by_key = stores.assign(_key=store_key).drop_duplicates("_key").set_index("_key")
+    for column in ("GeographyKey", "StoreType"):
+        if column in stores.columns:
+            moved_invalid |= moved & successor.map(by_key[column]).ne(stores[column])
     unsupported_reason = closed & ~reason.isin([
-        "Low Sales", "Lease Ended", "Moved Location", "Renovation",
+        "Low Sales", "Lease Ended", "Moved Location", "Franchise Ended", "Restructuring",
     ])
     reason_invalid = (
-        low_sales_invalid | lease_invalid | moved_invalid
-        | renovation_invalid | unsupported_reason
+        low_sales_invalid | lease_invalid | franchise_invalid | moved_invalid
+        | unsupported_reason
     )
     reason_count = int(reason_invalid.fillna(True).sum())
     report.checks.append(CheckResult(
@@ -2235,7 +2389,8 @@ def _check_store_lifecycle_causality(
             "" if reason_count == 0 else
             f"low_sales={int(low_sales_invalid.sum())}; "
             f"lease={int(lease_invalid.sum())}; moved={int(moved_invalid.sum())}; "
-            f"renovation={int(renovation_invalid.sum())}"
+            f"franchise={int(franchise_invalid.sum())}; "
+            f"unknown={int(unsupported_reason.sum())}"
         ),
         category="Analytical Integrity",
     ))
@@ -2247,18 +2402,21 @@ def _check_analytical_integrity(
     facts_folder: Path,
     cache: _TableCache,
     cfg: Any = None,
+    models_cfg: Any = None,
 ) -> None:
     """Run cross-table semantic checks discovered by analytical review."""
     sales_path = _find_table(facts_folder, "sales")
     customers_path = _find_table(dims_folder, "customers")
-    sales = _load_available_columns(cache, sales_path, [
+    sales_columns = [
         "OrderNumber", "OrderLineNumber", "CustomerKey", "ProductKey",
         "EmployeeKey", "StoreKey",
         "OrderDate", "DeliveryDate", "Quantity", "UnitPrice", "NetPrice",
         "DiscountAmount", "PromotionKey", "ChannelKey",
-    ])
+    ]
+    sales = _load_available_columns(cache, sales_path, sales_columns)
     customers = _load_available_columns(cache, customers_path, [
         "CustomerKey", "CustomerStartDate", "CustomerEndDate", "LoyaltyTierKey",
+        "CustomerType",
     ])
     employees = _load_available_columns(
         cache,
@@ -2356,6 +2514,8 @@ def _check_analytical_integrity(
                 check.details = f"Source: {source}. {check.details}".strip()
 
     if sales is None:
+        sales = _flat_sales_from_orders(cache, facts_folder, sales_columns)
+    if sales is None:
         return
 
     returns = _load_available_columns(
@@ -2385,7 +2545,7 @@ def _check_analytical_integrity(
         _find_table(dims_folder, "customer_subscriptions"),
         [
             "SubscriptionKey", "CustomerKey", "PeriodStartDate", "PeriodEndDate",
-            "PeriodStart", "PeriodEnd", "TerminationReason",
+            "PeriodStart", "PeriodEnd", "TerminationReason", "IsFirstPeriod",
         ],
     )
     if subscriptions is not None and customers is not None:
@@ -2406,7 +2566,7 @@ def _check_analytical_integrity(
         _find_table(dims_folder, "promotions"),
         [
             "PromotionKey", "DiscountPct", "SeasonType", "PromotionType",
-            "PromotionName", "PromotionCategory", "StartDate", "EndDate",
+            "PromotionName", "PromotionCategory", "PromotionCountry", "StartDate", "EndDate",
         ],
     )
     if promotions is not None:
@@ -2415,6 +2575,16 @@ def _check_analytical_integrity(
             _find_table(dims_folder, "channels"),
             ["ChannelKey", "IsPhysical", "IsDigital"],
         )
+        store_countries = None
+        if (
+            stores is not None and geography is not None
+            and _has_columns(stores, ["StoreKey", "GeographyKey"])
+            and _has_columns(geography, ["GeographyKey", "Country"])
+        ):
+            store_countries = stores[["StoreKey", "GeographyKey"]].merge(
+                geography[["GeographyKey", "Country"]].drop_duplicates("GeographyKey"),
+                on="GeographyKey", how="left",
+            )
         window = _config_value(
             cfg, "promotions", "new_customer_window_months", default=None)
         _check_promotion_alignment(
@@ -2424,6 +2594,7 @@ def _check_analytical_integrity(
             customers,
             channels,
             new_customer_window_months=window,
+            store_countries=store_countries,
         )
 
     wishlists = _load_available_columns(
@@ -2443,7 +2614,10 @@ def _check_analytical_integrity(
 
     if customers is not None:
         _check_customer_sales_lifecycle(report, sales, customers)
-    _check_quantity_ceiling(report, sales)
+    _check_quantity_ceiling(
+        report, sales, customers=customers,
+        max_qty=_config_value(models_cfg, "quantity", "max_qty"),
+    )
 
 
 def _check_distributions(
@@ -2457,9 +2631,15 @@ def _check_distributions(
 
     # Sales: load all needed columns in one read
     sales_path = _find_table(facts_folder, "sales")
-    if sales_path is not None:
+    if sales_path is None:
+        # Split output: one detail row per sold line.
+        sales_path = _find_table(facts_folder, "order_detail")
+        sales_df = _flat_sales_from_orders(
+            cache, facts_folder, ["OrderNumber", "Quantity", "NetPrice", "OrderDate", "DiscountAmount"])
+    else:
         sales_df = cache.get(sales_path, columns=["Quantity", "NetPrice", "OrderDate", "DiscountAmount"])
-        if sales_df is not None:
+    if sales_path is not None:
+        if sales_df is not None and len(sales_df):
             if "Quantity" in sales_df.columns:
                 qty = sales_df["Quantity"]
                 report.distributions.append(DistributionSummary(
@@ -2538,8 +2718,8 @@ def _check_distributions(
     # Returns: check return rate if sales return exists
     returns_path = _find_table(facts_folder, "returns")
     if returns_path is not None and sales_path is not None:
-        returns_count = _row_count_fast(returns_path)
-        sales_count = _row_count_fast(sales_path)
+        returns_count = cache.row_count(returns_path)
+        sales_count = cache.row_count(sales_path)
         if returns_count is not None and sales_count is not None and sales_count > 0:
             return_rate = returns_count / sales_count
             report.checks.append(CheckResult(
@@ -2566,13 +2746,14 @@ def _collect_row_counts(
     report: QualityReport,
     dims_folder: Path,
     facts_folder: Path,
+    cache: _TableCache,
 ) -> None:
     """Count rows in all output tables using metadata when possible."""
     for folder, label in [(dims_folder, "dim"), (facts_folder, "fact")]:
         if not folder.exists():
             continue
         for item in sorted(folder.iterdir()):
-            count = _row_count_fast(item)
+            count = cache.row_count(item)
             if count is not None:
                 name = item.stem if item.is_file() else item.name
                 report.table_row_counts[f"{label}/{name}"] = count
@@ -2754,8 +2935,11 @@ def _render_html(report: QualityReport) -> str:
 def generate_quality_report(
     final_folder: Path,
     cfg: Optional[Dict[str, Any]] = None,
+    models_cfg: Any = None,
 ) -> Path:
     """Run all quality checks on the output in *final_folder* and write an HTML report.
+
+    *models_cfg* holds the settings below ``models`` in models.yaml.
 
     Returns the path to the generated HTML file.
     """
@@ -2771,6 +2955,8 @@ def generate_quality_report(
             info(f"No dimensions/ or facts/ folder found in {final_folder}, skipping report.")
             return final_folder / "data_quality_report.html"
 
+        _check_tables_present(report, dims_folder, facts_folder, cache, cfg)
+
         info("Running referential integrity checks...")
         _check_referential_integrity(report, dims_folder, facts_folder, cache)
 
@@ -2782,10 +2968,10 @@ def generate_quality_report(
 
         info("Running analytical integrity checks...")
         _check_analytical_integrity(
-            report, dims_folder, facts_folder, cache, cfg=cfg)
+            report, dims_folder, facts_folder, cache, cfg=cfg, models_cfg=models_cfg)
 
         info("Counting rows...")
-        _collect_row_counts(report, dims_folder, facts_folder)
+        _collect_row_counts(report, dims_folder, facts_folder, cache)
 
         report.elapsed_sec = time.time() - t0
 

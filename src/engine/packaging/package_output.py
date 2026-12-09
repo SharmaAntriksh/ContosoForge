@@ -132,9 +132,17 @@ def package_output(
             return
 
         if file_format == "parquet":
-            parquets = sorted(inv_src.glob("*.parquet"))
-            for f in parquets:
-                transfer_file(f, facts_out / f.name, promote=promote)
+            merged = inv_src / "inventory_snapshot.parquet"
+            if merged.is_file():
+                transfer_file(merged, facts_out / merged.name, promote=promote)
+                return
+            # Merging is off: keep the parts together, like the sales tables.
+            parts = sorted(inv_src.glob("*.parquet"))
+            if parts:
+                inv_dst = facts_out / "inventory_snapshot"
+                inv_dst.mkdir(parents=True, exist_ok=True)
+                for f in parts:
+                    transfer_file(f, inv_dst / f.name, promote=promote)
         elif file_format == "csv":
             # The normal pipeline supplies the exact files written by this run.
             # Legacy/direct callers retain path probing for compatibility.

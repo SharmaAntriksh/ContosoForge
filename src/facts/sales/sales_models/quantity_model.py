@@ -1,8 +1,9 @@
 """
-Quantity / basket-size model.
+Quantity model: units on each order line.
 
-Generates per-order item counts using Poisson + monthly seasonality +
-multiplicative noise.
+Every line has one unit plus a Poisson number of extra ones. How many depends
+first on the kind of product (several cans of drink, one refrigerator), then on
+its price and popularity, the month, and for companies on their size.
 
 Config source: models.yaml -> models.quantity
 Runtime state:  State.models_cfg  (ModelsInnerConfig Pydantic model)
@@ -12,17 +13,19 @@ from __future__ import annotations
 from collections.abc import Mapping
 
 import numpy as np
+import pandas as pd
 
+from src.defaults import EVERYDAY_EXTRA_UNITS
 from src.exceptions import SalesError
 from src.facts.sales.sales_logic import State
-from src.facts.sales.sales_logic.weights import cdf_from_probs, normal_ppf, pick_from_cdf
+from src.facts.sales.sales_logic.weights import normal_ppf
 from src.utils.hashing import hash_u01
 
 # Counter-based quantity salts. Both stochastic draws are hashed on the line
 # entity key (OrderNumber, OrderLineNumber) instead of the chunk RNG, so a
 # line's quantity is a pure function of its identity — independent of
 # chunk_size, worker count, or any other stage's draw count. Distinct salts keep
-# the Poisson basket-size draw and the lognormal noise draw independent.
+# the Poisson draw and the lognormal noise draw independent.
 _QTY_POISSON_SALT = np.uint64(0x2B0AC0DE00000001)
 _QTY_LOGNORMAL_SALT = np.uint64(0x2B0AC0DE00000002)
 
@@ -39,8 +42,12 @@ _DEFAULTS = {
     "min_qty": 1,
     "max_qty": 8,
     "truncate_at_max": True,
-    "max_redraw_attempts": 8,
 }
+
+# A company buys several of things that a person buys one of.
+_COMPANY_MIN_KIND = 0.35
+# Spread of company orders on top of the Poisson draw (sigma of a lognormal).
+_COMPANY_SIGMA = 0.5
 
 
 # ---------------------------------------------------------------
@@ -48,39 +55,52 @@ _DEFAULTS = {
 # ---------------------------------------------------------------
 _CFG_VERSION: int = -1
 _CFG_CACHE: dict | None = None
-# Reference (median) list price for the elasticity term, cached per product pool.
+# Usual list price per product for the elasticity term, cached per product pool.
 _REF_PRICE_CACHE: dict = {}
-# Truncated Poisson CDF table per lambda, for the counter-based basket-size draw.
-_POISSON_CDF_CACHE: dict = {}
 
 
-def _poisson_cdf(lam: float) -> np.ndarray:
-    """Clamped CDF of ``Poisson(lam)`` over ``k = 0 .. kmax``, cached per lambda.
+def _poisson_up_to(mean: np.ndarray, most: np.ndarray, u: np.ndarray, truncate: bool) -> np.ndarray:
+    """Poisson draw per element by inverse CDF, never above ``most``.
 
-    ``kmax`` is set well beyond ``lam`` so the truncated tail mass is negligible
-    (and any residual is absorbed by renormalization + the ``cdf[-1] = 1.0``
-    clamp). ``pick_from_cdf(cdf, u)`` then draws a Poisson variate from a uniform
-    ``u`` by inverse-CDF — the same marginal as ``rng.poisson(lam)`` but keyed on
-    the line entity, not the RNG stream. The pmf is built in log space so large
-    ``k!`` never overflows.
+    With ``truncate`` the draw is conditional on staying within ``most``, so the
+    values above it are spread over the whole range. Otherwise they pile up there.
     """
-    cached = _POISSON_CDF_CACHE.get(lam)
-    if cached is not None:
-        return cached
-    if lam <= 0.0:
-        cdf = np.array([1.0], dtype=np.float64)
-        _POISSON_CDF_CACHE[lam] = cdf
-        return cdf
-    kmax = int(lam + 10.0 * np.sqrt(lam) + 20.0)
-    k = np.arange(kmax + 1, dtype=np.float64)
-    log_factorial = np.concatenate(
-        ([0.0], np.cumsum(np.log(np.arange(1, kmax + 1, dtype=np.float64))))
-    )
-    log_pmf = k * np.log(lam) - lam - log_factorial
-    pmf = np.exp(log_pmf)
-    cdf = cdf_from_probs(pmf / pmf.sum())
-    _POISSON_CDF_CACHE[lam] = cdf
-    return cdf
+    most = np.asarray(most, dtype=np.int64)
+
+    def walk(stop_at):
+        """Per element the first k with CDF(k) > stop_at, and CDF(min(k, most))."""
+        k = np.zeros(mean.size, dtype=np.int64)
+        pmf = np.exp(-mean)
+        cdf = pmf.copy()
+        active = np.flatnonzero((cdf <= stop_at) & (most > 0))
+        while active.size:
+            k[active] += 1
+            pmf[active] *= mean[active] / k[active]
+            cdf[active] += pmf[active]
+            active = active[(cdf[active] <= stop_at[active]) & (k[active] < most[active])]
+        return k, cdf
+
+    if truncate:
+        _, within = walk(np.full(mean.size, np.inf))
+        u = u * within
+    return walk(u)[0]
+
+
+def mean_units(extra: np.ndarray, min_qty: int, max_qty: int, truncate: bool = True) -> np.ndarray:
+    """Mean units of a line with ``extra`` expected units after the first one.
+
+    The mean of what :func:`_poisson_up_to` draws, with the floor of ``min_qty``.
+    """
+    extra = np.maximum(np.asarray(extra, dtype=np.float64), 0.0)
+    pmf = np.exp(-extra)
+    mass, total = np.zeros_like(pmf), np.zeros_like(pmf)
+    for units in range(1, max(int(max_qty), 1) + 1):
+        mass += pmf
+        total += pmf * max(units, int(min_qty))
+        pmf = pmf * extra / units
+    if truncate:
+        return total / mass
+    return total + (1.0 - mass) * max(int(max_qty), int(min_qty))
 
 
 def _to_dict(obj):
@@ -160,9 +180,6 @@ def _load_cfg() -> dict:
         "truncate_at_max": bool(raw.get(
             "truncate_at_max", _DEFAULTS["truncate_at_max"],
         )),
-        "max_redraw_attempts": max(0, min(32, int(raw.get(
-            "max_redraw_attempts", _DEFAULTS["max_redraw_attempts"],
-        )))),
         "elasticity": _parse_elasticity(raw.get("elasticity", None)),
     }
 
@@ -210,34 +227,36 @@ def _parse_elasticity(el) -> dict:
     }
 
 
-def _reference_price(ref_cfg) -> float:
-    """Resolve the elasticity reference price.
+def _reference_price(ref_cfg, product_row_idx) -> np.ndarray | float:
+    """Price that the elasticity compares each line's price with.
 
-    Config value wins; otherwise the median catalog ListPrice from the bound
-    product pool (``State.product_np`` col 1), computed once per pool. The pool
-    is the full, worker-invariant product array, so the reference is identical
-    across chunks and worker counts.
+    The configured value, or else the median ListPrice of the product's
+    subcategory: a cheap shirt is compared with other shirts, not with a fridge.
+    Without subcategories it is the median of the catalog. 0 means unknown.
     """
     if ref_cfg is not None:
         return float(ref_cfg)
     pnp = getattr(State, "product_np", None)
     if pnp is None or len(pnp) == 0:
         return 0.0
-    key = id(pnp)
-    cached = _REF_PRICE_CACHE.get(key)
-    if cached is not None:
-        return cached
-    prices = np.asarray(pnp[:, 1], dtype=np.float64)
-    prices = prices[np.isfinite(prices) & (prices > 0.0)]
-    ref = float(np.median(prices)) if prices.size else 0.0
-    _REF_PRICE_CACHE[key] = ref
-    return ref
+    subcat = getattr(State, "product_subcat_pos", None)
+    key = (id(pnp), id(subcat))
+    by_product = _REF_PRICE_CACHE.get(key)
+    if by_product is None:
+        prices = np.asarray(pnp[:, 1], dtype=np.float64)
+        known = np.isfinite(prices) & (prices > 0.0)
+        group = np.zeros(prices.size, dtype=np.int64) if subcat is None else np.asarray(subcat)
+        by_product = np.zeros(prices.size, dtype=np.float64)
+        for g in np.unique(group[known]):
+            by_product[group == g] = np.median(prices[known & (group == g)])
+        _REF_PRICE_CACHE[key] = by_product
+    if product_row_idx is None:
+        return float(np.median(by_product))
+    return by_product[np.asarray(product_row_idx, dtype=np.int64)]
 
 
 def _propensity_factor(product_row_idx, el: dict) -> np.ndarray | float:
-    """Per-line unit-propensity multiplier from PopularityScore.
-
-    Popular products (staples) sell in larger baskets. Returns 1.0 when no
+    """Per-line multiplier of the extra units from PopularityScore. Returns 1.0 when no
     popularity signal / product index is available (e.g. product_profile
     missing), so the term is a no-op rather than an error.
     """
@@ -247,11 +266,73 @@ def _propensity_factor(product_row_idx, el: dict) -> np.ndarray | float:
     pop = getattr(State, "product_popularity", None)
     if pop is None:
         return 1.0
-    pop = np.asarray(pop, dtype=np.float64)
-    line_pop = pop[np.asarray(product_row_idx, dtype=np.int64)]
-    line_pop = np.where(np.isfinite(line_pop) & (line_pop > 0.0), line_pop, 50.0)
-    fac = np.power(line_pop / 50.0, strength)
-    return np.clip(fac, el.get("prop_lo", 0.6), el.get("prop_hi", 1.6))
+    return _popularity_factor(
+        np.asarray(pop, dtype=np.float64)[np.asarray(product_row_idx, dtype=np.int64)], el,
+    )
+
+
+def _popularity_factor(popularity, el: dict) -> np.ndarray:
+    popularity = np.asarray(popularity, dtype=np.float64)
+    known = np.where(np.isfinite(popularity) & (popularity > 0.0), popularity, 50.0)
+    factor = np.power(known / 50.0, el.get("propensity_strength", 0.0))
+    return np.clip(factor, el.get("prop_lo", 0.6), el.get("prop_hi", 1.6))
+
+
+def _price_factor(price, reference, el: dict) -> np.ndarray:
+    """Multiplier of the extra units: more of what is cheap for its kind."""
+    price = np.maximum(np.asarray(price, dtype=np.float64), 0.01)
+    reference = np.broadcast_to(np.asarray(reference, dtype=np.float64), price.shape)
+    relative = np.divide(price, reference, out=np.ones_like(price), where=reference > 0.0)
+    factor = np.power(relative, -el.get("price_elasticity", 0.0))
+    factor = np.where(np.isfinite(factor), factor, 1.0)
+    return np.clip(factor, el.get("factor_lo", 0.4), el.get("factor_hi", 2.5))
+
+
+def organization_times(scale, procurement, organization_cfg) -> np.ndarray:
+    """How many times the units of a person a company takes, growing with its size.
+
+    A company that orders once a year takes more at a time than one that orders weekly.
+    """
+    times = float(organization_cfg.get("quantity_multiplier", 1.0)) * np.exp(
+        float(organization_cfg.get("company_scale_strength", 0.0)) * (np.asarray(scale) - 0.5)
+        - float(organization_cfg.get("procurement_strength", 0.0)) * (np.asarray(procurement) - 0.5)
+    )
+    return np.maximum(times, 1.0)
+
+
+def expected_units(extra_units, price, subcat_pos, popularity, company_share, company_times) -> np.ndarray:
+    """Mean units per line of each product under the bound quantity settings.
+
+    ``company_share`` of the lines belong to companies, which take
+    ``company_times`` the units of a person on average. Follows the steps of
+    :func:`build_quantity` without drawing anything.
+    """
+    cfg = _load_cfg()
+    el = cfg["elasticity"]
+    kind = np.asarray(extra_units, dtype=np.float64) / EVERYDAY_EXTRA_UNITS
+    scale = np.full(kind.size, cfg["base_poisson_lambda"] * cfg["monthly_factors"].mean())
+    if el.get("enabled"):
+        if el.get("price_elasticity", 0.0) != 0.0 and price is not None:
+            price = pd.Series(np.asarray(price, dtype=np.float64))
+            reference = el.get("reference_price")
+            if reference is None:
+                reference = price.where(price > 0).groupby(np.asarray(subcat_pos)).transform("median")
+                reference = reference.fillna(0.0).to_numpy()
+            scale *= _price_factor(price.fillna(0.0).to_numpy(), reference, el)
+        if popularity is not None:
+            scale *= _popularity_factor(popularity, el)
+
+    sigma = cfg["noise_sigma"]
+    person = mean_units(
+        scale * kind * np.exp(0.5 * sigma ** 2),
+        cfg["min_qty"], cfg["max_qty"], cfg["truncate_at_max"],
+    )
+    if company_share <= 0.0:
+        return person
+    sigma = max(sigma, _COMPANY_SIGMA)
+    company = scale * np.maximum(kind, _COMPANY_MIN_KIND) * np.exp(0.5 * sigma ** 2)
+    company = np.maximum((1.0 + company) * float(company_times), cfg["min_qty"])
+    return (1.0 - company_share) * person + company_share * company
 
 
 def _reset_cache() -> None:
@@ -260,7 +341,6 @@ def _reset_cache() -> None:
     _CFG_VERSION = -1
     _CFG_CACHE = None
     _REF_PRICE_CACHE.clear()
-    _POISSON_CDF_CACHE.clear()
 
 
 # ---------------------------------------------------------------
@@ -271,40 +351,32 @@ def build_quantity(rng, order_dates, *, product_row_idx=None, unit_price=None,
                    order_numbers=None, line_numbers=None,
                    segment_multiplier=None):
     """
-    Generate per-order item quantities.
+    Units per order line: ``1 + Poisson(extra)``, at most ``max_qty``.
 
-    Pipeline:
-      1. Draw from Poisson(λ) + 1  (minimum 1 item)
-      2. Multiply by monthly seasonal factors
-      3. Add multiplicative noise
-      3b. Elasticity: scale by (price/ref)^(-ε) and a per-product
-          unit propensity — pure arithmetic on the float quantity, no RNG, so
-          determinism is preserved. Only active when ``unit_price`` is supplied
-          (the pipeline path) *and* ``models.quantity.elasticity.enabled``.
-      4. Round and clamp to [min_qty, max_qty]
+    ``extra`` starts at ``base_poisson_lambda``, the mean for everyday goods, and
+    is scaled by the kind of product (``State.product_extra_units``), the month,
+    the price relative to similar products, the popularity and lognormal noise.
 
-    Both stochastic draws are counter-based: the Poisson basket size is an
-    inverse-CDF lookup and the lognormal noise is ``exp(σ·Φ⁻¹(u))``, each keyed on
-    the line entity key ``(order_numbers, line_numbers)`` via ``hash_u01`` — so a
-    line's quantity is a pure function of its identity, independent of chunk_size
-    or worker count. Without a line key (direct callers) the draws fall back to
-    the chunk RNG (``rng.poisson`` / ``rng.lognormal``).
+    Companies (``segment_multiplier`` above 1) buy that many times the units of a
+    person, also of products a person buys one of, and up to that many times
+    ``max_qty``.
+
+    Both draws are keyed on ``(order_numbers, line_numbers)``, so a quantity does
+    not depend on the chunk or the worker. Direct callers without a line key use
+    ``rng`` instead.
 
     Parameters
     ----------
     rng : numpy.random.Generator
     order_dates : array-like of datetime64
     product_row_idx : array-like of int or None
-        Per-line row index into the product pool (``State.product_np`` /
-        ``State.product_popularity``); used for the propensity term.
+        Per-line row index into the product pool; None treats every line as
+        everyday goods of average popularity.
     unit_price : array-like of float or None
         Per-line base list price; used for the price-elasticity term.
     order_numbers, line_numbers : array-like of int or None
-        Per-line entity key for the counter-based draws; when ``None`` (direct
-        callers) the chunk RNG is used instead.
     segment_multiplier : array-like of float or None
-        Optional deterministic per-line customer-segment multiplier. It consumes
-        no random draws and is applied to every truncated-redraw candidate.
+        How many times the units of a person this buyer takes.
 
     Returns
     -------
@@ -315,91 +387,44 @@ def build_quantity(rng, order_dates, *, product_row_idx=None, unit_price=None,
     if n <= 0:
         return np.zeros(0, dtype=np.int32)
 
-    _keyed = order_numbers is not None and line_numbers is not None
-    lam = cfg["base_poisson_lambda"]
-
-    # Fixed per-row scale: month seasonality + price elasticity + product
-    # propensity. Stochastic Poisson/noise candidates are multiplied by this
-    # same scale on every truncated redraw.
-    order_months = np.asarray(order_dates).astype("datetime64[M]", copy=False)
-    unique_months, inv = np.unique(order_months, return_inverse=True)
-    month_of_year = (unique_months.astype("int64") % 12).astype(np.int64)
-    fixed_scale = cfg["monthly_factors"][month_of_year][inv].astype(
-        np.float64, copy=True,
-    )
+    times = np.ones(n, dtype=np.float64)
     if segment_multiplier is not None:
-        _segment = np.asarray(segment_multiplier, dtype=np.float64)
-        if _segment.shape != (n,):
-            raise SalesError(
-                f"segment_multiplier must have shape ({n},), got {_segment.shape}"
-            )
-        _segment = np.where(np.isfinite(_segment), _segment, 1.0)
-        fixed_scale *= np.clip(_segment, 0.1, 4.0)
+        times = np.asarray(segment_multiplier, dtype=np.float64)
+        if times.shape != (n,):
+            raise SalesError(f"segment_multiplier must have shape ({n},), got {times.shape}")
+        times = np.maximum(np.where(np.isfinite(times), times, 1.0), 1.0)
+    company = times > 1.0
 
-    # 3b. Elasticity + propensity — deterministic, no RNG draws.
+    calendar_month = np.asarray(order_dates).astype("datetime64[M]").astype(np.int64) % 12
+    extra = cfg["base_poisson_lambda"] * cfg["monthly_factors"][calendar_month]
+
+    units = getattr(State, "product_extra_units", None)
+    if product_row_idx is not None and units is not None:
+        kind = np.asarray(units, dtype=np.float64)[np.asarray(product_row_idx, dtype=np.int64)]
+        kind = kind / EVERYDAY_EXTRA_UNITS
+        extra *= np.where(company, np.maximum(kind, _COMPANY_MIN_KIND), kind)
+
+    # Elasticity + propensity: deterministic, no draws.
     el = cfg["elasticity"]
     if el.get("enabled") and unit_price is not None:
-        eps = el.get("price_elasticity", 0.0)
-        if eps != 0.0:
-            ref = _reference_price(el.get("reference_price"))
-            if ref > 0.0:
-                up = np.asarray(unit_price, dtype=np.float64)
-                price_factor = np.power(np.maximum(up, 0.01) / ref, -eps)
-                price_factor = np.where(np.isfinite(price_factor), price_factor, 1.0)
-                fixed_scale *= np.clip(
-                    price_factor, el.get("factor_lo", 0.4), el.get("factor_hi", 2.5),
-                )
-        fixed_scale *= _propensity_factor(product_row_idx, el)
-
-    sigma = cfg["noise_sigma"]
-    _order_numbers = np.asarray(order_numbers) if _keyed else None
-    _line_numbers = np.asarray(line_numbers) if _keyed else None
-
-    def _draw_candidate(indices, attempt):
-        """Draw a deterministic candidate for the selected row positions."""
-        _size = len(indices)
-        if _keyed:
-            _salt_step = 0x00000100000001B3
-            _pois_salt = np.uint64(
-                (int(_QTY_POISSON_SALT) + attempt * _salt_step) & 0xFFFFFFFFFFFFFFFF
+        if el.get("price_elasticity", 0.0) != 0.0:
+            extra *= _price_factor(
+                unit_price, _reference_price(el.get("reference_price"), product_row_idx), el,
             )
-            _noise_salt = np.uint64(
-                (int(_QTY_LOGNORMAL_SALT) + attempt * _salt_step) & 0xFFFFFFFFFFFFFFFF
-            )
-            _u_pois = hash_u01(
-                _pois_salt, _order_numbers[indices], _line_numbers[indices],
-            )
-            _candidate = (
-                pick_from_cdf(_poisson_cdf(lam), _u_pois).astype(np.float64) + 1.0
-            )
-            if sigma > 0.0:
-                _u_ln = hash_u01(
-                    _noise_salt, _order_numbers[indices], _line_numbers[indices],
-                )
-                _candidate *= np.exp(sigma * normal_ppf(_u_ln))
-        else:
-            _candidate = rng.poisson(lam, _size).astype(np.float64) + 1.0
-            if sigma > 0.0:
-                _candidate *= rng.lognormal(mean=0.0, sigma=sigma, size=_size)
-        return _candidate * fixed_scale[indices]
+        extra *= _propensity_factor(product_row_idx, el)
 
-    all_idx = np.arange(n, dtype=np.int64)
-    qty = _draw_candidate(all_idx, 0)
-    rounded = np.rint(qty).astype(np.int32)
+    if order_numbers is not None and line_numbers is not None:
+        u_noise = hash_u01(_QTY_LOGNORMAL_SALT, np.asarray(order_numbers), np.asarray(line_numbers))
+        u_units = hash_u01(_QTY_POISSON_SALT, np.asarray(order_numbers), np.asarray(line_numbers))
+    else:
+        u_noise, u_units = rng.random(n), rng.random(n)
+    sigma = np.where(company, np.maximum(cfg["noise_sigma"], _COMPANY_SIGMA), cfg["noise_sigma"])
+    if (sigma > 0.0).any():
+        extra *= np.exp(sigma * normal_ppf(u_noise))
 
-    # A hard np.clip censors every overflow at max_qty and creates a false modal
-    # bucket. Rejection sampling conditions the same model on Quantity<=max_qty;
-    # attempt-specific hash salts keep the keyed path byte-identical across
-    # chunk sizes and worker counts. The final clip is only a defensive fallback
-    # after the bounded number of redraws.
-    if cfg["truncate_at_max"] and cfg["max_redraw_attempts"] > 0:
-        overflow = rounded > cfg["max_qty"]
-        for attempt in range(1, cfg["max_redraw_attempts"] + 1):
-            if not overflow.any():
-                break
-            idx = np.flatnonzero(overflow)
-            qty[idx] = _draw_candidate(idx, attempt)
-            rounded[idx] = np.rint(qty[idx]).astype(np.int32)
-            overflow[idx] = rounded[idx] > cfg["max_qty"]
-
-    return np.clip(rounded, cfg["min_qty"], cfg["max_qty"])
+    extra = (1.0 + extra) * times - 1.0
+    most = np.maximum(np.rint(cfg["max_qty"] * times), 1).astype(np.int64)
+    # exp(-mean) has to stay a normal number.
+    extra = np.minimum(extra, 600.0)
+    qty = 1 + _poisson_up_to(extra, most - 1, u_units, cfg["truncate_at_max"])
+    return np.maximum(qty, cfg["min_qty"]).astype(np.int32)

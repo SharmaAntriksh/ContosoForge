@@ -16,18 +16,18 @@ import numpy as np
 import pandas as pd
 
 from src.exceptions import SalesError
-from src.defaults import ONLINE_SALES_REP_ROLE
+from src.defaults import (
+    ONLINE_SALES_REP_ROLE,
+    SALES_BLACK_FRIDAY_LIFTS,
+    SALES_CHRISTMAS_PEAK_LIFT,
+    SALES_FIXED_DAY_LIFTS,
+)
 from src.utils.config_helpers import int_or as _int_or
 
 
 def _as_np(x, dtype=None) -> np.ndarray:
     """Works for pandas Series/Index AND for already-materialized numpy arrays."""
     return np.asarray(x, dtype=dtype)
-
-
-def _bool_mask(x) -> np.ndarray:
-    """Ensure we always have a numpy bool mask."""
-    return np.asarray(x, dtype=bool)
 
 
 def ensure_dir(path: Union[str, Path]) -> None:
@@ -115,6 +115,25 @@ def _normalize_dt_any(x) -> Union[pd.Series, pd.DatetimeIndex]:
     return dt.dt.normalize() if hasattr(dt, "dt") else dt.normalize()
 
 
+def calendar_day_lifts(dates: pd.DatetimeIndex) -> np.ndarray:
+    """How busy each day is compared with a normal day: above 1 around Black
+    Friday and before Christmas, below 1 on Christmas Day and New Year's Day."""
+    lift = np.ones(len(dates), dtype=np.float64)
+    month, day = _as_np(dates.month), _as_np(dates.day)
+    for (m, d), factor in SALES_FIXED_DAY_LIFTS.items():
+        lift[(month == m) & (day == d)] = factor
+    advent = (month == 12) & (day <= 23)
+    lift[advent] = 1.0 + (SALES_CHRISTMAS_PEAK_LIFT - 1.0) * (day[advent] - 1) / 22.0
+
+    days = dates.to_numpy("datetime64[D]")
+    for year in np.unique(dates.year):
+        # The day after the fourth Thursday of November.
+        black_friday = np.busday_offset(f"{year}-11", 3, roll="forward", weekmask="Thu") + 1
+        for offset, factor in SALES_BLACK_FRIDAY_LIFTS.items():
+            lift[days == black_friday + offset] *= factor
+    return lift
+
+
 def build_weighted_date_pool(start: str, end: str, seed: int = 42) -> Tuple[np.ndarray, np.ndarray]:
     """
     Build a weighted daily date pool with realistic seasonality.
@@ -133,30 +152,18 @@ def build_weighted_date_pool(start: str, end: str, seed: int = 42) -> Tuple[np.n
 
     # Weekday effect (0=Mon..6=Sun) — within-month date distribution only.
     # Retail-typical pattern: midweek soft, Friday strong, weekend peaks.
-    # Year growth, monthly seasonality, promotional spikes, and one-off trends
-    # are controlled by macro_demand settings in models.yaml.
+    # Growth and the season of whole months come from macro_demand in models.yaml.
     weekday_w = np.array([0.85, 0.85, 0.90, 0.95, 1.10, 1.20, 1.15], dtype=np.float64)
     wdw = weekday_w[weekdays]
 
     noise = rng.uniform(0.98, 1.02, size=n).astype(np.float64)
 
-    weights = wdw * noise
-
-    # Occasional zero-sales days (outages / closures); kept low so day-level
-    # charts don't show a dead day every week.
-    blackout_rate = rng.uniform(0.01, 0.03)
-    blackout = rng.random(n) < blackout_rate
-    weights[_bool_mask(blackout)] = 0.0
-
-    total = float(weights.sum())
-    if total <= 0:
-        weights[:] = 1.0 / n
-    else:
-        weights /= total
-        # Clamp last element to prevent FP rounding from leaving sum != 1.0,
-        # which causes searchsorted out-of-bounds (CLAUDE.md gotcha #16).
-        # max(0, ...) guards against FP overshoot making it negative.
-        weights[-1] = max(0.0, 1.0 - weights[:-1].sum())
+    weights = wdw * noise * calendar_day_lifts(dates)
+    weights /= weights.sum()
+    # Clamp last element to prevent FP rounding from leaving sum != 1.0,
+    # which causes searchsorted out-of-bounds (CLAUDE.md gotcha #16).
+    # max(0, ...) guards against FP overshoot making it negative.
+    weights[-1] = max(0.0, 1.0 - weights[:-1].sum())
 
     return dates.to_numpy("datetime64[D]"), weights
 

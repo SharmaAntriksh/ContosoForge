@@ -9,6 +9,10 @@ Dates table is unique and contiguous (no missing days), which time intelligence 
 The "many vs one" side is inferred from the data (whichever side the other is a subset
 of), so it works regardless of TMDL cardinality quirks and 1:1 bidirectional tables.
 
+Each table's data is located from its own TMDL source expression (parquet file, CSV
+file or CSV folder), so new tables such as OrderHeader/OrderDetail need no mapping
+here. Works for parquet and CSV datasets; Delta datasets have no Power BI project.
+
 Usage:
     python scripts/verify_model_relationships.py "generated_datasets/<dataset folder>"
 
@@ -16,13 +20,14 @@ Exit code 0 = all passed, 1 = failures found.
 """
 from __future__ import annotations
 
+import re
 import sys
 from pathlib import Path
 
-import numpy as np
 import pandas as pd
 
-# TMDL model-table name -> packaged parquet path (relative to the dataset folder)
+# Fallback when a table's TMDL source cannot be parsed:
+# TMDL model-table name -> packaged path without extension (relative to the dataset folder)
 TBL2PARQUET = {
     "AcquisitionChannel": "dimensions/customer_acquisition_channels",
     "Budget": "facts/budget_yearly", "BudgetMonthly": "facts/budget_monthly",
@@ -44,7 +49,48 @@ TBL2PARQUET = {
     "Returns": "facts/returns", "Store": "dimensions/stores",
     "Supplier": "dimensions/suppliers", "Time": "dimensions/time",
     "Warehouse": "dimensions/warehouses", "Wishlist": "facts/customer_wishlists",
+    "OrderHeader": "facts/order_header", "OrderDetail": "facts/order_detail",
+    "PromotionCategoryScope": "dimensions/promotion_category_scope",
 }
+
+# The M source expressions the Power BI packager writes.
+_SOURCE_PATTERNS = (
+    re.compile(r'FxReadParquetFile\s*\(\s*"([^"]+)"\s*\)'),
+    re.compile(r'FxReadCSVFile\s*\(\s*"([^"]*)"\s*,\s*"([^"]+)"\s*\)'),
+    re.compile(r'Folder\.Files\s*\(\s*\w+\s*&\s*"([^"]+)"\s*\)'),
+)
+
+
+def table_sources(tables_dir: Path) -> dict[str, str]:
+    """TMDL table name -> data path relative to the dataset (no extension), from each table's M source."""
+    out: dict[str, str] = {}
+    for tmdl in sorted(tables_dir.glob("*.tmdl")):
+        text = tmdl.read_text(encoding="utf-8")
+        for pattern in _SOURCE_PATTERNS:
+            m = pattern.search(text)
+            if m:
+                parts = [g.replace("\\", "/").strip("/") for g in m.groups()]
+                out[tmdl.stem] = "/".join(x for x in parts if x)
+                break
+    return out
+
+
+def read_table(folder: Path, rel: str) -> pd.DataFrame | None:
+    """Read a packaged table: a parquet or CSV file, or a folder of parquet or CSV parts."""
+    base = folder / rel
+    for file in (base.with_name(base.name + ".parquet"), base.with_name(base.name + ".csv")):
+        if file.is_file():
+            return pd.read_parquet(file) if file.suffix == ".parquet" else pd.read_csv(file)
+    if base.is_dir():
+        if (base / "_delta_log").exists():
+            return None
+        parts = sorted(base.glob("*.parquet"))
+        if parts:
+            return pd.concat([pd.read_parquet(x) for x in parts], ignore_index=True)
+        parts = sorted(base.glob("*.csv"))
+        if parts:
+            return pd.concat([pd.read_csv(x) for x in parts], ignore_index=True)
+    return None
 # Columns that hold dates (normalized to day for comparison)
 DATE_COLS = {"OrderDate", "DueDate", "DeliveryDate", "Date", "ReturnDate",
              "SnapshotDate", "AddedDate", "StartDate", "EndDate", "ComplaintDate"}
@@ -75,23 +121,22 @@ def main() -> int:
         print("No relationships.tmdl found under the dataset (need the generated Power BI project).")
         return 2
 
+    sources = {**TBL2PARQUET, **table_sources(rel_paths[0].parent / "tables")}
     _cache: dict[str, pd.DataFrame | None] = {}
 
     def load(tbl: str) -> pd.DataFrame | None:
         if tbl not in _cache:
-            if tbl not in TBL2PARQUET:
-                _cache[tbl] = None
-            else:
-                p = folder / f"{TBL2PARQUET[tbl]}.parquet"
-                _cache[tbl] = pd.read_parquet(p) if p.exists() else None
+            rel = sources.get(tbl)
+            _cache[tbl] = read_table(folder, rel) if rel else None
         return _cache[tbl]
 
-    def col_vals(tbl: str, col: str) -> pd.Series | None:
+    def col_vals(tbl: str, col: str, as_date: bool = False) -> pd.Series | None:
         df = load(tbl)
         if df is None or col not in df.columns:
             return None
         s = df[col]
-        if col in DATE_COLS or pd.api.types.is_datetime64_any_dtype(s):
+        # CSV dates arrive as text: a key related to Dates.Date is always a date.
+        if as_date or col in DATE_COLS or pd.api.types.is_datetime64_any_dtype(s):
             s = pd.to_datetime(s, errors="coerce").dt.normalize()
         return s
 
@@ -121,8 +166,9 @@ def main() -> int:
     for r in rels:
         tag = "" if r.get("isActive", True) else " (inactive)"
         label = f"{r['fromT']}.{r['fromC']} -> {r['toT']}.{r['toC']}{tag}"
-        a = col_vals(r["fromT"], r["fromC"])
-        b = col_vals(r["toT"], r["toC"])
+        as_date = ("Dates", "Date") in ((r["fromT"], r["fromC"]), (r["toT"], r["toC"]))
+        a = col_vals(r["fromT"], r["fromC"], as_date)
+        b = col_vals(r["toT"], r["toC"], as_date)
         if a is None or b is None:
             miss = f"{r['fromT']}.{r['fromC']}" if a is None else f"{r['toT']}.{r['toC']}"
             _add(label, False, f"column/table not found: {miss}")
@@ -162,7 +208,7 @@ def main() -> int:
     print("=" * 70)
     print("DATES COVERAGE & HEALTH")
     print("=" * 70)
-    dates = col_vals("Dates", "Date")
+    dates = col_vals("Dates", "Date", as_date=True)
     if dates is None:
         _add("Dates table", False, "Dates.Date column not found")
     else:
@@ -179,7 +225,7 @@ def main() -> int:
         date_edges = [(r["fromT"], r["fromC"]) for r in rels
                       if r["toT"] == "Dates" and r["toC"] == "Date"]
         for t, c in date_edges:
-            s = col_vals(t, c)
+            s = col_vals(t, c, as_date=True)
             if s is None:
                 continue
             s = s.dropna()

@@ -320,3 +320,55 @@ def test_data_preview_supersedes_stale_requests_and_formats_page_numbers():
     assert 'maxHeight: 300, overflowY: "auto"' not in source
     assert "selectedDataset && !datasetExpanded && !tablesLoading" in source
     assert "selectedDataset && !datasetExpanded && selectedTable" in source
+
+
+def test_settings_forms_send_only_changed_fields():
+    # Sending every field let an out-of-date form (another tab, the YAML
+    # editor) put old values back.
+    source = (FRONTEND / "app.jsx").read_text(encoding="utf-8")
+    assert "pendingConfigRef.current = {...pendingConfigRef.current, [key]: value}" in source
+    assert "pendingModelsRef.current = {...pendingModelsRef.current, ...changes}" in source
+    assert "syncToBackend(next" not in source
+    assert "syncModelsForm(next)" not in source
+    # Applying the models YAML reloads the visual form.
+    apply_start = source.index("const saveModels")
+    apply_end = source.index("const resetModels", apply_start)
+    assert 'API + "/models/form"' in source[apply_start:apply_end]
+
+
+def test_help_texts_match_the_generator():
+    source = (FRONTEND / "app.jsx").read_text(encoding="utf-8")
+    assert "Fraction of customers who file at least one complaint." in source
+    assert "Fraction of orders that generate a complaint." not in source
+    assert "population weighting" not in source
+    assert "Annual compounding rate for projected rates beyond today." not in source
+    assert 'value="USD" readOnly' in source
+    assert "Brand Popularity" not in source
+
+
+def test_settings_saves_go_out_one_after_another():
+    # Two quick saves of one field could land in the wrong order and keep the older value.
+    source = (FRONTEND / "app.jsx").read_text(encoding="utf-8")
+    assert "configSaveChainRef.current = configSaveChainRef.current" in source
+    assert "modelsSaveChainRef.current = modelsSaveChainRef.current" in source
+
+
+def test_year_curve_mode_needs_manual_factors():
+    # The server keeps the mode only for a manual curve, so the control waits for factors.
+    source = (FRONTEND / "app.jsx").read_text(encoding="utf-8")
+    assert 'options={["once", "repeat"]} disabled={!mf.hasManualDemandFactors}' in source
+
+
+def test_generation_log_cursor_belongs_to_one_run():
+    source = (FRONTEND / "app.jsx").read_text(encoding="utf-8")
+    assert "&job_id=" in source
+    assert 'data.type === "new_job"' in source
+    assert "generationJobIdRef.current = (started && started.job_id) || null" in source
+
+
+def test_web_launcher_allows_its_own_host():
+    # The server answers only requests for localhost; another -Host_ is allowed for the run.
+    script = (REPO_ROOT / "scripts" / "run_web.ps1").read_text(encoding="utf-8")
+    assert "$env:WEB_ALLOWED_HOSTS" in script
+    assert '$BrowseHost = "127.0.0.1"' in script
+    assert 'Url = "http://${BrowseHost}:${Port}"' in script

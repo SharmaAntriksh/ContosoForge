@@ -80,7 +80,7 @@ python main.py --chunk-size 500000 --row-group-size 500000
 | `--config` | path | config.yaml | Config file path |
 | `--models-config` | path | models.yaml | Models config file path |
 | `--dry-run` | flag | - | Print resolved config, no generation |
-| `--clean` | flag | - | Delete output folders before running |
+| `--clean` | flag | - | Delete earlier outputs once this run has succeeded |
 | `--refresh-fx-master` | flag | - | Top up FX rates and exit |
 | `--no-report` | flag | - | Skip data quality report |
 | `-q` / `--quiet` | flag | - | Reduce log output |
@@ -104,11 +104,15 @@ Exit code 0 = all passed, 1 = failures.
 | Stores (6) | Counts, renovation date sanity, closing consistency |
 | Employees (5) | Hire/termination dates, IsActive consistency, hierarchy, no manager salespeople |
 | ESA Bridge (12) | StartDate <= EndDate, renovation current-segment rules, segment completeness, no overlaps, FK integrity, assignment within employment, no rows past closure, salesperson coverage per store-month |
-| Sales (6) | No manager keys, 100% ESA match, no sales during renovation, no sales after closure, no post-transfer leakage |
+| Sales (8) | No manager keys, sellers hold a configured sales role, IsSalesperson matches those roles, 100% ESA match, no sales during renovation, no sales after closure, no post-transfer leakage |
+
+The sales roles come from the packaged `config/config.yaml` (`employees.store_assignments.primary_sales_role`, plus the online sales role), never from the data's own `IsSalesperson` flag.
 
 ---
 
 ## Optimize Parquet
+
+Keeps every value exact (money stays float64) and skips Delta tables. Without `--in-place`, `optimized/` receives a complete copy of every parquet file.
 
 ```bash
 # Default (zstd compression, 1M row groups, writes to optimized/ subfolder)
@@ -151,7 +155,7 @@ python scripts/optimize_parquet.py "generated_datasets\...\PARQUET" -c none
 
 ## Optimize Delta Lake
 
-Compacts small Delta files into fewer, larger ones. Safe to run multiple times.
+Compacts small Delta files into fewer, larger ones. Tables with nothing to merge are left as they are. Files no current version uses are then deleted, which removes the tables' earlier versions; `--keep-history` keeps them. `--compression` recompresses only the files that are merged.
 
 ```bash
 # Default (256 MB target, compact + vacuum)
@@ -160,7 +164,7 @@ python scripts/optimize_delta.py "generated_datasets\...\DELTAPARQUET"
 # Larger target file size
 python scripts/optimize_delta.py "generated_datasets\...\DELTAPARQUET" --target-size 512
 
-# Recompress with ZSTD during compaction
+# Recompress the merged files with ZSTD
 python scripts/optimize_delta.py "generated_datasets\...\DELTAPARQUET" --compression zstd
 
 # Limit concurrency
@@ -181,13 +185,14 @@ python scripts/optimize_delta.py "generated_datasets\...\DELTAPARQUET" --min-fil
 | `--target-size` | int | 256 | Target file size in MB |
 | `--max-tasks` | int | CPU count | Max concurrent compaction tasks |
 | `--min-files` | int | 5 | Skip tables with fewer files than this |
-| `--compression` | str | keep existing | Recompress during compaction (case-insensitive: snappy, zstd, gzip, brotli, lz4, lz4_raw, uncompressed) |
+| `--compression` | str | keep existing | Recompress the files that are merged (case-insensitive: snappy, zstd, gzip, brotli, lz4, lz4_raw, uncompressed) |
+| `--keep-history` | flag | off | Keep the replaced files, so earlier table versions stay readable |
 
 ---
 
 ## Repartition Delta Lake
 
-Changes the partition layout of existing Delta tables. Streams per-partition to keep memory low. Only processes partitioned fact tables (dimensions are skipped automatically).
+Changes the partition layout of existing Delta tables. Streams per-partition to keep memory low. Processes partitioned fact tables and fact tables with a `Year` column (dimensions are skipped automatically). `Year` and `Month` are kept as columns, so `--partition-by none` can be undone later.
 
 ```bash
 # Demote Year+Month -> Year (fewer, larger files)

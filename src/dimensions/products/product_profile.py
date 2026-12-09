@@ -5,36 +5,11 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from src.defaults import GIFT_PRODUCT_SHARE, NOT_STOCKED_FULFILLMENT, SEASONAL_PRODUCT_SHARES
 from src.exceptions import ValidationError
 
-
-# ---------------------------------------------------------------------
-# Deterministic hashing utilities (no row-order dependence)
-# ---------------------------------------------------------------------
-_U64 = np.uint64
-_MASK64 = _U64(0xFFFFFFFFFFFFFFFF)
-
-
-def _splitmix64(x: np.ndarray) -> np.ndarray:
-    """Vectorized splitmix64 hash; returns uint64 array."""
-    z = (x + _U64(0x9E3779B97F4A7C15)) & _MASK64
-    z = (z ^ (z >> _U64(30))) * _U64(0xBF58476D1CE4E5B9) & _MASK64
-    z = (z ^ (z >> _U64(27))) * _U64(0x94D049BB133111EB) & _MASK64
-    return (z ^ (z >> _U64(31))) & _MASK64
-
-
-def _u01(u: np.ndarray) -> np.ndarray:
-    """Map uint64 -> float64 in [0,1)."""
-    return ((u >> _U64(11)).astype(np.float64)) * (1.0 / (1 << 53))
-
-
-def _base_uniform(uniq_base_u64: np.ndarray, seed: int, salt: int) -> np.ndarray:
-    s = _U64(int(seed) ^ int(salt))
-    return _u01(_splitmix64(uniq_base_u64 ^ s))
-
-
-
-# ---------------------------------------------------------------------
+from .families import family_keys, key_uniform as _base_uniform
+from .sourcing import SUBCATEGORY_SECTOR, certification
 
 
 # ---------------------------------------------------------------------
@@ -63,7 +38,7 @@ _COLOR_FAMILY_RULES: list[tuple[tuple[str, ...], str]] = [
 #
 # Keys: mat = materials, mw = material weights, wt = weight-kg range,
 #        sz = size class, sty = styles, ln = product lines,
-#        season = seasonal bias (optional), digital = no physical form
+#        season = seasonal bias (optional), digital / service = no physical form
 # ---------------------------------------------------------------------
 _SUBCATEGORY_ARCHETYPES: dict[str, dict] = {
     # ---- Audio (Category 1) ----
@@ -88,10 +63,10 @@ _SUBCATEGORY_ARCHETYPES: dict[str, dict] = {
     "Monitors":             {"mat": ["Plastic", "Aluminum"],                 "mw": [0.55, 0.45], "wt": (3.0, 12.0),   "sz": "md", "dims": {"L": (50, 80), "W": (5, 12), "H": (35, 55)},     "sty": ["Modern", "Minimalist"],            "ln": ["Core", "Pro", "Elite"]},
     "Projectors & Screens": {"mat": ["Plastic", "Aluminum"],                 "mw": [0.60, 0.40], "wt": (2.0, 8.0),    "sz": "md", "sty": ["Modern", "Classic"],                               "ln": ["Core", "Pro"]},
     "Printers, Scanners & Fax": {"mat": ["Plastic", "Steel"],               "mw": [0.70, 0.30], "wt": (3.0, 15.0),   "sz": "md", "sty": ["Classic", "Modern"],                               "ln": ["Core", "Pro", "Essentials"]},
-    "Computer Setup & Service": {"mat": ["Plastic"],                         "mw": [1.0],        "wt": (0.10, 1.0),   "sz": "xs", "sty": ["Classic"],                                         "ln": ["Core", "Essentials"]},
+    "Computer Setup & Service": {"mat": ["Service"],                         "mw": [1.0],        "wt": (0.0, 0.0),    "sz": "digital", "sty": ["Classic"],                                    "ln": ["Core", "Essentials"], "service": True},
     "Computers Accessories": {"mat": ["Plastic", "Rubber", "Aluminum"],      "mw": [0.50, 0.25, 0.25], "wt": (0.05, 1.0), "sz": "xs", "sty": ["Modern", "Classic"],                           "ln": ["Core", "Essentials"]},
     # ---- Cameras and camcorders (Category 4) ----
-    "Digital Cameras":      {"mat": ["Aluminum", "Plastic"],                 "mw": [0.55, 0.45], "wt": (0.15, 0.50),  "sz": "sm", "sty": ["Modern", "Classic", "Premium"],                    "ln": ["Core", "Pro", "Elite"]},
+    "Digital Cameras":      {"mat": ["Aluminum", "Plastic"],                 "mw": [0.55, 0.45], "wt": (0.15, 0.50),  "sz": "sm", "sty": ["Modern", "Classic", "Premium"],                    "ln": ["Core", "Pro", "Elite"], "season": "Holiday"},
     "Digital SLR Cameras":  {"mat": ["Aluminum", "Plastic"],                 "mw": [0.60, 0.40], "wt": (0.50, 1.50),  "sz": "sm", "sty": ["Premium", "Classic", "Modern"],                    "ln": ["Pro", "Elite", "Studio"]},
     "Film Cameras":         {"mat": ["Aluminum", "Plastic"],                 "mw": [0.60, 0.40], "wt": (0.30, 1.00),  "sz": "sm", "sty": ["Vintage", "Classic"],                              "ln": ["Classic", "Studio"]},
     "Camcorders":           {"mat": ["Plastic", "Aluminum"],                 "mw": [0.55, 0.45], "wt": (0.30, 1.00),  "sz": "sm", "sty": ["Modern", "Classic"],                               "ln": ["Core", "Pro", "Studio"]},
@@ -106,9 +81,9 @@ _SUBCATEGORY_ARCHETYPES: dict[str, dict] = {
     "Movie DVD":            {"mat": ["Plastic"],                             "mw": [1.0],        "wt": (0.08, 0.15),  "sz": "xs", "sty": ["Classic"],                                         "ln": ["Classic", "Essentials"]},
     "Audio Books":          {"mat": ["Plastic"],                             "mw": [1.0],        "wt": (0.08, 0.20),  "sz": "xs", "sty": ["Classic"],                                         "ln": ["Classic", "Essentials"]},
     # ---- Games and Toys (Category 7) ----
-    "Boxed Games":          {"mat": ["Plastic", "Cardboard"],                "mw": [0.45, 0.55], "wt": (0.20, 1.50),  "sz": "sm", "sty": ["Casual", "Modern"],                                "ln": ["Core", "Active", "Studio"]},
+    "Boxed Games":          {"mat": ["Plastic", "Cardboard"],                "mw": [0.45, 0.55], "wt": (0.20, 1.50),  "sz": "sm", "sty": ["Casual", "Modern"],                                "ln": ["Core", "Active", "Studio"], "season": "Holiday"},
     "Download Games":       {"mat": ["Digital"],                             "mw": [1.0],        "wt": (0.0, 0.0),    "sz": "digital", "sty": ["Casual", "Modern"],                            "ln": ["Core", "Active", "Studio"], "digital": True},
-    "Games Accessories":    {"mat": ["Plastic", "Rubber"],                   "mw": [0.65, 0.35], "wt": (0.10, 0.50),  "sz": "sm", "sty": ["Modern", "Sport"],                                 "ln": ["Core", "Active"]},
+    "Games Accessories":    {"mat": ["Plastic", "Rubber"],                   "mw": [0.65, 0.35], "wt": (0.10, 0.50),  "sz": "sm", "sty": ["Modern", "Sport"],                                 "ln": ["Core", "Active"], "season": "Holiday"},
     # ---- Home Appliances (Category 8) ----
     "Washers & Dryers":     {"mat": ["Steel"],                               "mw": [1.0],        "wt": (50.0, 90.0),  "sz": "xl", "sty": ["Classic", "Modern"],                               "ln": ["Home", "Essentials"]},
     "Refrigerators":        {"mat": ["Steel"],                               "mw": [1.0],        "wt": (40.0, 120.0), "sz": "xl", "sty": ["Classic", "Modern"],                               "ln": ["Home", "Essentials"]},
@@ -137,7 +112,7 @@ _SUBCATEGORY_ARCHETYPES: dict[str, dict] = {
     "Skincare":              {"mat": ["Plastic", "Glass"],                    "mw": [0.55, 0.45], "wt": (0.02, 0.25),  "sz": "xs", "sty": ["Modern", "Premium", "Minimalist"],                      "ln": ["Core", "Pro", "Essentials"]},
     "Haircare":              {"mat": ["Plastic"],                             "mw": [1.0],        "wt": (0.10, 0.50),  "sz": "xs", "sty": ["Modern", "Classic"],                                     "ln": ["Core", "Essentials", "Pro"]},
     "Vitamins & Supplements": {"mat": ["Plastic"],                            "mw": [1.0],        "wt": (0.05, 0.30),  "sz": "xs", "sty": ["Classic", "Modern"],                                     "ln": ["Core", "Essentials"]},
-    "Fragrances":            {"mat": ["Glass", "Aluminum"],                   "mw": [0.65, 0.35], "wt": (0.03, 0.20),  "sz": "xs", "sty": ["Premium", "Modern", "Classic"],                         "ln": ["Core", "Pro", "Elite"]},
+    "Fragrances":            {"mat": ["Glass", "Aluminum"],                   "mw": [0.65, 0.35], "wt": (0.03, 0.20),  "sz": "xs", "sty": ["Premium", "Modern", "Classic"],                         "ln": ["Core", "Pro", "Elite"], "season": "Holiday"},
     "Oral Care":             {"mat": ["Plastic"],                             "mw": [1.0],        "wt": (0.05, 0.30),  "sz": "xs", "sty": ["Modern", "Classic"],                                     "ln": ["Core", "Essentials"]},
     # ---- Home & Furniture (Category 12) ----
     "Living Room Furniture": {"mat": ["Wood", "Fabric", "Steel"],             "mw": [0.45, 0.35, 0.20], "wt": (5.0, 80.0),   "sz": "xl", "sty": ["Modern", "Classic", "Minimalist"],                 "ln": ["Home", "Classic", "Studio"]},
@@ -152,10 +127,10 @@ _SUBCATEGORY_ARCHETYPES: dict[str, dict] = {
     "Water Sports":          {"mat": ["Nylon", "Rubber", "Plastic"],          "mw": [0.40, 0.35, 0.25], "wt": (0.20, 5.0),   "sz": "sm", "sty": ["Sport", "Modern"],                                 "ln": ["Active", "Core"], "season": "Summer"},
     "Team Sports":           {"mat": ["Leather", "Rubber", "Polyester"],      "mw": [0.35, 0.35, 0.30], "wt": (0.10, 2.0),   "sz": "sm", "sty": ["Sport", "Classic"],                                "ln": ["Active", "Core"]},
     # ---- Office & Stationery (Category 14) ----
-    "Paper & Notebooks":     {"mat": ["Paper", "Cardboard"],                  "mw": [0.70, 0.30], "wt": (0.05, 0.50),  "sz": "xs", "sty": ["Classic", "Modern"],                                    "ln": ["Core", "Essentials"]},
-    "Writing Instruments":   {"mat": ["Plastic", "Aluminum"],                 "mw": [0.60, 0.40], "wt": (0.01, 0.10),  "sz": "xs", "sty": ["Classic", "Modern", "Premium"],                         "ln": ["Core", "Essentials", "Pro"]},
-    "Desk Organizers":       {"mat": ["Plastic", "Steel", "Wood"],            "mw": [0.45, 0.30, 0.25], "wt": (0.10, 2.0),   "sz": "sm", "sty": ["Modern", "Classic", "Minimalist"],                 "ln": ["Core", "Essentials"]},
-    "Bags & Cases":          {"mat": ["Nylon", "Polyester", "Leather"],       "mw": [0.40, 0.35, 0.25], "wt": (0.30, 3.0),   "sz": "sm", "sty": ["Modern", "Classic", "Casual"],                     "ln": ["Core", "Pro"]},
+    "Paper & Notebooks":     {"mat": ["Paper", "Cardboard"],                  "mw": [0.70, 0.30], "wt": (0.05, 0.50),  "sz": "xs", "sty": ["Classic", "Modern"],                                    "ln": ["Core", "Essentials"], "season": "BackToSchool"},
+    "Writing Instruments":   {"mat": ["Plastic", "Aluminum"],                 "mw": [0.60, 0.40], "wt": (0.01, 0.10),  "sz": "xs", "sty": ["Classic", "Modern", "Premium"],                         "ln": ["Core", "Essentials", "Pro"], "season": "BackToSchool"},
+    "Desk Organizers":       {"mat": ["Plastic", "Steel", "Wood"],            "mw": [0.45, 0.30, 0.25], "wt": (0.10, 2.0),   "sz": "sm", "sty": ["Modern", "Classic", "Minimalist"],                 "ln": ["Core", "Essentials"], "season": "BackToSchool"},
+    "Bags & Cases":          {"mat": ["Nylon", "Polyester", "Leather"],       "mw": [0.40, 0.35, 0.25], "wt": (0.30, 3.0),   "sz": "sm", "sty": ["Modern", "Classic", "Casual"],                     "ln": ["Core", "Pro"], "season": "BackToSchool"},
     # ---- Garden & Outdoor Living (Category 15) ----
     "Power Tools":           {"mat": ["Steel", "Plastic"],                    "mw": [0.55, 0.45], "wt": (1.0, 10.0),   "sz": "sm", "sty": ["Modern", "Classic"],                                    "ln": ["Core", "Pro"]},
     "Hand Tools":            {"mat": ["Steel", "Rubber", "Wood"],             "mw": [0.50, 0.25, 0.25], "wt": (0.10, 2.0),   "sz": "xs", "sty": ["Classic"],                                        "ln": ["Core", "Essentials"]},
@@ -186,6 +161,11 @@ for _sc_name, _arch in list(_SUBCATEGORY_ARCHETYPES.items()) + [("_DEFAULT", _DE
     if len(_arch["mat"]) != len(_arch["mw"]):
         raise ValidationError(f"product_profile._SUBCATEGORY_ARCHETYPES[{_sc_name!r}] mat/mw length mismatch")
 del _sc_name, _arch, _mw_sum
+if set(SUBCATEGORY_SECTOR) != set(_SUBCATEGORY_ARCHETYPES):
+    raise ValidationError(
+        "defaults.SUPPLIER_SECTORS and product_profile._SUBCATEGORY_ARCHETYPES list different subcategories: "
+        f"{sorted(set(SUBCATEGORY_SECTOR) ^ set(_SUBCATEGORY_ARCHETYPES))}"
+    )
 
 _SIZE_DIMS: dict[str, dict] = {
     "xs":      {"L": (3, 15),   "W": (2, 10),   "H": (1, 8)},
@@ -197,10 +177,17 @@ _SIZE_DIMS: dict[str, dict] = {
 }
 
 
+# Keywords match whole words of the product name. Descriptions are free text
+# ("ideal for school", "documents") and say little about the target customer.
 _AGE_KEYWORDS: list[tuple[tuple[str, ...], str]] = [
-    (("baby", "infant", "toddler"), "Baby"),
+    (("baby", "babies", "infant", "infants", "toddler", "toddlers"), "Baby"),
     (("kid", "kids", "child", "children", "youth"), "Kids"),
-    (("teen", "teenage"), "Teen"),
+    (("teen", "teens", "teenage"), "Teen"),
+]
+
+_GENDER_KEYWORDS: list[tuple[tuple[str, ...], str]] = [
+    (("women", "womens", "woman", "female", "girl", "girls", "lady", "ladies"), "Female"),
+    (("men", "mens", "male", "boy", "boys", "gentleman", "gentlemen"), "Male"),
 ]
 
 
@@ -211,6 +198,15 @@ _SEASON_KEYWORDS: list[tuple[tuple[str, ...], str]] = [
     (("spring",), "Spring"),
     (("back to school", "school"), "BackToSchool"),
 ]
+
+
+def _match_keywords(names: pd.Series, rules: list[tuple[tuple[str, ...], str]]) -> pd.Series:
+    """Label of the first rule with a whole word in the (lowercase) name, else ""."""
+    out = pd.Series("", index=names.index, dtype="string")
+    for words, label in rules:
+        hit = names.str.contains(rf"\b(?:{'|'.join(words)})\b", regex=True)
+        out = out.mask((out == "") & hit, label)
+    return out
 
 
 # Subcategory-driven fallbacks for AgeGroup / TargetGender. Product names rarely
@@ -316,8 +312,8 @@ def enrich_products_attributes(
     """
     out = df.copy()
 
-    # Base keys
-    base = pd.to_numeric(out.get("BaseProductID", out["ProductKey"]), errors="coerce").fillna(0).astype("int64").to_numpy()
+    # One draw per family: colors and variants share everything set here.
+    base = family_keys(out)
     uniq_base, inv = np.unique(base, return_inverse=True)
     b_u64 = uniq_base.astype("uint64", copy=False)
 
@@ -344,10 +340,8 @@ def enrich_products_attributes(
         pd.Series(base, index=out.index)
     ).first().reindex(uniq_base, fill_value="Unknown").to_numpy()
 
-    # Text for keyword matching (AgeGroup, SeasonalityProfile)
+    # Text for keyword matching (AgeGroup, SeasonalityProfile, TargetGender)
     name_l = _lower_series(out.get("ProductName", pd.Series("", index=out.index)))
-    desc_l = _lower_series(out.get("ProductDescription", pd.Series("", index=out.index)))
-    text_l = (name_l + " " + desc_l).astype("string")
 
     # --- Material, Style, ProductLine (archetype-driven) ---
     u_mat = _base_uniform(b_u64, seed, 0x11111111)[inv]
@@ -394,12 +388,7 @@ def enrich_products_attributes(
     out["ProductLine"] = pd.Series(ln, index=out.index, dtype="string")
 
     # AgeGroup: name keyword first, then subcategory profile, default "Adult"
-    age = pd.Series("", index=out.index, dtype="string")
-    for keys, val in _AGE_KEYWORDS:
-        mask = False
-        for k in keys:
-            mask = mask | text_l.str.contains(k, regex=False)
-        age = age.mask((age == "") & mask, val)
+    age = _match_keywords(name_l, _AGE_KEYWORDS)
     # Subcategory fallback for rows with no name keyword (hash-seeded per base).
     u_age = _base_uniform(b_u64, seed, 0x7C7C7C7C)[inv]
     age_arr = age.to_numpy(copy=True).astype(object)
@@ -414,13 +403,8 @@ def enrich_products_attributes(
     age = age.mask(age == "", "Adult")
     out["AgeGroup"] = age.astype("string")
 
-    # SeasonalityProfile: keyword first, then archetype bias, then default
-    seas = pd.Series("", index=out.index, dtype="string")
-    for keys, val in _SEASON_KEYWORDS:
-        mask = False
-        for k in keys:
-            mask = mask | text_l.str.contains(k, regex=False)
-        seas = seas.mask((seas == "") & mask, val)
+    # SeasonalityProfile: keyword first, then the season of the subcategory
+    seas = _match_keywords(name_l, _SEASON_KEYWORDS)
 
     if (seas == "").any():
         u_seas = _base_uniform(b_u64, seed, 0x44444444)[inv]
@@ -432,27 +416,12 @@ def enrich_products_attributes(
             sc_season = arch.get("season")
             u_s = u_seas[sc_mask]
             if sc_season:
-                # Higher probability for the archetype's natural season
-                seas_arr[sc_mask] = np.where(
-                    u_s < 0.40, sc_season,
-                    np.where(u_s < 0.70, "None",
-                    np.where(u_s < 0.80, "Holiday",
-                    np.where(u_s < 0.90, "Winter", "Summer"))))
+                seas_arr[sc_mask] = np.where(u_s < SEASONAL_PRODUCT_SHARES[sc_season], sc_season, "None")
             else:
-                seas_arr[sc_mask] = np.where(
-                    u_s < 0.70, "None",
-                    np.where(u_s < 0.78, "Holiday",
-                    np.where(u_s < 0.86, "Winter",
-                    np.where(u_s < 0.93, "Summer", "BackToSchool"))))
+                seas_arr[sc_mask] = np.where(u_s < GIFT_PRODUCT_SHARE, "Holiday", "None")
         # Fallback for unmatched subcategories
         still_empty = seas_arr == ""
-        if still_empty.any():
-            u_s = u_seas[still_empty]
-            seas_arr[still_empty] = np.where(
-                u_s < 0.70, "None",
-                np.where(u_s < 0.78, "Holiday",
-                np.where(u_s < 0.86, "Winter",
-                np.where(u_s < 0.93, "Summer", "BackToSchool"))))
+        seas_arr[still_empty] = np.where(u_seas[still_empty] < GIFT_PRODUCT_SHARE, "Holiday", "None")
         seas = pd.Series(seas_arr, index=out.index, dtype="string")
     out["SeasonalityProfile"] = seas.astype("string")
 
@@ -468,6 +437,7 @@ def enrich_products_attributes(
     W_dim = np.full(n_base, 15.0, dtype=np.float64)
     H = np.full(n_base, 10.0, dtype=np.float64)
     is_digital_base = np.zeros(n_base, dtype=bool)
+    is_service_base = np.zeros(n_base, dtype=bool)
     # size_bucket: 0=small, 1=medium, 2=large (used by downstream sections)
     size_bucket = np.full(n_base, 0, dtype=np.int64)
 
@@ -475,12 +445,12 @@ def enrich_products_attributes(
         b_mask = _base_subcat == sc_name
         if not b_mask.any():
             continue
-        if arch.get("digital", False):
+        if arch.get("digital", False) or arch.get("service", False):
             w_kg[b_mask] = 0.0
             L[b_mask] = 0.0
             W_dim[b_mask] = 0.0
             H[b_mask] = 0.0
-            is_digital_base[b_mask] = True
+            (is_digital_base if arch.get("digital", False) else is_service_base)[b_mask] = True
             continue
         wt_lo, wt_hi = arch["wt"]
         w_kg[b_mask] = wt_lo + u_w[b_mask] * (wt_hi - wt_lo)
@@ -508,13 +478,14 @@ def enrich_products_attributes(
         H[unmatched_b] = sz["H"][0] + u_d3[unmatched_b] * (sz["H"][1] - sz["H"][0])
 
     vol = L * W_dim * H
+    no_goods = is_digital_base | is_service_base
 
     # Shipping class thresholds
     freight = (w_kg >= 35.0) | (vol >= 150_000.0)
     oversize = (~freight) & ((w_kg >= 15.0) | (vol >= 90_000.0))
     ship_class = np.where(
-        is_digital_base, "Digital",
-        np.where(freight, "Freight", np.where(oversize, "Oversize", "Standard")))
+        is_digital_base, "Digital", np.where(is_service_base, "Service",
+        np.where(freight, "Freight", np.where(oversize, "Oversize", "Standard"))))
 
     # Fragile/Hazmat (base)
     u_frag = _base_uniform(b_u64, seed, 0xA0A0A0A0)
@@ -525,8 +496,8 @@ def enrich_products_attributes(
     base_mat = mat_row.groupby(pd.Series(base, index=out.index)).first()
     base_mat = base_mat.reindex(uniq_base, fill_value="Plastic").astype("string").to_numpy()
 
-    fragile_base = ((u_frag < 0.10) | np.isin(base_mat, ["Glass", "Ceramic"])) & (~is_digital_base)
-    haz_base = (u_haz < 0.01) & (~is_digital_base)
+    fragile_base = ((u_frag < 0.10) | np.isin(base_mat, ["Glass", "Ceramic"])) & (~no_goods)
+    haz_base = (u_haz < 0.01) & (~no_goods)
 
     # Lead time depends on shipping class
     u_lt = _base_uniform(b_u64, seed, 0xC0C0C0C0)
@@ -534,19 +505,19 @@ def enrich_products_attributes(
     lead[ship_class == "Standard"] = (2 + np.floor(u_lt[ship_class == "Standard"] * 9)).astype(np.int64)
     lead[ship_class == "Oversize"] = (5 + np.floor(u_lt[ship_class == "Oversize"] * 17)).astype(np.int64)
     lead[ship_class == "Freight"] = (10 + np.floor(u_lt[ship_class == "Freight"] * 36)).astype(np.int64)
-    # Digital → 0 (already zeroed)
+    # Digital and services → 0 (already zeroed)
 
     # Case pack qty
     u_cp = _base_uniform(b_u64, seed, 0xD0D0D0D0)
     case_opts = [1, 2, 4, 6, 8, 12, 24]
     case_pack = np.array(case_opts, dtype=np.int64)[np.clip((u_cp * len(case_opts)).astype(np.int64), 0, len(case_opts) - 1)]
-    case_pack[is_digital_base] = 1
+    case_pack[no_goods] = 1
 
     # Fulfillment type
     u_f = _base_uniform(b_u64, seed, 0xE0E0E0E0)
     fulfil = np.where(
-        is_digital_base, "Digital",
-        np.where(u_f < 0.70, "Stocked", np.where(u_f < 0.88, "3PL", "DropShip")))
+        is_digital_base, "Digital", np.where(is_service_base, "Service",
+        np.where(u_f < 0.70, "Stocked", np.where(u_f < 0.88, "3PL", "DropShip"))))
 
     # Broadcast logistics to rows
     out["WeightKg"] = pd.Series(w_kg[inv], index=out.index).astype("float32")
@@ -567,6 +538,7 @@ def enrich_products_attributes(
     ship = out["ShippingClass"].astype("string")
     ship_arr = ship.to_numpy()
     is_digital = is_digital_base[inv]
+    is_service = is_service_base[inv]
 
     # Store vs online channel mix (one base-level uniform, disjoint ranges):
     #   - digital products are online-only (no shelf presence)
@@ -583,7 +555,7 @@ def enrich_products_attributes(
     out["EligibleOnline"] = ~store_only
 
     # Marketplace: avoid hazmat/freight, then probabilistic
-    eligible_mkt = (~is_haz) & (ship != "Freight") & (u_ch < 0.70)
+    eligible_mkt = (~is_haz) & (~is_service) & (ship != "Freight") & (u_ch < 0.70)
     out["EligibleMarketplace"] = eligible_mkt
 
     # B2B: small share + bias if Class contains business/enterprise
@@ -627,13 +599,9 @@ def enrich_products_attributes(
     out["CountryOfOrigin"] = pd.Series(coo, index=out.index, dtype="string")
 
     u_cert = _base_uniform(b_u64, seed, 0x3A3A3A3A)[inv]
-    cert = np.where(
-        u_cert < 0.25, "CE",
-        np.where(u_cert < 0.45, "UL",
-        np.where(u_cert < 0.60, "ISO",
-        np.where(u_cert < 0.68, "FDA", "None"))),
+    out["CertificationType"] = pd.Series(
+        certification(_subcat_names, u_cert), index=out.index, dtype="string"
     )
-    out["CertificationType"] = pd.Series(cert, index=out.index, dtype="string")
 
     u_asm = _base_uniform(b_u64, seed, 0x4A4A4A4A)[inv]
     asm_prob = np.where(size_bucket[inv] == 2, 0.55, np.where(size_bucket[inv] == 1, 0.25, 0.08))
@@ -662,13 +630,7 @@ def enrich_products_attributes(
     )
 
     # TargetGender: name keyword first, then subcategory profile, default Unisex.
-    _GENDER_MALE_KW = ("men", " male", "boy", "gentleman")
-    _GENDER_FEMALE_KW = ("women", "woman", " female", "girl", "lady", "ladies")
-    tg = pd.Series("", index=out.index, dtype="string")
-    for kw in _GENDER_FEMALE_KW:
-        tg = tg.mask((tg == "") & text_l.str.contains(kw, regex=False), "Female")
-    for kw in _GENDER_MALE_KW:
-        tg = tg.mask((tg == "") & text_l.str.contains(kw, regex=False), "Male")
+    tg = _match_keywords(name_l, _GENDER_KEYWORDS)
     # Subcategory fallback for rows with no name keyword (hash-seeded per base).
     u_gen = _base_uniform(b_u64, seed, 0x6E6E6E6E)[inv]
     tg_arr = tg.to_numpy(copy=True).astype(object)
@@ -690,6 +652,13 @@ def enrich_products_attributes(
         out.loc[dm, "PackagingType"] = "Digital"
         out.loc[dm, "AssemblyRequired"] = False
         out.loc[dm, "IsGiftEligible"] = True
+
+    # --- Service overrides: nothing is made, certified, packed or assembled ---
+    if is_service.any():
+        out.loc[is_service, "PackagingType"] = "Service"
+        out.loc[is_service, "CountryOfOrigin"] = "N/A"
+        out.loc[is_service, "CertificationType"] = "None"
+        out.loc[is_service, "AssemblyRequired"] = False
 
     # --- Rank-dependent columns (BrandTier + dependents) ---
     # Skipped in parallel chunk mode; computed on full dataset after merge.
@@ -721,6 +690,12 @@ def apply_post_merge_enrichment(df: pd.DataFrame, seed: int) -> pd.DataFrame:
     b_u64 = uniq_base.astype("uint64", copy=False)
     N = len(out)
 
+    # Quality and policy columns are shared by all colors of a product (fam);
+    # demand and perception columns are per product (base).
+    fam = family_keys(out)
+    is_service = (out["FulfillmentType"] == "Service").to_numpy(dtype=bool)
+    not_stocked = out["FulfillmentType"].isin(NOT_STOCKED_FULFILLMENT).to_numpy(dtype=bool)
+
     # --- BrandTier from ListPrice (rank-based) ---
     up = pd.to_numeric(out.get("ListPrice", 0.0), errors="coerce").to_numpy(dtype=np.float64, copy=False)
 
@@ -739,12 +714,15 @@ def apply_post_merge_enrichment(df: pd.DataFrame, seed: int) -> pd.DataFrame:
         tier[order[:c1]] = "Value"
         tier[order[c1:c2]] = "Mainstream"
         tier[order[c2:]] = "Premium"
+        # A family on a cut point takes the tier of its cheapest member.
+        families, first = np.unique(fam[order], return_index=True)
+        tier[idx] = tier[order[first]][np.searchsorted(families, fam[idx])]
 
     out["BrandTier"] = pd.Series(tier, index=out.index, dtype="string")
     bt = out["BrandTier"].astype("string")
 
     # --- Quality / returns (BrandTier-dependent) ---
-    u_q = _base_uniform(b_u64, seed, 0xABABABAB)[inv]
+    u_q = _base_uniform(fam, seed, 0xABABABAB)
 
     warr = np.where(
         bt == "Premium",
@@ -755,6 +733,7 @@ def apply_post_merge_enrichment(df: pd.DataFrame, seed: int) -> pd.DataFrame:
             np.where(u_q < 0.70, 12, 24),
         ),
     )
+    warr = np.where(is_service, 0, warr)
     out["WarrantyMonths"] = pd.Series(warr, index=out.index).astype("int32")
 
     fragile = out["IsFragile"].to_numpy(dtype=bool, copy=False)
@@ -769,7 +748,7 @@ def apply_post_merge_enrichment(df: pd.DataFrame, seed: int) -> pd.DataFrame:
     out["ReturnRateBase"] = pd.Series(rr, index=out.index).astype("float32")
 
     base_def = 0.002 + (bt == "Value").to_numpy(dtype=np.float64, copy=False) * 0.006 + is_haz.astype(np.float64) * 0.003
-    jitter_d = (_base_uniform(b_u64, seed, 0xCDCDCDCD)[inv] * 0.005)
+    jitter_d = (_base_uniform(fam, seed, 0xCDCDCDCD) * 0.005)
     dr = np.clip(base_def + jitter_d, 0.0005, 0.05)
     out["DefectRateBase"] = pd.Series(dr, index=out.index).astype("float32")
 
@@ -777,7 +756,7 @@ def apply_post_merge_enrichment(df: pd.DataFrame, seed: int) -> pd.DataFrame:
     out["ReturnWindowDays"] = pd.Series(rw, index=out.index).astype("int32")
 
     # --- SustainabilityScore (BrandTier-dependent) ---
-    u_sus = _base_uniform(b_u64, seed, 0x2A2A2A2A)[inv]
+    u_sus = _base_uniform(fam, seed, 0x2A2A2A2A)
     mat_vals = out["Material"].astype(str).to_numpy()
     tier_num = np.where(bt == "Premium", 0.7, np.where(bt == "Mainstream", 0.5, 0.3))
     mat_eco_bonus = np.where(
@@ -806,19 +785,19 @@ def apply_post_merge_enrichment(df: pd.DataFrame, seed: int) -> pd.DataFrame:
 
     # Reorder point ~ avg daily demand x lead time. Scale the popularity-based
     # velocity (0-1) into realistic units/day so ROP lands in the tens-to-low-
-    # thousands instead of single digits (the inventory engine consumes these
-    # directly). Digital/zero-lead items collapse to the floor — they don't
-    # need replenishment.
+    # thousands instead of single digits. Products never held in stock get 0.
     _DAILY_DEMAND_MAX = 60.0  # units/day for a top-popularity product
     daily_demand = velocity_est * _DAILY_DEMAND_MAX
     lead_arr = out["LeadTimeDays"].to_numpy(dtype=np.int64, copy=False)
     u_rop = _base_uniform(b_u64, seed, 0x6A6A6A6A)[inv]
     rop_base = daily_demand * lead_arr * (0.8 + 0.4 * u_rop)
     ReorderPointUnits = np.clip(rop_base.astype("int64"), 10, 20000)
+    ReorderPointUnits = np.where(not_stocked, 0, ReorderPointUnits)
     out["ReorderPointUnits"] = pd.Series(ReorderPointUnits, index=out.index).astype("int32")
 
     u_ss = _base_uniform(b_u64, seed, 0x7A7A7A7A)[inv]
     SafetyStockUnits = np.clip((ReorderPointUnits * (0.2 + u_ss * 0.3)).astype("int64"), 5, 6000)
+    SafetyStockUnits = np.where(not_stocked, 0, SafetyStockUnits)
     out["SafetyStockUnits"] = pd.Series(SafetyStockUnits, index=out.index).astype("int32")
 
     # --- Market & Customer Perception (BrandTier-dependent) ---

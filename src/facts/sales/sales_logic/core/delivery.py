@@ -8,6 +8,7 @@ import numpy as np
 # re-exported here so existing import paths keep working; it was previously
 # duplicated in this module.
 from ..globals import fmt  # noqa: F401  (re-export for core + tests)
+from src.defaults import TAKE_AWAY_CHANNELS
 from src.utils.hashing import GOLDEN, MIX_A, hash_u01, splitmix64
 
 
@@ -105,6 +106,20 @@ def _delay_from_quantile(t: np.ndarray, dmin: int, dmax: int, mode: int,
 _TWO_POW_63 = np.float64(9223372036854775808.0)  # 2**63
 
 
+def handed_over_at_once(channel_keys, delivery_kind) -> np.ndarray:
+    """Bool per line: the customer has the product on the order date.
+
+    ``delivery_kind`` per line is 0 normal, 1 too large to take along, 2 download
+    (None = all normal). Purchases in a store or at a kiosk are taken along unless
+    they are too large. Downloads arrive at once through every channel.
+    """
+    at_counter = np.isin(np.asarray(channel_keys), TAKE_AWAY_CHANNELS)
+    if delivery_kind is None:
+        return at_counter
+    kind = np.asarray(delivery_kind)
+    return (kind == 2) | (at_counter & (kind != 1))
+
+
 def _friction_delivery_offset(n, has_orders, order_ids_int, line_numbers,
                               hash_vals, cfg):
     """Friction-driven delivery offset, relative to the due date.
@@ -149,7 +164,8 @@ def _friction_delivery_offset(n, has_orders, order_ids_int, line_numbers,
 def compute_dates(n, product_keys, order_ids_int, order_dates,
                    *, channel_keys=None, channel_fulfillment_days=None,
                    unique_orders=None, inv_idx=None,
-                   line_numbers=None, fulfillment_cfg=None):
+                   line_numbers=None, fulfillment_cfg=None, handed_over=None,
+                   data_end=None):
     """
     Compute due dates, delivery dates, delivery status, and order delay flag.
 
@@ -162,9 +178,16 @@ def compute_dates(n, product_keys, order_ids_int, order_dates,
     - order_ids_int present  → order-level coherent behavior
     - order_ids_int is None → row-level fallback (direct callers)
     - channel_keys + channel_fulfillment_days → channel-aware due date offsets
+    - handed_over (bool per line) → due and delivered on the order date. Every
+      other line is due and delivered at least one day later, so DueDate =
+      OrderDate and DeliveryDate = OrderDate both mark exactly the lines that
+      were handed over.
     - fulfillment_cfg enabled → friction-driven early/on-time/delayed bucketing
       with an explicit named delay-magnitude distribution. When absent/disabled,
       deliveries arrive on the due date (no early/late variation).
+    - data_end (last day of the data) → lines that arrive after it and are not
+      yet due on that day are "In Transit" and not delayed; lines already past
+      their due date stay "Delayed". DeliveryDate keeps the planned arrival.
 
     Returns dict of numpy arrays:
       due_date: datetime64[D]
@@ -210,21 +233,22 @@ def compute_dates(n, product_keys, order_ids_int, order_dates,
     # ------------------------------------------------------------
     # Due dates: channel-aware fulfillment + jitter
     # CORRELATION #3: ChannelKey → DeliveryDate
-    # Physical channels (Store, Kiosk) → 0 days base (immediate)
     # Digital channels → 2-5 days base
     # B2B → 5-10 days base
+    # Store and Kiosk (0 days base) → 3..7 days for what is delivered to the home
     # Fallback (no channel data): 3..7 days (original behavior)
     # ------------------------------------------------------------
+    due_offset = (hash_vals % 5) + 3
     if channel_keys is not None and channel_fulfillment_days is not None:
         _ch = np.asarray(channel_keys, dtype=np.int32)
         _ch_clipped = np.clip(_ch, 0, len(channel_fulfillment_days) - 1)
         _base_days = channel_fulfillment_days[_ch_clipped].astype(np.int64)
         # Add hash-based jitter: -1 to +2 days around the base
         _jitter = (hash_vals % 4) - 1  # -1, 0, 1, 2
-        due_offset = np.maximum(_base_days + _jitter, 0)
-    else:
-        # Original behavior: 3..7 days
-        due_offset = (hash_vals % 5) + 3
+        due_offset = np.where(_base_days > 0, np.maximum(_base_days + _jitter, 1), due_offset)
+    if handed_over is not None:
+        handed_over = np.asarray(handed_over, dtype=bool)
+        due_offset = np.where(handed_over, 0, due_offset)
     due_date = order_dates + due_offset.astype("timedelta64[D]")
 
     # ------------------------------------------------------------
@@ -241,10 +265,15 @@ def compute_dates(n, product_keys, order_ids_int, order_dates,
         # Fulfillment friction disabled/absent: deliveries arrive on the due
         # date, no early/late variation. Deterministic, no RNG.
         delivery_offset = np.zeros(n, dtype=np.int64)
+    if handed_over is not None:
+        delivery_offset[handed_over] = 0
 
-    # Final delivery date (never before order date)
+    # Shipping takes at least a day; only what is handed over arrives at once.
     delivery_date = due_date + delivery_offset.astype("timedelta64[D]")
-    delivery_date = np.maximum(delivery_date, order_dates)
+    earliest = np.ones(n, dtype=np.int64)
+    if handed_over is not None:
+        earliest[handed_over] = 0
+    delivery_date = np.maximum(delivery_date, order_dates + earliest.astype("timedelta64[D]"))
 
     # Recompute effective offset after clamping so status labels match
     effective_offset = (delivery_date - due_date).astype(np.int64)
@@ -256,13 +285,20 @@ def compute_dates(n, product_keys, order_ids_int, order_dates,
     codes = np.zeros(n, dtype=np.int32)
     codes[effective_offset < 0] = 1
     codes[effective_offset > 0] = 2
-    labels = np.array(["On Time", "Early Delivery", "Delayed"], dtype="U15")
+    delayed_line = effective_offset > 0
+    if data_end is not None:
+        end_day = np.datetime64(data_end, "D")
+        # A line due after the last day is under way, not late. One already
+        # overdue on that day stays Delayed, as IsOrderDelayed says.
+        not_yet_due = due_date > end_day
+        codes[(delivery_date > end_day) & not_yet_due] = 3
+        delayed_line &= ~not_yet_due
+    labels = np.array(["On Time", "Early Delivery", "Delayed", "In Transit"], dtype="U15")
     delivery_status = labels[codes]
 
     # ------------------------------------------------------------
     # Order delayed flag (order-level coherence when has order ids)
     # ------------------------------------------------------------
-    delayed_line = effective_offset > 0
 
     if has_orders:
         # Any delayed line → order delayed

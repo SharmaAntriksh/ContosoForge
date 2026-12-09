@@ -19,6 +19,7 @@ from src.utils.name_pools import load_people_pools, resolve_people_folder
 from src.utils.config_helpers import as_dict, parse_global_dates
 from src.utils.config_precedence import resolve_seed
 from src.dimensions.employees.generator import generate_employee_dimension
+from src.dimensions.stores.columns import store_manager_gender
 from src.dimensions.employees.hr import (
     _enrich_employee_hr_columns,
     _finalize_employee_integer_cols,
@@ -72,6 +73,13 @@ def _parse_employee_dates(
     )
 
 
+# Raise when the generated table changes for the same settings.
+# v23: names, pay and emergency contacts by country, hire dates that follow
+# the store's opening, closure retention limited to the country, and managers
+# who earn more than everyone who reports to them.
+EMPLOYEES_SCHEMA_VERSION = 23
+
+
 def run_employees(cfg: AppConfig, parquet_folder: Path) -> None:
     emp_cfg = cfg.employees
 
@@ -97,11 +105,16 @@ def run_employees(cfg: AppConfig, parquet_folder: Path) -> None:
         )
 
     version_cfg = as_dict(emp_cfg)
-    # v21: closure retention excludes store managers.
-    version_cfg["schema_version"] = 21
+    version_cfg["schema_version"] = EMPLOYEES_SCHEMA_VERSION
     version_cfg["seed"] = int(seed)
     version_cfg["_stores_sig"] = _stores_signature(stores)
     version_cfg["_stores_cfg"] = as_dict(cfg.stores)
+    geo_path = parquet_folder / "geography.parquet"
+    geo_df = pd.read_parquet(geo_path) if geo_path.exists() else None
+    version_cfg["_geography_sig"] = (
+        frame_content_hash(geo_df, ["GeographyKey", "ISOCode", "Country"])
+        if geo_df is not None else "missing"
+    )
     version_cfg["_global_dates"] = {
         "start": str(global_start.date()),
         "end": str(global_end.date()),
@@ -124,15 +137,17 @@ def run_employees(cfg: AppConfig, parquet_folder: Path) -> None:
     )
 
     iso_by_geo: dict[int, str] = {}
+    country_by_geo: dict[int, str] = {}
     has_store_hierarchy = (
         "StoreDistrict" in stores.columns and "StoreRegion" in stores.columns
     )
-    geo_path = parquet_folder / "geography.parquet"
-    if geo_path.exists():
-        geo_df = pd.read_parquet(geo_path)
+    if geo_df is not None:
         gk = pd.to_numeric(geo_df["GeographyKey"], errors="coerce").dropna().astype(np.int32).to_numpy()
         iso = geo_df.loc[geo_df["GeographyKey"].notna(), "ISOCode"].astype(str).to_numpy()
         iso_by_geo = dict(zip(gk, iso))
+        if "Country" in geo_df.columns:
+            country = geo_df.loc[geo_df["GeographyKey"].notna(), "Country"].astype(str).to_numpy()
+            country_by_geo = dict(zip(gk, country))
 
         # Merge Continent/Country only when stores lacks hierarchy columns (legacy fallback)
         if not has_store_hierarchy:
@@ -146,6 +161,7 @@ def run_employees(cfg: AppConfig, parquet_folder: Path) -> None:
     # Build StoreKey → (first, last) manager name mapping. Stores is the source of
     # truth; consuming the structured columns avoids reverse-parsing a display string.
     store_manager_names: dict[int, tuple[str, str]] | None = None
+    store_manager_genders: dict[int, str] | None = None
     if "StoreManagerFirstName" in stores.columns and "StoreManagerLastName" in stores.columns:
         _sk = stores["StoreKey"].astype(np.int32).to_numpy()
         _first = stores["StoreManagerFirstName"].astype(str).to_numpy()
@@ -154,6 +170,7 @@ def run_employees(cfg: AppConfig, parquet_folder: Path) -> None:
             int(sk): (fn, ln)
             for sk, fn, ln in zip(_sk.tolist(), _first.tolist(), _last.tolist())
         }
+        store_manager_genders = dict(zip(_sk.tolist(), store_manager_gender(_sk).tolist()))
         stores = stores.drop(
             columns=["StoreManagerFirstName", "StoreManagerLastName"], errors="ignore",
         )
@@ -205,6 +222,8 @@ def run_employees(cfg: AppConfig, parquet_folder: Path) -> None:
             store_opening_dates=store_opening_dates,
             store_closing_dates=store_closing_dates,
             store_close_reasons=store_close_reasons,
+            country_by_geo=country_by_geo,
+            store_manager_genders=store_manager_genders,
         )
 
         hr_cfg = emp_cfg.hr
@@ -216,6 +235,8 @@ def run_employees(cfg: AppConfig, parquet_folder: Path) -> None:
             global_end=global_end,
             email_domain=str(email_domain),
             primary_sales_role=primary_sales_role,
+            people_pools=people_pools,
+            seed=int(seed),
         )
 
         df = _finalize_employee_integer_cols(df)

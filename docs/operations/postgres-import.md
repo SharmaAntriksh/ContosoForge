@@ -270,7 +270,7 @@ uv sync
 The default dependencies include `psycopg[binary]`, avoiding the C-compiler dependency.
 
 **`COPY into "public"."X" from <path> failed: ...`**
-The CSV is missing or unreadable. The importer reports the run-relative path; check the file exists under `<run>/dimensions/` or `<run>/facts/`. The most common cause is the run folder being moved or partially deleted between generation and import.
+The CSV is missing or unreadable. The importer reports the run-relative path; check the file exists under `<run>/dimensions/` or `<run>/facts/`. The importer always reads the folder given as the run path, so a moved or copied dataset works; a file deleted from it is reported before the database is created.
 
 **Connection refused / timeout**
 Postgres isn't reachable at the supplied `-PgHost` / `-Port`. Verify with `psql` directly:

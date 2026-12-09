@@ -5,11 +5,14 @@ import pandas as pd
 
 from src.exceptions import DimensionError
 from src.dimensions.employees.assembly import (
+    RetentionRoom,
     resolve_store_hierarchy,
     build_employee_rows,
     assign_employment_dates_status,
     finalize_employees,
 )
+from src.dimensions.employees.hr import pay_countries
+from src.dimensions.employees.names import work_geography
 
 __all__ = [
     "generate_employee_dimension",
@@ -31,13 +34,18 @@ def generate_employee_dimension(
     store_opening_dates: dict[int, pd.Timestamp] | None = None,
     store_closing_dates: dict[int, pd.Timestamp] | None = None,
     store_close_reasons: dict[int, str] | None = None,
+    country_by_geo: dict[int, str] | None = None,
+    store_manager_genders: dict[int, str] | None = None,
 ) -> pd.DataFrame:
     """
     Build a parent-child employee hierarchy with stable keys.
 
     Static model: all employees are hired before global_start and remain
     active (IsActive=True, TerminationDate=NaT) for the full window, except
-    those at stores that close (ClosingDate triggers termination).
+    those at stores that close: ClosingDate ends their employment unless they
+    get a place in another store of the country.
+    The working columns ``_Country``, ``_NameRegion`` and ``_PayCountry`` are for
+    the HR step.
     """
     if stores.empty:
         raise DimensionError("stores dataframe is empty; cannot generate employees")
@@ -72,14 +80,21 @@ def generate_employee_dimension(
         store_opening_dates=store_opening_dates,
         store_closing_dates=store_closing_dates,
         store_close_reasons=store_close_reasons,
+        retention_room=RetentionRoom(
+            stores, country_by_geo, store_opening_dates, store_closing_dates,
+        ),
     )
     finalize_employees(
         df,
         seed=int(seed),
         people_pools=people_pools,
+        work_geo=work_geography(df, stores, country_by_geo),
         iso_by_geo=iso_by_geo,
         default_region=default_region,
         store_manager_names=store_manager_names,
+        country_by_geo=country_by_geo,
+        store_manager_genders=store_manager_genders,
     )
+    df["_PayCountry"] = pay_countries(df, stores, country_by_geo)
 
     return df

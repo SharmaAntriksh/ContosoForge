@@ -13,12 +13,14 @@ from src.facts.sales.sales_models.pricing_pipeline import (
     _global_start_month_int,
     _parse_bands,
     _parse_endings,
+    _price_change_factor,
     _quantize,
     _reset_caches,
     _safe_prob,
     _snap_discount,
     build_prices,
 )
+from src.defaults import PRICE_CHANGE_INTERVALS
 from src.exceptions import SalesError
 from src.facts.sales.sales_logic.globals import State
 
@@ -632,8 +634,8 @@ class TestDeterministicPostedPrice:
         assert np.unique(np.round(up, 2)).size == 1, "posted price varies within (product, month)"
 
     def test_product_ids_required(self):
-        # The non-SCD2 snap is hash-seeded on (product_id, month); omitting
-        # product_ids is a hard error now that the legacy per-row path is gone.
+        # The price point is hashed per product, so leaving out product_ids is a
+        # hard error.
         self._bind()
         n = 8
         base = np.full(n, 53.0)
@@ -652,7 +654,7 @@ class TestDeterministicPostedPrice:
 
     def test_distinct_products_can_differ(self):
         # Two products at the same base price / month can snap to different posted
-        # prices (independent (product, month) hashes) — structure, not a bug.
+        # prices (independent hashes per product) — structure, not a bug.
         n = 2000
         pid = (np.arange(n) % 40).astype(np.int32)
         base = np.full(n, 53.0)
@@ -664,3 +666,96 @@ class TestDeterministicPostedPrice:
         assert (g == 1).all()
         # ...but across products there is more than one posted price
         assert np.unique(np.round(up, 2)).size > 1
+
+
+# ===================================================================
+# Price changes over time
+# ===================================================================
+
+class TestPriceChanges:
+    """A product changes its price once or twice a year and then catches up."""
+
+    MONTHS = 120
+
+    def _factor(self, *, rate=0.03, sigma=0.0, clip=(1.0, 3.0), products=400, seed=123):
+        pid = np.repeat(np.arange(1, products + 1), self.MONTHS)
+        month = np.tile(np.arange(self.MONTHS), products)
+        return _price_change_factor(
+            pid, month, rate, sigma, *clip, seed,
+        ).reshape(products, self.MONTHS)
+
+    def test_starts_at_the_list_price_and_follows_inflation(self):
+        factor = self._factor()
+        np.testing.assert_allclose(factor[:, 0], 1.0)
+        inflation = 1.03 ** (np.arange(self.MONTHS) / 12)
+        assert (factor <= inflation + 1e-12).all()
+        # Never more than one interval behind.
+        assert (factor >= inflation / 1.03 - 1e-12).all()
+
+    def test_each_product_changes_in_its_own_months(self):
+        changed = np.diff(self._factor(), axis=1) != 0
+        gaps = np.array([np.diff(np.flatnonzero(row)).max() for row in changed])
+        steady = np.array([np.diff(np.flatnonzero(row)).min() for row in changed])
+        np.testing.assert_array_equal(gaps, steady)
+        assert set(gaps) == set(PRICE_CHANGE_INTERVALS)
+        for interval, share in PRICE_CHANGE_INTERVALS.items():
+            assert (gaps == interval).mean() == pytest.approx(share, abs=0.08)
+        # Spread over the year instead of everything in one month.
+        assert changed[:, 12:].mean(axis=0).max() < 0.25
+
+    def test_few_changes_lower_a_price(self):
+        steps = np.diff(self._factor(sigma=0.008), axis=1)
+        assert (steps > 0).sum() > 10 * (steps < 0).sum()
+
+    def test_limits_and_seed(self):
+        assert self._factor(rate=0.10, clip=(1.0, 1.5)).max() == pytest.approx(1.5)
+        assert self._factor(rate=-0.05, clip=(0.8, 1.0)).min() == pytest.approx(0.8)
+        assert not np.array_equal(self._factor(seed=1), self._factor(seed=2))
+
+    def test_posted_price_moves_only_at_a_price_change(self):
+        """The price point depends on the product, not on the month."""
+        posted = TestDeterministicPostedPrice()
+        posted.setup_method()
+        try:
+            months = np.arange("2022-01", "2032-01", dtype="datetime64[M]").astype("datetime64[D]")
+            for product in range(1, 30):
+                up = posted._run(np.full(months.size, product), np.full(months.size, 53.0), months)
+                assert (np.diff(up) >= 0).all()
+                assert np.count_nonzero(np.diff(up)) <= 20
+        finally:
+            posted.teardown_method()
+
+
+class TestExactPromotionDiscount:
+    """A promotion takes its percentage off to the cent, also with price points on."""
+
+    setup_method = TestPromotionReconciliation.setup_method
+    teardown_method = TestPromotionReconciliation.teardown_method
+    _bind_state = TestPromotionReconciliation._bind_state
+    _price_dict = TestPromotionReconciliation._price_dict
+
+    def _discount(self, up, uc, pct):
+        self._bind_state()
+        State.models_cfg["pricing"]["appearance"] = {
+            "enabled": True,
+            "unit_price": {"rounding": "nearest", "endings": [{"value": 0.99, "weight": 1.0}],
+                           "bands": [{"max": 1e18, "step": 5}]},
+            "discount": {"bands": [{"max": 1e18, "step": 25}]},
+        }
+        _reset_caches()
+        return build_prices(
+            np.array(["2022-01-15"], dtype="datetime64[D]"), np.ones(1, dtype=np.int64),
+            self._price_dict(1, up=up, uc=uc),
+            promo_keys=np.array([5]), promo_discount_pct=np.array([pct]), no_discount_key=1,
+            product_ids=np.array([7]), order_numbers=np.array([1]), line_numbers=np.array([1]),
+        )
+
+    def test_percentage_is_exact(self):
+        price = self._discount(289.99, 100.0, 0.19)
+        assert price["final_unit_price"][0] == pytest.approx(289.99)
+        assert price["discount_amt"][0] == pytest.approx(55.10)
+        assert price["final_net_price"][0] == pytest.approx(234.89)
+
+    def test_cost_stops_the_discount(self):
+        price = self._discount(289.99, 250.0, 0.30)
+        assert price["final_net_price"][0] == pytest.approx(price["final_unit_cost"][0] + 0.01)

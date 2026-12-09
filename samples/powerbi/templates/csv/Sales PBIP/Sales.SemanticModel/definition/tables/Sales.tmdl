@@ -213,38 +213,31 @@ table Sales
 				        "Transform File",
 				        Table.ColumnNames ( Transform_Sales_File ( Sample_File_Sales ) )
 				    ),
-				    DataTypes = {
-				        { "OrderNumber", Int64.Type },
-				        { "OrderLineNumber", Int64.Type },
-				        { "CustomerKey", Int64.Type },
-				        { "ProductKey", Int64.Type },
-				        { "StoreKey", Int64.Type },
-				        { "PromotionKey", Int64.Type },
-				        { "CurrencyKey", Int64.Type },
-				        { "OrderDate", type date },
-				        { "DueDate", type date },
-				        { "DeliveryDate", type date },
-				        { "Quantity", Int64.Type },
-				        { "NetPrice", Currency.Type },
-				        { "UnitCost", Currency.Type },
-				        { "UnitPrice", Currency.Type },
-				        { "DiscountAmount", Currency.Type },
-				        { "DeliveryStatus", type text },
-				        { "IsOrderDelayed", Int64.Type },
-				        { "EmployeeKey", Int64.Type },
-				        { "ChannelKey", Int64.Type },
-				        { "TimeKey", Int64.Type }
-				    },
-				    CheckNamesForTypes =
-				        if List.ContainsAny (
-				            Table.ColumnNames ( CombineTables ),
-				            { "OrderNumber", "OrderLineNumber" }
-				        )
-				        then
-				            DataTypes
-				        else
-				            List.RemoveFirstN ( DataTypes, 2 ),
-				    ChangeTypes = Table.TransformColumnTypes ( CombineTables, CheckNamesForTypes )
+				    ChangeTypes = Table.TransformColumnTypes (
+				        CombineTables,
+				        {
+				            { "OrderNumber", Int64.Type },
+				            { "OrderLineNumber", Int64.Type },
+				            { "CustomerKey", Int64.Type },
+				            { "ProductKey", Int64.Type },
+				            { "StoreKey", Int64.Type },
+				            { "PromotionKey", Int64.Type },
+				            { "CurrencyKey", Int64.Type },
+				            { "OrderDate", type date },
+				            { "DueDate", type date },
+				            { "DeliveryDate", type date },
+				            { "Quantity", Int64.Type },
+				            { "NetPrice", Currency.Type },
+				            { "UnitCost", Currency.Type },
+				            { "UnitPrice", Currency.Type },
+				            { "DiscountAmount", Currency.Type },
+				            { "DeliveryStatus", type text },
+				            { "IsOrderDelayed", Int64.Type },
+				            { "EmployeeKey", Int64.Type },
+				            { "ChannelKey", Int64.Type },
+				            { "TimeKey", Int64.Type }
+				        }
+				    )
 				in
 				    ChangeTypes
 

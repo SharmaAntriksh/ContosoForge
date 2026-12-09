@@ -175,13 +175,10 @@ def build_customer_temporal_mix_plan(
 
 
 def _product_mass(prod, product_count: int) -> np.ndarray:
-    popularity = prod.product_popularity
-    if popularity is None:
-        return np.ones(product_count, dtype=np.float64)
-    mass = np.asarray(popularity, dtype=np.float64)
+    mass = np.asarray(prod.shopping.product_base_weight, dtype=np.float64)
     if mass.ndim != 1 or mass.size != product_count:
-        raise SalesError("product_popularity must align with the product pool")
-    return np.where(np.isfinite(mass) & (mass > 0.0), np.maximum(mass, 1.0), 1.0)
+        raise SalesError("product_base_weight must align with the product pool")
+    return mass
 
 
 def _product_labels(values, product_count: int, field_name: str) -> np.ndarray:

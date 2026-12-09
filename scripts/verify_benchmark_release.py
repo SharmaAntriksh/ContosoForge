@@ -18,6 +18,7 @@ from scripts.create_release_manifest import verify_release_manifest  # noqa: E40
 
 
 REGISTRY_SCHEMA_VERSION = 1
+DEFAULT_REGISTRY = Path("release_manifests") / "current.json"
 
 
 def _sha256(path: Path) -> str:
@@ -88,8 +89,9 @@ def _parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--registry",
         type=Path,
-        default=Path("release_manifests/current.json"),
-        help="Benchmark registry (default: release_manifests/current.json)",
+        default=None,
+        help=f"Benchmark registry; a relative path is taken from --repo-root "
+             f"(default: {DEFAULT_REGISTRY.as_posix()})",
     )
     parser.add_argument(
         "--repo-root",
@@ -100,9 +102,25 @@ def _parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
+def resolve_registry(registry: Path | None, repo_root: Path) -> Path:
+    """The registry path, with a relative path taken from the repository root."""
+    path = registry if registry is not None else DEFAULT_REGISTRY
+    return path if path.is_absolute() else repo_root / path
+
+
 def main() -> int:
     args = _parse_args()
-    errors = verify_benchmark_registry(args.registry, args.repo_root)
+    args.registry = resolve_registry(args.registry, args.repo_root)
+    if not args.registry.is_file():
+        print(f"No benchmark registry at {args.registry}.")
+        print("No approved benchmark has been published yet: pass --registry <path> "
+              "to verify one, or publish it there first.")
+        return 2
+    try:
+        errors = verify_benchmark_registry(args.registry, args.repo_root)
+    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+        print(f"Benchmark registry {args.registry} is not valid JSON: {exc}")
+        return 2
     if errors:
         print(f"Approved benchmark verification failed ({len(errors)} error(s)):")
         for error in errors:

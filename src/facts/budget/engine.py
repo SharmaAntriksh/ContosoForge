@@ -17,6 +17,8 @@ from typing import Any, Dict, Optional
 import numpy as np
 import pandas as pd
 
+from src.defaults import BUDGET_FIRST_YEAR_MISS_RANGE, BUDGET_ONE_YEAR_MISS_SCALE
+
 
 # ================================================================
 # Config
@@ -123,10 +125,13 @@ def _jitter_series(df: pd.DataFrame) -> pd.Series:
 def _compute_yearly_budget(
     actuals_annual: pd.DataFrame,
     bcfg: BudgetConfig,
+    months_per_year: Optional[Mapping[int, int]] = None,
 ) -> pd.DataFrame:
     """
     Input: actuals_annual with (Country, Category, Year, SalesAmount, SalesQuantity)
            aggregated to annual grain (no channel/month).
+           months_per_year: months of data in each year; a year missing from
+           it counts as whole.
 
     Returns: budget at (Country, Category, BudgetYear, Scenario) grain with
              BudgetGrowthPct, BudgetAmount, BudgetQuantity, BudgetMethod.
@@ -187,10 +192,17 @@ def _compute_yearly_budget(
     # ---- Backfill budgets for first 2 years ----
     first_year = a[a["Year"] == min_year].copy()
 
+    # The first year has no earlier actuals, so its budget would equal its own
+    # sales. A real budget misses by as much as the next one does: divide the
+    # first-year actuals by the miss of the next year's budget in the same cell.
     backfill_same = first_year.copy()
     backfill_same["BudgetYear"] = min_year
     backfill_same["BaseGrowth"] = 0.0
-    backfill_same["_method"] = "Backfill: same-year baseline"
+    miss = _first_year_miss(a, standard, min_year, months_per_year)
+    miss_cells = pd.MultiIndex.from_frame(backfill_same[["Country", "Category"]])
+    backfill_same["SalesAmount"] = backfill_same["SalesAmount"].to_numpy() / miss.reindex(miss_cells).to_numpy()
+    backfill_same["SalesQuantity"] = backfill_same["SalesQuantity"].to_numpy() / miss.reindex(miss_cells).to_numpy()
+    backfill_same["_method"] = "Backfill: first-year actual with the miss of the next budget"
 
     backfill_prior = first_year.copy()
     backfill_prior["BudgetYear"] = min_year - 1
@@ -244,6 +256,45 @@ def _compute_yearly_budget(
 # ================================================================
 # Helpers
 # ================================================================
+
+def _first_year_miss(
+    annual: pd.DataFrame,
+    standard: pd.DataFrame,
+    min_year: int,
+    months_per_year: Optional[Mapping[int, int]] = None,
+) -> pd.Series:
+    """Actual / budget of the second year per (Country, Category).
+
+    Cells without a second year use the miss of all cells together. When the
+    data has one year only, or the first or second year is not whole (sales
+    of part of a year against a budget for all of it), a deterministic miss
+    of up to 10% is used instead.
+    """
+    cells = annual.loc[annual["Year"] == min_year, ["Country", "Category"]].drop_duplicates()
+    index = pd.MultiIndex.from_frame(cells)
+    nxt = standard.loc[standard["BudgetYear"] == min_year + 1].copy()
+    months = months_per_year or {}
+    whole = all(int(months.get(y, 12)) >= 12 for y in (min_year, min_year + 1))
+    if nxt.empty or not whole:
+        probe = cells.assign(BudgetYear=min_year)
+        return pd.Series(
+            1.0 + BUDGET_ONE_YEAR_MISS_SCALE * _jitter_series(probe).to_numpy(), index=index,
+        )
+
+    planned = nxt["SalesAmount"].to_numpy() * (1.0 + nxt["BaseGrowth"].to_numpy() + _jitter_series(nxt).to_numpy())
+    actual = (
+        annual.set_index(["Country", "Category", "Year"])["SalesAmount"]
+        .reindex(pd.MultiIndex.from_arrays([nxt["Country"], nxt["Category"], nxt["BudgetYear"]]))
+        .to_numpy()
+    )
+    ok = np.isfinite(actual) & (planned > 0)
+    overall = float(np.nansum(actual[ok]) / planned[ok].sum()) if ok.any() else 1.0
+    miss = pd.Series(
+        np.where(ok, actual / np.where(planned > 0, planned, 1.0), overall),
+        index=pd.MultiIndex.from_frame(nxt[["Country", "Category"]]),
+    )
+    miss = miss.reindex(index).fillna(overall)
+    return miss.clip(*BUDGET_FIRST_YEAR_MISS_RANGE)
 
 def _capped_growth(
     current: pd.Series,
@@ -396,7 +447,11 @@ def compute_budget(
         ["Country", "Category", "Year"], as_index=False
     ).agg(SalesAmount=("SalesAmount", "sum"), SalesQuantity=("SalesQuantity", "sum"))
 
-    yearly = _compute_yearly_budget(actuals_annual, bcfg)
+    months_per_year = (
+        actuals_monthly.groupby("Year")["Month"].nunique().astype(int).to_dict()
+        if "Month" in actuals_monthly.columns else None
+    )
+    yearly = _compute_yearly_budget(actuals_annual, bcfg, months_per_year)
     monthly = _compute_monthly_budget(yearly, actuals_monthly, bcfg)
 
     return yearly, monthly

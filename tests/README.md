@@ -23,16 +23,18 @@ All filenames in the table are under `tests/`. Pass the relevant files to
 | Change | Useful test groups |
 |---|---|
 | Config/coercion | `test_config_loader.py`, `test_schema.py`, `test_state.py` |
+| Run order, `--clean`, `--only sales`, interrupted builds | `test_run_safety.py`, `test_version_store.py`, `test_integration.py` |
+| Tiny runs, no returns, customer tier changes | `test_run_edge_cases.py` |
 | Sales worker boundary | `test_sales_contract.py`, `test_worker_cfg_validation.py`, `test_state.py` |
 | Sales sampling / determinism | `test_sales_determinism_workers.py`, `test_sales_determinism_chunksize.py`, `test_sales_snapshot.py` |
 | CPU-independent generation / tied ranks | `test_cpu_determinism.py` (fresh processes with native and baseline NumPy CPU dispatch) |
 | Temporal mix | `test_temporal_mix.py`, `test_customer_temporal_mix.py`, `test_product_temporal_mix.py`, `test_temporal_mix_calibration.py` |
-| Counter-based sampling | `test_product_sampling_counter.py`, `test_channel_time_counter.py`, `test_hashing.py` |
+| Counter-based sampling | `test_shopping.py`, `test_channel_time_counter.py`, `test_hashing.py` |
 | Sales output schemas / writers | `test_sales_schema_consistency.py`, `test_sales_writer.py`, `test_sales_writer_atomic.py`, `test_delta_writer_schema.py` |
 | Dates registry / calendars | `test_dates.py`, `test_dates_snapshot.py` |
-| Workforce / temporal coverage | `test_workforce_acceptance.py`, `test_workforce_verification.py`, `test_workforce_sql_examples.py`, `test_temporal_contracts.py`, `test_workforce_published_contract.py`, `test_store_warehouse_causality.py`, `test_coverage_preflight.py` |
+| Workforce / temporal coverage | `test_workforce_acceptance.py`, `test_workforce_verification.py`, `test_workforce_sql_examples.py`, `test_temporal_contracts.py`, `test_workforce_published_contract.py`, `test_store_warehouse_causality.py`, `test_store_workforce_realism.py`, `test_coverage_preflight.py` |
 | SQL generation / casing | `test_dialect.py`, `test_dialect_postgres.py`, `test_constraint_generation.py`, `test_view_generation.py`, `test_identifier_case_e2e.py`, `test_reemit_sql.py` |
-| Importers / PowerShell | `test_sql_import_hardening.py`, `test_postgres_import.py`, `test_import_entrypoints.py`, `test_powershell_driver_preflight.py` |
+| Importers / PowerShell | `test_sql_import_hardening.py`, `test_sql_import_reliability.py`, `test_postgres_import.py`, `test_import_entrypoints.py`, `test_powershell_driver_preflight.py` |
 | Web routes / preview / import | `test_web_api.py`, `test_web_routes.py`, `test_web_data_preview.py`, `test_web_import_routes.py` |
 | Frontend build and serving | `test_web_frontend.py`; also `npm run build:check` from `web/frontend/` |
 | Packaging / published output | `test_package_output.py`, `test_packaging.py`, `test_published_data_conformance.py`, `test_analytical_quality.py` |
@@ -138,9 +140,10 @@ These are different checks:
 
 Reuse `tests/sales_gen.py` (`small_config`, `run_pipeline_stage`, `load_sales`)
 for small pipeline tests. It reads the real YAML defaults, patches scale and
-paths, and supplies fixed seeds. Use temporary output/dimension directories and
-isolate `src.versioning.version_store.VERSION_DIR` when exercising versioning;
-do not overwrite the developer's dimension cache or generated datasets.
+paths, and supplies fixed seeds. Use temporary output/dimension directories; do not
+overwrite the developer's dimension cache or generated datasets. `conftest.py` keeps
+cache records out of `data/versioning`. Tests of versioning itself also point
+`src.versioning.version_store.VERSION_DIR` at a folder of their own.
 
 A behavior-preserving edit must leave stored fingerprints unchanged. When an
 intentional generation change moves output, first inspect the affected cells

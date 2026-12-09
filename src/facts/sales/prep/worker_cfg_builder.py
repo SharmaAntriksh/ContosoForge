@@ -21,6 +21,14 @@ from src.utils.config_helpers import (
     int_or as _int_or,
     str_or as _str_or,
 )
+from src.defaults import (
+    RETURN_GIFT_SHARE,
+    RETURN_GIFT_SPREAD_DAYS,
+    RETURN_HOLIDAY_ORDER_WINDOW,
+    RETURN_HOLIDAY_RATE_FACTOR,
+    RETURN_RATE_BY_CHANNEL,
+    RETURN_RATE_DOWNLOAD_FACTOR,
+)
 from src.utils.logging_utils import debug, info
 
 from .dimension_loaders import _build_promo_rules, _compute_promo_salience
@@ -109,6 +117,12 @@ def build_returns_policy(
         product_defect_reason_strength=(
             float(_risk.get("defect_reason_strength", 1.0)) if _risk_on else 0.0
         ),
+        channel_rate_factors=tuple(RETURN_RATE_BY_CHANNEL),
+        download_rate_factor=float(RETURN_RATE_DOWNLOAD_FACTOR),
+        holiday_rate_factor=float(RETURN_HOLIDAY_RATE_FACTOR),
+        gift_share=float(RETURN_GIFT_SHARE),
+        gift_spread_days=int(RETURN_GIFT_SPREAD_DAYS),
+        holiday_order_window=RETURN_HOLIDAY_ORDER_WINDOW,
     )
 
 
@@ -132,7 +146,6 @@ def _build_worker_cfg(
     chunk_size = run_cfg.chunk_size
     total_rows = run_cfg.total_rows
     seed = run_cfg.seed
-    order_id_run_id = run_cfg.order_id_run_id
     sales_output = run_cfg.sales_output
     delta_output_folder = run_cfg.delta_output_folder
     partition_enabled = run_cfg.partition_enabled
@@ -154,8 +167,6 @@ def _build_worker_cfg(
 
     worker_cfg: SalesWorkerCfg = SalesWorkerCfg(
         product_np=prod.product_np,
-        product_brand_key=prod.product_brand_key,
-        brand_names=prod.brand_names,
         product_category_id_by_pool=(
             product_temporal_mix_plan.product_category_id_by_pool
         ),
@@ -214,6 +225,10 @@ def _build_worker_cfg(
         customer_first_eff_start_by_key=cust.customer_first_eff_start_by_key,
         customer_last_eff_end_by_key=cust.customer_last_eff_end_by_key,
         customer_loyalty_tier_by_key=cust.customer_loyalty_tier_by_key,
+        customer_end_day_by_any_key=cust.customer_end_day_by_any_key,
+        customer_gender_code_by_key=cust.customer_gender_code_by_key,
+        customer_digital_access_by_key=cust.customer_digital_access_by_key,
+        digital_access_shares=cust.digital_access_shares,
         customer_income_score_by_key=cust.customer_income_score_by_key,
         customer_is_organization_by_key=cust.customer_is_organization_by_key,
         customer_org_scale_score_by_key=cust.customer_org_scale_score_by_key,
@@ -247,7 +262,6 @@ def _build_worker_cfg(
 
         chunk_size=int(chunk_size),
         total_rows=int(total_rows),
-        order_id_run_id=int(order_id_run_id),
         order_id_day_stride=int(order_id_day_stride),
         per_chunk_alloc=int(per_chunk_alloc),
         order_id_int64=bool(order_id_int64),
@@ -284,17 +298,33 @@ def _build_worker_cfg(
         product_seasonality=prod.product_seasonality,
         product_return_risk_by_key=prod.product_return_risk_by_key,
         product_defect_risk_by_key=prod.product_defect_risk_by_key,
-        product_price_score=prod.product_price_score,
+        product_target_gender=prod.product_target_gender,
+        product_delivery_kind=prod.product_delivery_kind,
+        product_is_download_by_key=prod.product_is_download_by_key,
+        product_subcat_pos=prod.shopping.product_subcat_pos,
+        product_base_weight=prod.shopping.product_base_weight,
+        product_extra_units=prod.shopping.product_extra_units,
+        product_price_rank=prod.shopping.product_price_rank,
+        subcat_cycle_months=prod.shopping.subcat_cycle_months,
+        subcat_repeat=prod.shopping.subcat_repeat,
+        subcat_price_level=prod.shopping.subcat_price_level,
+        subcat_category=prod.shopping.subcat_category,
+        subcat_companions=prod.shopping.subcat_companions,
         product_category_key=prod.product_category_key,
 
         customer_geo_key=cust.customer_geo_key,
         geo_to_country_id=corr["geo_to_country_id"],
         store_to_country_id=corr["store_to_country_id"],
-        country_to_store_keys=corr["country_to_store_keys"],
+        store_home_weight=corr["store_home_weight"],
+        store_backup_weight=corr["store_backup_weight"],
+        geo_is_south=corr["geo_is_south"],
+        store_is_south=corr["store_is_south"],
+        store_is_online=corr["store_is_online"],
         store_channel_keys=corr["store_channel_keys"],
         channel_prob_by_store=corr["channel_prob_by_store"],
         product_channel_eligible=corr["product_channel_eligible"],
         promo_channel_group=corr["promo_channel_group"],
+        promo_country_id=corr["promo_country_id"],
         channel_fulfillment_days=corr["channel_fulfillment_days"],
         _channel_to_elig_group=corr["_channel_to_elig_group"],
 
@@ -307,18 +337,6 @@ def _build_worker_cfg(
         customer_scd2_geography=cust.customer_scd2_geography,
         cust_key_to_pool_idx=cust.cust_key_to_pool_idx,
     )
-
-    # Store-product assortment (optional)
-    assortment_cfg = prod.assortment_cfg
-    product_subcat_key = prod.product_subcat_key
-    # Publish SubcategoryKey whenever available — the basket-theme
-    # correlation needs it even when store assortment is disabled.
-    if product_subcat_key is not None:
-        worker_cfg["product_subcat_key"] = product_subcat_key
-    if assortment_cfg.get("enabled") and product_subcat_key is not None and stores.store_type_map is not None:
-        worker_cfg["assortment"] = dict(assortment_cfg)
-        worker_cfg["store_type_map"] = stores.store_type_map
-        debug("Store-product assortment: enabled")
 
     return worker_cfg
 

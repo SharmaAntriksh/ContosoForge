@@ -70,9 +70,10 @@ table BudgetMonthly
 		queryGroup: Fact\Budget
 		source =
 				let
-				    Source = FxReadCSVFile ( "facts\budget_monthly\", "budget_monthly" )
+				    Source = FxReadCSVFile ( "facts\budget_monthly\", "budget_monthly" ),
+				    #"Changed Type" = Table.TransformColumnTypes(Source,{{"Country", type text}, {"Category", type text}, {"BudgetYear", Int64.Type}, {"BudgetMonthStart", type date}, {"Scenario", type text}, {"BudgetAmount", type number}, {"BudgetQuantity", type number}, {"BudgetMethod", type text}})
 				in
-				    Source
+				    #"Changed Type"
 
 	annotation PBI_NavigationStepName = Navigation
 

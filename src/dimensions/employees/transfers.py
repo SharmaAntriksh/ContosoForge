@@ -6,15 +6,18 @@ when ``employees.transfers.enabled = True``.
 
 Design invariants:
   - No store drops below 1 salesperson on any date after a transfer.
+  - People stay in their country, and stores stay near their planned headcount.
+  - Staff of a store that will close stay until it closes: their employment can
+    end with the store, so nobody loses a job at the store they moved to.
   - No date gaps: old assignment ends the day before new one starts.
   - Managers, online reps, and corporate hierarchy are excluded by default.
   - Only physical-store staff in configured ``eligible_roles`` are eligible.
   - Salesperson coverage is adjusted only when the transferred role sells.
   - Every emitted transfer reason has an observable business precondition.
 
-The coverage bookkeeping and surgical rollback live in
-``src.dimensions.employees.assignment_core``; the "is this store open" rule
-lives in ``src.dimensions.stores.lifecycle`` (dates are truth).
+The coverage bookkeeping, the surgical rollback and ``StaffingLevels``, which
+picks destinations that are open for the whole stay, live in
+``src.dimensions.employees.assignment_core``.
 """
 from __future__ import annotations
 
@@ -25,11 +28,13 @@ import numpy as np
 import pandas as pd
 
 from src.defaults import (
+    EMPLOYEE_MIN_DAYS_AFTER_TRANSFER,
     EMPLOYEE_NEW_STORE_TRANSFER_WINDOW_DAYS,
     is_physical_store_key,
 )
 from src.dimensions.employees.assignment_core import (
     CoverageBudget,
+    StaffingLevels,
     _TransferRecord,
     _adjust_budget,
     _budget_violations,
@@ -37,52 +42,13 @@ from src.dimensions.employees.assignment_core import (
     _is_transfer_feasible,
     _surgical_rollback,
 )
-from src.dimensions.stores.lifecycle import (
-    build_region_store_map,
-    build_store_region_lookup,
-    build_store_date_maps,
-    store_open_through_window,
-)
+from src.dimensions.stores.lifecycle import build_store_date_maps
 from src.utils.logging_utils import info, warn
 
 
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
-
-def _build_open_store_candidates(
-    region_stores: Dict[str, List[int]],
-    all_physical_keys: List[int],
-    window_start: pd.Timestamp,
-    window_end: pd.Timestamp,
-    open_dates: Dict[int, pd.Timestamp],
-    close_dates: Dict[int, pd.Timestamp],
-    reno_start_dates: Optional[Dict[int, pd.Timestamp]] = None,
-    reno_end_dates: Optional[Dict[int, pd.Timestamp]] = None,
-) -> Tuple[Dict[str, np.ndarray], np.ndarray]:
-    """Return stores open throughout a candidate assignment window."""
-    all_open = np.array([
-        sk for sk in all_physical_keys
-        if store_open_through_window(
-            sk,
-            window_start,
-            window_end,
-            open_dates,
-            close_dates,
-            reno_start_dates,
-            reno_end_dates,
-        )
-    ], dtype=np.int32)
-    all_open_set = set(all_open)
-
-    region_open: Dict[str, np.ndarray] = {}
-    for region, sks in region_stores.items():
-        arr = np.array([sk for sk in sks if sk in all_open_set], dtype=np.int32)
-        if len(arr) > 0:
-            region_open[region] = arr
-
-    return region_open, all_open
-
 
 def _clamp_dst_end(
     dest_sk: int,
@@ -160,32 +126,6 @@ def _classify_transfer_reason(
     return "Employee Request"
 
 
-def _headcount_as_of(
-    row_indices: np.ndarray,
-    start_dates: np.ndarray,
-    end_dates: np.ndarray,
-    on_date: pd.Timestamp,
-    accepted_rows: List[dict],
-) -> int:
-    """Return destination staffing effective on ``on_date``.
-
-    ``row_indices`` points into the year-start assignment arrays. Accepted rows
-    are kept separately until the end-of-year concat, so they are included here
-    explicitly. This prevents a dataset-end snapshot from leaking backward into
-    historical ``Backfill`` classification.
-    """
-    on_date_ns = np.datetime64(on_date, "ns")
-    count = int(np.count_nonzero(
-        (start_dates[row_indices] <= on_date_ns)
-        & (end_dates[row_indices] >= on_date_ns)
-    ))
-    count += sum(
-        pd.Timestamp(row["StartDate"]) <= on_date <= pd.Timestamp(row["EndDate"])
-        for row in accepted_rows
-    )
-    return count
-
-
 def _log_violation_details(
     violations: List[Tuple[int, int]],
     budget: CoverageBudget,
@@ -234,8 +174,10 @@ def apply_transfers(
     """Apply employee transfers to the assignments bridge table.
 
     For each year in the dataset range, a fraction of eligible staff
-    employees are randomly transferred to another store.  The source
-    assignment is ended and a new assignment is created at the
+    employees is drawn to move to another store of their country, most
+    likely one with vacancies.  Those for whom no store suits stay where
+    they are, so fewer people move than ``annual_rate`` in small countries.
+    The source assignment is ended and a new assignment is created at the
     destination store.
 
     Returns the modified assignments DataFrame with transfer rows added.
@@ -254,19 +196,10 @@ def apply_transfers(
     eligible_role_set = set(eligible_roles)
 
     # --- Store metadata ---------------------------------------------------
-    sk_arr = stores["StoreKey"].astype(np.int32).to_numpy()
     open_dates, close_dates, reno_start_dates, reno_end_dates = build_store_date_maps(stores)
 
-    store_region = build_store_region_lookup(stores)
-
-    region_stores = build_region_store_map(stores)
-
-    # All physical store keys (for cross-region fallback)
-    all_physical_keys = [
-        int(sk) for sk in sk_arr if is_physical_store_key(sk)
-    ]
-
     df = assignments.copy()
+    levels = StaffingLevels(df, stores)
     planned_headcount = (
         dict(zip(
             stores["StoreKey"].astype(int),
@@ -289,6 +222,8 @@ def apply_transfers(
         min_coverage=1,
     )
 
+    closing_stores = [sk for sk, closed in close_dates.items() if closed <= global_end]
+
     start_year = global_start.year
     end_year = global_end.year
 
@@ -301,7 +236,7 @@ def apply_transfers(
         # not a filter: "Completed" is a dataset-end segment outcome and using it here
         # would leak a future termination backward into earlier years. The
         # effective StartDate/EndDate window is the point-in-time truth; the
-        # transfer_date <= original_end guard below enforces the exact day.
+        # guard on the days left below enforces the exact day.
         tenure_cutoff = year_start - pd.DateOffset(months=min_tenure_months)
 
         # Configured physical-store roles only. Managers and online/corporate
@@ -310,6 +245,7 @@ def apply_transfers(
             (df["IsCurrentAssignment"] == 1)
             & (df["RoleAtStore"].isin(eligible_role_set))
             & is_physical_store_key(df["StoreKey"])
+            & ~df["StoreKey"].isin(closing_stores)
             & (df["StartDate"] <= tenure_cutoff)
             & (df["EndDate"] >= year_start)
         )
@@ -327,7 +263,7 @@ def apply_transfers(
         t_earliest = max(year_start, global_start + pd.Timedelta(days=1))
         t_latest = min(
             year_end - pd.Timedelta(days=30),
-            global_end - pd.Timedelta(days=30),
+            global_end - pd.Timedelta(days=EMPLOYEE_MIN_DAYS_AFTER_TRANSFER),
         )
         if t_earliest >= t_latest:
             continue
@@ -348,49 +284,24 @@ def apply_transfers(
         start_ns = df["StartDate"].values.astype("datetime64[ns]")
         end_ns = df["EndDate"].values.astype("datetime64[ns]").copy()
 
-        row_indices_by_store: Dict[int, list[int]] = defaultdict(list)
-        for row_idx, store_key in enumerate(col_store_key):
-            row_indices_by_store[int(store_key)].append(row_idx)
-        row_indices_by_store_np = {
-            store_key: np.asarray(indices, dtype=np.int64)
-            for store_key, indices in row_indices_by_store.items()
-        }
-
         year_new_rows: list[dict] = []
-        year_new_rows_by_store: Dict[int, list[dict]] = defaultdict(list)
 
         for transfer_date, idx in chronological:
             emp_key = int(col_emp_key[idx])
             source_sk = int(col_store_key[idx])
-            source_region = store_region.get(source_sk)
             role = str(col_role[idx])
             is_salesperson = role in salesperson_role_set
             employee_start = pd.Timestamp(start_ns[idx])
             original_end = pd.Timestamp(end_ns[idx])
             original_status = str(col_status[idx])
 
-            if transfer_date > original_end:
-                # The assignment already ended before the drawn transfer date;
-                # transferring would emit a zero/negative-length destination row.
-                # Should not happen while Active => EndDate == global_end holds.
-                rejections["transfer_after_end"] += 1
+            if (original_end - transfer_date).days < EMPLOYEE_MIN_DAYS_AFTER_TRANSFER:
+                # They leave before or soon after the drawn date.
+                rejections["leaving_soon"] += 1
                 continue
 
-            # Pick from stores open for the candidate's effective interval. This
-            # admits genuine mid-year openings after they begin operating.
-            region_open, all_open = _build_open_store_candidates(
-                region_stores, all_physical_keys,
-                transfer_date, original_end,
-                open_dates, close_dates,
-                reno_start_dates, reno_end_dates,
-            )
-            dest_sk = _pick_destination(
-                rng=rng,
-                source_sk=source_sk,
-                source_region=source_region,
-                region_open=region_open,
-                all_open=all_open,
-                same_region_pref=same_region_pref,
+            dest_sk = levels.choose_transfer(
+                rng, source_sk, transfer_date, original_end, same_region_pref,
             )
             if dest_sk is None:
                 rejections["no_destination"] += 1
@@ -424,13 +335,8 @@ def apply_transfers(
             col_is_current[idx] = np.int32(0)
             col_status[idx] = "Transferred"
 
-            destination_headcount = _headcount_as_of(
-                row_indices_by_store_np.get(int(dest_sk), np.array([], dtype=np.int64)),
-                start_ns,
-                end_ns,
-                transfer_date,
-                year_new_rows_by_store[int(dest_sk)],
-            )
+            destination_headcount = levels.staff_on(dest_sk, transfer_date)
+            levels.move(source_sk, dest_sk, transfer_date, original_end)
             reason = _classify_transfer_reason(
                 dest_sk, transfer_date, open_dates,
                 planned_headcount, destination_headcount,
@@ -448,7 +354,6 @@ def apply_transfers(
                 "AssignmentStatus": new_status,
             }
             year_new_rows.append(new_row)
-            year_new_rows_by_store[int(dest_sk)].append(new_row)
             if is_salesperson:
                 new_rec_idx = len(transfer_records)
                 prev_idx = last_record_by_emp.get(emp_key)
@@ -520,41 +425,3 @@ def apply_transfers(
         info(f"Transfer rejections: {_format_rejection_summary(rejections, '')}")
 
     return df
-
-
-def _pick_destination(
-    *,
-    rng: np.random.Generator,
-    source_sk: int,
-    source_region: Optional[str],
-    region_open: Dict[str, np.ndarray],
-    all_open: np.ndarray,
-    same_region_pref: float,
-) -> Optional[int]:
-    """Pick a destination store from pre-built open-store arrays.
-
-    Cross-region moves are permitted by policy when ``same_region_pref < 1``.
-    A value of exactly 1 is a hard organizational boundary: if no peer store is
-    open in the source region, the transfer is skipped instead of crossing it.
-    """
-    use_same_region = rng.random() < same_region_pref
-
-    candidates = None
-    if use_same_region and source_region and source_region in region_open:
-        arr = region_open[source_region]
-        filtered = arr[arr != source_sk]
-        if len(filtered) > 0:
-            candidates = filtered
-
-    if candidates is None and use_same_region and same_region_pref >= 1.0:
-        return None
-
-    if candidates is None:
-        filtered = all_open[all_open != source_sk]
-        if len(filtered) > 0:
-            candidates = filtered
-
-    if candidates is None:
-        return None
-
-    return int(rng.choice(candidates))

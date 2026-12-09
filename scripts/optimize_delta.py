@@ -6,7 +6,16 @@ Usage:
     python scripts/optimize_delta.py <dataset_folder> --compression ZSTD
 
 Scans for all Delta tables in the dataset folder and runs OPTIMIZE
-(file compaction) on each. Safe to run multiple times.
+(file compaction) on each. Compaction only merges files within one partition,
+so a table that already has one file per partition is left as it is.
+
+Every table is then vacuumed with no retention: files that no current
+version uses are deleted at once, which removes the table's earlier versions,
+so time travel to them is no longer possible. This includes files kept by an
+earlier run with --keep-history. Pass --keep-history to keep them.
+
+--compression applies only to files that are merged; a table with one file
+per partition keeps its codec. Running the script again is safe.
 """
 from __future__ import annotations
 
@@ -53,8 +62,13 @@ def optimize_table(
     target_size: int,
     max_tasks: int | None = None,
     compression: str | None = None,
+    keep_history: bool = False,
 ) -> dict:
-    """Run OPTIMIZE on a single Delta table. Returns stats."""
+    """Run OPTIMIZE on a single Delta table. Returns stats.
+
+    Unless history is kept, VACUUM then deletes every file no current version
+    uses, also when nothing was merged in this run.
+    """
     from deltalake import DeltaTable, WriterProperties
 
     dt = DeltaTable(str(table_path))
@@ -74,12 +88,13 @@ def optimize_table(
     writer_props = WriterProperties(compression=compression) if compression else None
 
     t0 = time.time()
-    dt.optimize.compact(
+    metrics = dt.optimize.compact(
         target_size=target_size,
         max_concurrent_tasks=max_tasks,
         writer_properties=writer_props,
     )
-    dt.vacuum(retention_hours=0, enforce_retention_duration=False, dry_run=False)
+    compacted = int(metrics.get("numFilesRemoved", 0) or 0) > 0
+    files_deleted = 0 if keep_history else remove_history(dt)
     elapsed = time.time() - t0
 
     dt = DeltaTable(str(table_path))
@@ -93,7 +108,15 @@ def optimize_table(
         "size_before_mb": size_before / 1024 / 1024,
         "size_after_mb": size_after / 1024 / 1024,
         "elapsed_s": elapsed,
+        "compacted": compacted,
+        "history_removed": files_deleted > 0,
     }
+
+
+def remove_history(dt) -> int:
+    """Delete the files no current version uses; returns how many were deleted."""
+    deleted = dt.vacuum(retention_hours=0, enforce_retention_duration=False, dry_run=False)
+    return len(deleted or [])
 
 
 def main():
@@ -108,12 +131,18 @@ def main():
     parser.add_argument(
         "--compression", type=str.upper, default=None, metavar="CODEC",
         choices=_VALID_COMPRESSIONS,
-        help=f"Recompress during compaction (default: keep existing). "
+        help=f"Recompress the files that are merged (default: keep existing). "
              f"Valid: {', '.join(_VALID_COMPRESSIONS)}",
+    )
+    parser.add_argument(
+        "--keep-history", action="store_true",
+        help="Keep the replaced files, so earlier table versions stay readable "
+             "(default: delete them)",
     )
     args = parser.parse_args()
 
     from deltalake import DeltaTable
+    from deltalake.exceptions import DeltaError
 
     root = Path(args.folder)
     if not root.is_dir():
@@ -133,6 +162,9 @@ def main():
 
     errors = 0
     skipped = 0
+    unchanged = 0
+    compacted = 0
+    history_removed = 0
     t_start = time.time()
 
     for table_path in tables:
@@ -143,18 +175,33 @@ def main():
         try:
             dt = DeltaTable(str(table_path))
             n_files = len(dt.file_uris())
-        except Exception:
-            n_files = 0
+        except (DeltaError, OSError) as e:
+            print(f"  {folder:12s} {name:30s}  Error: {e}")
+            errors += 1
+            continue
 
         if n_files <= args.min_files:
             skipped += 1
+            # Not worth merging, but still drop files of earlier versions.
+            if not args.keep_history:
+                try:
+                    history_removed += remove_history(dt) > 0
+                except (DeltaError, OSError) as e:
+                    print(f"  {folder:12s} {name:30s}  Error: {e}")
+                    errors += 1
             continue
 
         try:
             stats = optimize_table(
                 table_path, args.target_size * 1024 * 1024, args.max_tasks,
                 compression=args.compression,
+                keep_history=args.keep_history,
             )
+            history_removed += stats["history_removed"]
+            if not stats["compacted"]:
+                unchanged += 1
+                continue
+            compacted += 1
             pct = (1 - stats["size_after_mb"] / stats["size_before_mb"]) * 100 if stats["size_before_mb"] > 0 else 0
             print(f"  {folder:12s} {name:30s}"
                   f"  {stats['size_before_mb']:7.1f} MB -> {stats['size_after_mb']:7.1f} MB ({pct:4.1f}% smaller)"
@@ -168,9 +215,17 @@ def main():
     print()
     if skipped:
         print(f"Skipped {skipped} table(s) with {args.min_files} or fewer files")
+    if unchanged:
+        print(f"Left {unchanged} table(s) as they were: no partition had files to merge")
+    if history_removed:
+        print(f"Deleted the earlier versions of {history_removed} table(s) "
+              "(use --keep-history to keep them)")
+    if args.compression and (skipped or unchanged):
+        print(f"--compression applies only to merged files: {skipped + unchanged} "
+              "table(s) keep their codec")
     if errors:
         print(f"Failed: {errors} table(s)")
-    print(f"Total: {len(tables) - skipped - errors} table(s) optimized in {elapsed:.1f}s")
+    print(f"Total: {compacted} table(s) compacted in {elapsed:.1f}s")
     return 1 if errors else 0
 
 

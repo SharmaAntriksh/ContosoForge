@@ -274,7 +274,10 @@ class TestPipelineOverrides:
 class TestInvalidConfig:
     def test_missing_sales_section_gets_defaults(self, tmp_path, models_path):
         """A config without explicit 'sales' section gets Pydantic defaults."""
-        cfg = {"defaults": {"seed": 42, "dates": {"start": "2024-01-01", "end": "2024-12-31"}}}
+        cfg = {
+            "defaults": {"seed": 42, "dates": {"start": "2024-01-01", "end": "2024-12-31"}},
+            "customers": {"region_mix": {"US": 100}},  # has no usable default
+        }
         p = tmp_path / "bad_config.yaml"
         p.write_text(yaml.safe_dump(cfg), encoding="utf-8")
         # AppConfig fills in SalesConfig defaults, so pipeline no longer raises

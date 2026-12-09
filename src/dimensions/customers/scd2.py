@@ -8,16 +8,20 @@ from src.utils import info
 from src.utils.config_helpers import region_from_iso_code
 from src.defaults import (
     SCD2_END_OF_TIME,
-    CUSTOMER_INCOME_MIN as INCOME_MIN,
+    CUSTOMER_FIRST_CHILD_AGE as FIRST_CHILD_AGE,
+    CUSTOMER_YEARS_PER_CHILD as YEARS_PER_CHILD,
     CUSTOMER_INCOME_MAX as INCOME_MAX,
+    CUSTOMER_INCOME_ROUND_TO as INCOME_ROUND_TO,
+    CUSTOMER_LAST_BIRTH_AGE as LAST_BIRTH_AGE,
+    CUSTOMER_LAST_MARRIAGE_AGE as LAST_MARRIAGE_AGE,
+    CUSTOMER_LATE_DIVORCE_AGE as LATE_DIVORCE_AGE,
+    CUSTOMER_NO_CAREER_OCCUPATIONS as NO_CAREER_OCCUPATIONS,
     CUSTOMER_MAX_CHILDREN as MAX_CHILDREN,
     CUSTOMER_INCOME_GROUP_EDGES as INCOME_GROUP_EDGES,
     CUSTOMER_INCOME_GROUP_LABELS as INCOME_GROUP_LABELS,
     CUSTOMER_CITY_LATLON_JITTER as _CITY_LATLON_JITTER,
-    CUSTOMER_STREET_NAMES as _STREET_NAMES,
-    CUSTOMER_STREET_TYPES as _STREET_TYPES,
 )
-from src.dimensions.customers.helpers import postal_code_for_country
+from src.dimensions.customers.helpers import generate_street_lines, postal_code_for_country
 
 
 def _income_to_group(income: float) -> str:
@@ -26,27 +30,57 @@ def _income_to_group(income: float) -> str:
     return str(INCOME_GROUP_LABELS[min(idx, len(INCOME_GROUP_LABELS) - 1)])
 
 
-def _available_events(state: dict, tier_keys: np.ndarray) -> list:
-    """Return list of (event_name, weight) tuples based on current state."""
+def set_income(state: dict, income: float) -> None:
+    """Store a changed income, rounded like the generated ones."""
+    income = int(round(min(income, INCOME_MAX) / INCOME_ROUND_TO) * INCOME_ROUND_TO)
+    state["YearlyIncome"] = income
+    state["IncomeGroup"] = _income_to_group(income)
+
+
+def children_that_fit(age):
+    """Most children for a person (or an array of people) of this age."""
+    return np.clip((age - FIRST_CHILD_AGE) // YEARS_PER_CHILD, 0, MAX_CHILDREN)
+
+
+def can_have_child(gender, age, children: int) -> bool:
+    """Whether a person of this gender and age can have another child.
+
+    An ``age`` of None skips the age limits.
+    """
+    if age is None:
+        return children < MAX_CHILDREN
+    return children < children_that_fit(age) and age <= LAST_BIRTH_AGE.get(gender, min(LAST_BIRTH_AGE.values()))
+
+
+def _available_events(state: dict, tier_keys: np.ndarray, age: int | None = None) -> list:
+    """Return list of (event_name, weight) tuples based on current state.
+
+    ``age`` is the customer's age on the day of the event; None skips age limits.
+    """
     events = []
     ms = state.get("MaritalStatus")
     ho = state.get("HomeOwnership")
     nc = int(state.get("NumberOfChildren") or 0)
     tier = int(state.get("LoyaltyTierKey") or 0)
 
-    # Career growth — always available
-    events.append(("career_growth", 0.30))
+    dependent = state.get("HouseholdRole") == "Dependent"
+
+    # Career growth — for people in work, below the top income
+    if (state.get("_Occupation") not in NO_CAREER_OCCUPATIONS
+            and int(state.get("YearlyIncome") or 0) < INCOME_MAX):
+        events.append(("career_growth", 0.30))
 
     # Marriage — if single or divorced
-    if ms in ("Single", "Divorced"):
+    if ms in ("Single", "Divorced") and (age is None or age <= LAST_MARRIAGE_AGE):
         events.append(("marriage", 0.20))
 
-    # Family growth — if married and room for more children
-    if ms == "Married" and nc < MAX_CHILDREN:
+    # Family growth — if married, of child-bearing age, and room for more children
+    if ms == "Married" and can_have_child(state.get("Gender"), age, nc):
         events.append(("family_growth", 0.15))
 
-    # Home purchase — renters and mortgage holders can transition to outright ownership
-    if ho in ("Rent", "Mortgage"):
+    # Home purchase — renters and mortgage holders can transition to outright
+    # ownership. Grown children do not buy their parents' home.
+    if ho in ("Rent", "Mortgage") and not dependent:
         events.append(("home_purchase", 0.10))
 
     # Relocation — always available
@@ -54,7 +88,7 @@ def _available_events(state: dict, tier_keys: np.ndarray) -> list:
 
     # Divorce — if married
     if ms == "Married":
-        events.append(("divorce", 0.05))
+        events.append(("divorce", 0.05 if age is None or age < LATE_DIVORCE_AGE else 0.01))
 
     # Tier upgrade — if not at max tier
     if len(tier_keys) > 0 and tier < int(tier_keys[-1]):
@@ -127,17 +161,17 @@ def _relocate(rng: np.random.Generator, state: dict,
     )
     cross_country = old_country != new_country
 
-    def _make_address():
-        sn = str(rng.integers(1, 9999))
-        sname = str(rng.choice(_STREET_NAMES))
-        stype = str(rng.choice(_STREET_TYPES))
-        ulabel = str(rng.choice(np.array(["Apt", "Suite", "Unit", "Fl", "#"])))
-        unum = str(state.get("CustomerID", 0))
-        return f"{sn} {sname} {stype}, {ulabel} {unum}"
-
-    state["HomeAddress"] = _make_address()
+    # A new home is never the old one, not even by chance.
+    old_home = state.get("HomeAddress")
+    while state.get("HomeAddress") == old_home:
+        state["HomeAddress"] = str(generate_street_lines(rng, 1, "home")[0])
     if cross_country:
-        state["WorkAddress"] = _make_address()
+        state["WorkAddress"] = str(generate_street_lines(rng, 1, "work")[0])
+
+    # A grown child who moves out rents a home of their own.
+    if state.get("HouseholdRole") == "Dependent":
+        state["HouseholdRole"] = "Head"
+        state["HomeOwnership"] = "Rent"
 
     # Lat/Lon: anchor on the new city's real centroid (+ small jitter) when the
     # cache carries coordinates; legacy caches without them leave lat/lon as-is.
@@ -167,11 +201,7 @@ def _apply_life_event(
     """Apply a life event to the customer state dict (mutates in place)."""
 
     if event == "career_growth":
-        bump = rng.uniform(0.12, 0.35)
-        income = int(state.get("YearlyIncome") or 0)
-        new_income = int(np.clip(income * (1 + bump), INCOME_MIN, INCOME_MAX))
-        state["YearlyIncome"] = new_income
-        state["IncomeGroup"] = _income_to_group(new_income)
+        set_income(state, int(state.get("YearlyIncome") or 0) * (1 + rng.uniform(0.12, 0.35)))
         # 30% chance of tier upgrade alongside career growth
         if rng.random() < 0.30 and len(tier_keys) > 0:
             current_idx = int(np.searchsorted(tier_keys, state["LoyaltyTierKey"]))
@@ -180,8 +210,8 @@ def _apply_life_event(
 
     elif event == "marriage":
         state["MaritalStatus"] = "Married"
-        # 30% chance of relocation with marriage
-        if rng.random() < 0.30:
+        # 30% chance of relocation with marriage; a grown child always leaves home
+        if rng.random() < 0.30 or state.get("HouseholdRole") == "Dependent":
             _relocate(rng, state, geo_keys, geo_lookup,
                       _geo_cache=_geo_cache, region_pools=region_pools)
 
@@ -207,16 +237,11 @@ def _apply_life_event(
         state["MaritalStatus"] = "Divorced"
         # 50% chance income decreases
         if rng.random() < 0.50:
-            income = int(state.get("YearlyIncome") or 0)
-            new_income = int(np.clip(income * rng.uniform(0.75, 0.90), INCOME_MIN, INCOME_MAX))
-            state["YearlyIncome"] = new_income
-            state["IncomeGroup"] = _income_to_group(new_income)
-        # 60% chance of relocation
-        if rng.random() < 0.60:
-            _relocate(rng, state, geo_keys, geo_lookup,
-                      _geo_cache=_geo_cache, region_pools=region_pools)
-        # 35% chance of losing home
-        if state.get("HomeOwnership") == "Own" and rng.random() < 0.35:
+            set_income(state, int(state.get("YearlyIncome") or 0) * rng.uniform(0.75, 0.90))
+        # The other partner stays in the home; most people who leave one rent
+        _relocate(rng, state, geo_keys, geo_lookup,
+                  _geo_cache=_geo_cache, region_pools=region_pools)
+        if state.get("HomeOwnership") in ("Own", "Mortgage") and rng.random() < 0.70:
             state["HomeOwnership"] = "Rent"
 
     elif event == "tier_upgrade":
@@ -324,12 +349,19 @@ def expand_changed_customers(
     end_date: pd.Timestamp,
     geo_lookup,
     region_pools: dict = None,
+    data_start: pd.Timestamp | None = None,
 ) -> pd.DataFrame:
     """Expand pre-selected changed customers with SCD2 version rows.
 
     Unlike generate_scd2_versions, this does NOT perform random selection —
     all rows in changed_df are expanded.  The caller is responsible for
     selecting which customers to change.
+
+    ``data_start`` is the first day of the data. History is recorded from then
+    on: customers who joined earlier have no life events before it.
+
+    Life events also stop at ``CustomerEndDate``: a customer who left gets no
+    new versions afterwards, since no fact can be dated after that day.
 
     Returns a DataFrame containing all version rows (including originals).
     """
@@ -349,12 +381,22 @@ def expand_changed_customers(
     _eff_start_raw = _col_arrays.get("EffectiveStartDate")
     if _eff_start_raw is not None:
         _eff_start_ts = pd.to_datetime(pd.Series(_eff_start_raw))
+        if data_start is not None:
+            _eff_start_ts = _eff_start_ts.clip(lower=pd.Timestamp(data_start))
         _eff_start_days = _eff_start_ts.values.astype("datetime64[D]").astype("int64")
         _eff_start_np = _eff_start_ts.to_numpy()
     else:
         _eff_start_days = None
         _eff_start_np = None
     _end_date_days = np.datetime64(end_date, "D").astype("int64")
+    # Last day of each customer's life: CustomerEndDate when set, else the data end.
+    _life_end_days = np.full(_n_changed, _end_date_days, dtype="int64")
+    if "CustomerEndDate" in _col_arrays:
+        _cust_end = pd.to_datetime(pd.Series(_col_arrays["CustomerEndDate"]))
+        _has_end = _cust_end.notna().to_numpy()
+        _end_days = _cust_end.to_numpy().astype("datetime64[D]").astype("int64")
+        _life_end_days[_has_end] = np.minimum(_end_days[_has_end], _end_date_days)
+    _birth = pd.DatetimeIndex(pd.to_datetime(_col_arrays["DOB"])) if "DOB" in _col_arrays else None
 
     for _ri in range(_n_changed):
         row_dict = {col: _col_arrays[col][_ri] for col in _col_names}
@@ -362,11 +404,12 @@ def expand_changed_customers(
         n_events = int(rng.integers(1, max_versions))
 
         if _eff_start_days is not None:
-            total_days = int(_end_date_days - _eff_start_days[_ri])
+            total_days = int(_life_end_days[_ri] - _eff_start_days[_ri])
             cust_start = pd.Timestamp(_eff_start_np[_ri])
         else:
             cust_start = pd.Timestamp(row_dict["EffectiveStartDate"])
-            total_days = (end_date - cust_start).days
+            total_days = int(_life_end_days[_ri]
+                             - np.datetime64(cust_start, "D").astype("int64"))
 
         if total_days <= 90:
             if _row_count < len(new_rows):
@@ -410,7 +453,11 @@ def expand_changed_customers(
             new_state["EffectiveEndDate"] = SCD2_END_OF_TIME
             new_state["IsCurrent"] = True
 
-            available = _available_events(new_state, tier_keys)
+            age = None
+            if _birth is not None:
+                born = _birth[_ri]
+                age = event_date.year - born.year - ((event_date.month, event_date.day) < (born.month, born.day))
+            available = _available_events(new_state, tier_keys, age)
             if not available:
                 break
             event_names, weights = zip(*available)
@@ -449,6 +496,7 @@ def generate_scd2_versions(
     end_date: pd.Timestamp,
     geo_lookup: pd.DataFrame,
     region_pools: dict = None,
+    data_start: pd.Timestamp | None = None,
 ) -> pd.DataFrame:
     """
     Expand customer rows with SCD Type 2 version history.
@@ -491,6 +539,7 @@ def generate_scd2_versions(
         end_date=end_date,
         geo_lookup=geo_lookup,
         region_pools=region_pools,
+        data_start=data_start,
     )
 
     expanded_df = pd.concat(

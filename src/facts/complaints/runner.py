@@ -18,8 +18,23 @@ import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-from src.defaults import NS_PER_DAY as _NS_PER_DAY, FACT_MAX_PARALLEL_CHUNKS
+from src.defaults import (
+    COMPLAINT_CHANNEL_PROBS_GENERAL,
+    COMPLAINT_CHANNEL_PROBS_PHYSICAL,
+    COMPLAINT_CHANNEL_PROBS_REMOTE,
+    COMPLAINT_CHANNELS,
+    COMPLAINT_RESOLUTION_BY_TYPE,
+    COMPLAINT_RESOLUTION_TYPES,
+    COMPLAINT_RESPONSE_SCALE_BY_SEVERITY,
+    COMPLAINT_SEVERITY_BY_TYPE,
+    COMPLAINT_SEVERITY_LEVELS,
+    COMPLAINT_SLOW_RESOLUTION_FACTOR,
+    FACT_MAX_PARALLEL_CHUNKS,
+    NS_PER_DAY as _NS_PER_DAY,
+)
+from src.exceptions import ValidationError
 from src.facts.complaints.accumulator import ComplaintsAccumulator
+from src.facts.shared.customer_versions import load_customer_versions
 from src.facts.shared.writers import write_fact_table
 from src.utils.logging_utils import info, skip
 from src.utils.config_helpers import parse_global_dates as _parse_global_dates_shared
@@ -50,6 +65,9 @@ _DELIVERY_ANCHORED_TYPES = frozenset({
     "Damaged In Transit",
     "Missing Parts",
 })
+
+# Complaints about the transport, so only possible when there was one.
+_TRANSPORT_TYPES = ("Late Delivery", "Damaged In Transit")
 
 _COMPLAINT_DETAILS: Dict[str, list] = {
     "Product Defect": [
@@ -100,24 +118,40 @@ _COMPLAINT_DETAILS: Dict[str, list] = {
     ],
 }
 
-_SEVERITY_VALUES = np.array(["Low", "Medium", "High", "Critical"], dtype=object)
-_SEVERITY_WEIGHTS = np.array([0.25, 0.40, 0.25, 0.10])
-_SEVERITY_CDF = np.cumsum(_SEVERITY_WEIGHTS)
-_SEVERITY_CDF[-1] = 1.0
+def _cdf(rows) -> np.ndarray:
+    out = np.cumsum(np.asarray(rows, dtype=np.float64), axis=-1)
+    out[..., -1] = 1.0
+    return out
 
-_CHANNEL_VALUES = np.array(["Email", "Phone", "In-Store", "Website", "Chat"], dtype=object)
-_CHANNEL_WEIGHTS = np.array([0.30, 0.25, 0.15, 0.15, 0.15])
-_CHANNEL_CDF = np.cumsum(_CHANNEL_WEIGHTS)
-_CHANNEL_CDF[-1] = 1.0
+
+# Every complaint type needs its own severity and resolution mix: a lookup by
+# name would silently give a missing type the mix of another one.
+_ALL_TYPES = set(_COMPLAINT_TYPES_ORDER) | set(_COMPLAINT_TYPES_GENERAL)
+for _name, _table in (
+    ("COMPLAINT_SEVERITY_BY_TYPE", COMPLAINT_SEVERITY_BY_TYPE),
+    ("COMPLAINT_RESOLUTION_BY_TYPE", COMPLAINT_RESOLUTION_BY_TYPE),
+):
+    if set(_table) != _ALL_TYPES or set(_COMPLAINT_DETAILS) != _ALL_TYPES:
+        raise ValidationError(
+            f"defaults.{_name} and the complaint details must cover the same types: "
+            f"{sorted(_ALL_TYPES ^ set(_table))}"
+        )
+
+_SEVERITY_VALUES = np.array(COMPLAINT_SEVERITY_LEVELS, dtype=object)
+_TYPE_NAMES = np.array(sorted(COMPLAINT_SEVERITY_BY_TYPE), dtype=str)
+_SEVERITY_CDF_BY_TYPE = _cdf([COMPLAINT_SEVERITY_BY_TYPE[t] for t in _TYPE_NAMES])
+_RESPONSE_SCALE = np.asarray(COMPLAINT_RESPONSE_SCALE_BY_SEVERITY, dtype=np.float64)
+
+_CHANNEL_VALUES = np.array(COMPLAINT_CHANNELS, dtype=object)
+_CHANNEL_CDF_PHYSICAL = _cdf(COMPLAINT_CHANNEL_PROBS_PHYSICAL)
+_CHANNEL_CDF_REMOTE = _cdf(COMPLAINT_CHANNEL_PROBS_REMOTE)
+_CHANNEL_CDF_GENERAL = _cdf(COMPLAINT_CHANNEL_PROBS_GENERAL)
 
 _STATUS_VALUES = np.array(["Resolved", "Closed", "Open", "Escalated"], dtype=object)
 
-_RESOLUTION_TYPES = np.array(
-    ["Replacement", "Refund", "Discount", "Apology", "Store Credit"], dtype=object
-)
-_RESOLUTION_WEIGHTS = np.array([0.25, 0.30, 0.20, 0.10, 0.15])
-_RESOLUTION_CDF = np.cumsum(_RESOLUTION_WEIGHTS)
-_RESOLUTION_CDF[-1] = 1.0
+_RESOLUTION_TYPES = np.array(COMPLAINT_RESOLUTION_TYPES, dtype=object)
+_RESOLUTION_CDF_BY_TYPE = _cdf([COMPLAINT_RESOLUTION_BY_TYPE[t] for t in _TYPE_NAMES])
+_SLOW_FACTOR = int(COMPLAINT_SLOW_RESOLUTION_FACTOR)
 
 # Fraction of complaints that are order-linked vs general
 _ORDER_LINKED_RATE = 0.75
@@ -145,6 +179,10 @@ def _build_flat_pools():
     )
 
 _ORDER_TYPES_FLAT, _ORDER_DETAILS_FLAT, _GENERAL_TYPES_FLAT, _GENERAL_DETAILS_FLAT = _build_flat_pools()
+# The order-linked pairs left for a product that was handed over in the store.
+_HANDED_OVER_PAIRS = np.flatnonzero(~np.isin(_ORDER_TYPES_FLAT, _TRANSPORT_TYPES))
+# The pairs left for a shipped line that arrived on time.
+_ON_TIME_SHIPPED_PAIRS = np.flatnonzero(_ORDER_TYPES_FLAT != "Late Delivery")
 
 
 # ---------------------------------------------------------------------------
@@ -167,7 +205,8 @@ def _generate_rows_batch(
 
     Args:
         cust_orders: Mapping of CustomerKey to arrays for order number, line
-            number, order-date nanoseconds, and delivery-date nanoseconds.
+            number, order date, delivery date, due date (nanoseconds) and
+            whether the order was placed in a store or kiosk.
     """
     n_complainers = len(complainer_keys)
     total_rows = int(complaints_per.sum())
@@ -187,41 +226,46 @@ def _generate_rows_batch(
     # Flatten per-customer orders into contiguous arrays with boundaries
     # (O(n_complainers) Python loop — negligible vs O(total_rows) vectorized work)
     # ------------------------------------------------------------------
-    all_so: List[np.ndarray] = []
-    all_ln: List[np.ndarray] = []
-    all_order_ns: List[np.ndarray] = []
-    all_delivery_ns: List[np.ndarray] = []
+    parts: List[Tuple[np.ndarray, ...]] = []
     order_starts = np.zeros(n_complainers + 1, dtype=np.int64)
     for i in range(n_complainers):
         orders = cust_orders.get(int(complainer_keys[i]))
         if orders is not None:
-            all_so.append(orders[0])
-            all_ln.append(orders[1])
-            order_ns = (
-                orders[2]
-                if len(orders) > 2
-                else np.full(len(orders[0]), g_start_ns, dtype=np.int64)
-            )
+            n = len(orders[0])
+            order_ns = orders[2] if len(orders) > 2 else np.full(n, g_start_ns, dtype=np.int64)
             delivery_ns = orders[3] if len(orders) > 3 else order_ns
-            all_order_ns.append(order_ns)
-            all_delivery_ns.append(delivery_ns)
-            order_starts[i + 1] = order_starts[i] + len(orders[0])
+            due_ns = orders[4] if len(orders) > 4 else delivery_ns
+            physical = orders[5] if len(orders) > 5 else np.zeros(n, dtype=bool)
+            parts.append((orders[0], orders[1], order_ns, delivery_ns, due_ns, physical))
+            order_starts[i + 1] = order_starts[i] + n
         else:
             order_starts[i + 1] = order_starts[i]
 
-    if all_so:
-        orders_so_flat = np.concatenate(all_so)
-        orders_ln_flat = np.concatenate(all_ln)
-        orders_order_ns_flat = np.concatenate(all_order_ns)
-        orders_delivery_ns_flat = np.concatenate(all_delivery_ns)
+    has_any_orders = int(order_starts[-1]) > 0
+    if has_any_orders:
+        so_flat, ln_flat, order_flat, delivery_flat, due_flat = (
+            np.concatenate([p[j] for p in parts]).astype(np.int64) for j in range(5)
+        )
+        physical_flat = np.concatenate([p[5] for p in parts]).astype(bool)
     else:
-        orders_so_flat = np.empty(0, dtype=np.int64)
-        orders_ln_flat = np.empty(0, dtype=np.int64)
-        orders_order_ns_flat = np.empty(0, dtype=np.int64)
-        orders_delivery_ns_flat = np.empty(0, dtype=np.int64)
-    has_any_orders = len(orders_so_flat) > 0
+        # One dummy line keeps the indexing below valid; no row links to it.
+        so_flat = ln_flat = order_flat = delivery_flat = due_flat = np.zeros(1, dtype=np.int64)
+        physical_flat = np.zeros(1, dtype=bool)
 
     n_orders_per_cust = np.diff(order_starts)  # shape (n_complainers,)
+
+    # Each customer's late lines, for complaints about a late delivery.
+    late_flat = delivery_flat > due_flat
+    if has_any_orders:
+        late_pos = np.flatnonzero(late_flat)
+        late_owner = np.repeat(
+            np.arange(n_complainers, dtype=np.int64), n_orders_per_cust,
+        )[late_pos]
+    else:
+        late_pos = np.empty(0, dtype=np.int64)
+        late_owner = np.empty(0, dtype=np.int64)
+    late_count = np.bincount(late_owner, minlength=n_complainers).astype(np.int64)
+    late_start = np.concatenate(([0], np.cumsum(late_count)[:-1])).astype(np.int64)
 
     # Per-row customer index: which complainer each row belongs to
     cust_idx = np.repeat(np.arange(n_complainers, dtype=np.int64), complaints_per)
@@ -241,21 +285,13 @@ def _generate_rows_batch(
         dtype=np.int64,
     )
 
-    sev_idx = np.searchsorted(_SEVERITY_CDF, rng.random(total_rows))
-    np.clip(sev_idx, 0, len(_SEVERITY_VALUES) - 1, out=sev_idx)
-
-    chan_idx = np.searchsorted(_CHANNEL_CDF, rng.random(total_rows))
-    np.clip(chan_idx, 0, len(_CHANNEL_VALUES) - 1, out=chan_idx)
-
+    severity_rolls = rng.random(total_rows)
+    channel_rolls = rng.random(total_rows)
     resolution_rolls = rng.random(total_rows)
     status_rolls = rng.random(total_rows)
-
-    res_type_idx = np.searchsorted(_RESOLUTION_CDF, rng.random(total_rows))
-    np.clip(res_type_idx, 0, len(_RESOLUTION_TYPES) - 1, out=res_type_idx)
-
-    resp_days_raw = rng.exponential(cfg.avg_response_days, size=total_rows).astype(np.int32)
-    np.clip(resp_days_raw, 0, cfg.max_response_days, out=resp_days_raw)
-
+    res_type_rolls = rng.random(total_rows)
+    resp_exp = rng.exponential(1.0, size=total_rows)
+    slow_rolls = rng.random(total_rows)
     escalation_rolls = rng.random(total_rows)
 
     # ------------------------------------------------------------------
@@ -286,47 +322,66 @@ def _generate_rows_batch(
     ).astype(np.int64) * _NS_PER_DAY
     out_date_ns = np.minimum(out_date_ns, general_hi)
 
-    # Severity and channel (fully batch)
-    out_severity = _SEVERITY_VALUES[sev_idx]
-    out_channel = _CHANNEL_VALUES[chan_idx]
-
     # --- Order-linked vs general complaint ---
     n_orders_per_row = n_orders_per_cust[cust_idx]
-    is_order_linked = (order_linked_rolls < _ORDER_LINKED_RATE) & (n_orders_per_row > 0)
+    is_order_linked = (
+        (order_linked_rolls < _ORDER_LINKED_RATE) & (n_orders_per_row > 0) & has_any_orders
+    )
 
     # Choose the type before the date because the causal anchor depends on what
     # the customer could have observed. Delivery/product complaints cannot
     # occur before delivery; checkout billing complaints may use OrderDate.
     aot, aod = _ORDER_TYPES_FLAT, _ORDER_DETAILS_FLAT
     agt, agd = _GENERAL_TYPES_FLAT, _GENERAL_DETAILS_FLAT
-    order_td_idx = np.minimum(
-        (type_detail_rolls * len(aot)).astype(np.int64), len(aot) - 1,
+    order_td_idx = _pick(type_detail_rolls, np.arange(len(aot)))
+    general_td_idx = _pick(type_detail_rolls, np.arange(len(agt)))
+
+    # Order selection for order-linked rows
+    order_offset = np.minimum(
+        (order_select_rolls * n_orders_per_row).astype(np.int64),
+        np.maximum(n_orders_per_row - 1, 0),
     )
-    general_td_idx = np.minimum(
-        (type_detail_rolls * len(agt)).astype(np.int64), len(agt) - 1,
+    flat_idx = np.where(is_order_linked, order_starts[:-1][cust_idx] + order_offset, 0)
+
+    # A complaint about a late delivery is about one of the customer's late
+    # lines; a customer without one complains about something else.
+    to_late = (
+        is_order_linked
+        & (aot[order_td_idx] == "Late Delivery")
+        & ~late_flat[flat_idx]
+        & (late_count[cust_idx] > 0)
+    )
+    if to_late.any():
+        k = cust_idx[to_late]
+        pick = np.minimum(
+            (order_select_rolls[to_late] * late_count[k]).astype(np.int64), late_count[k] - 1,
+        )
+        flat_idx[to_late] = late_pos[late_start[k] + pick]
+
+    out_so = np.where(is_order_linked, so_flat[flat_idx], -1).astype(np.int64)
+    out_ln = np.where(is_order_linked, ln_flat[flat_idx], -1).astype(np.int64)
+    out_order_ns = np.where(is_order_linked, order_flat[flat_idx], -1).astype(np.int64)
+    out_delivery_ns = np.where(is_order_linked, delivery_flat[flat_idx], -1).astype(np.int64)
+    row_late = is_order_linked & late_flat[flat_idx]
+    row_physical = is_order_linked & physical_flat[flat_idx]
+
+    # A product received on the order date was not late or damaged in transit,
+    # and a shipped line that arrived on time was not late: the roll picks
+    # from the remaining complaints instead.
+    at_once = is_order_linked & (out_delivery_ns == out_order_ns)
+    drawn = aot[order_td_idx]
+    order_td_idx = np.where(
+        at_once & np.isin(drawn, _TRANSPORT_TYPES),
+        _pick(type_detail_rolls, _HANDED_OVER_PAIRS),
+        order_td_idx,
+    )
+    order_td_idx = np.where(
+        is_order_linked & ~at_once & ~row_late & (drawn == "Late Delivery"),
+        _pick(type_detail_rolls, _ON_TIME_SHIPPED_PAIRS),
+        order_td_idx,
     )
     out_type = np.where(is_order_linked, aot[order_td_idx], agt[general_td_idx])
     out_detail = np.where(is_order_linked, aod[order_td_idx], agd[general_td_idx])
-
-    # Order selection for order-linked rows
-    out_so = np.full(total_rows, -1, dtype=np.int64)
-    out_ln = np.full(total_rows, -1, dtype=np.int64)
-    out_order_ns = np.full(total_rows, -1, dtype=np.int64)
-    out_delivery_ns = np.full(total_rows, -1, dtype=np.int64)
-    if has_any_orders:
-        order_start_per_row = order_starts[:-1][cust_idx]
-        order_offset = np.minimum(
-            (order_select_rolls * n_orders_per_row).astype(np.int64),
-            np.maximum(n_orders_per_row - 1, 0),
-        )
-        flat_idx = order_start_per_row + order_offset
-        ol_mask = is_order_linked
-        # Clip to valid range to avoid IndexError on non-order-linked rows
-        safe_flat_idx = np.clip(flat_idx, 0, max(len(orders_so_flat) - 1, 0))
-        out_so[ol_mask] = orders_so_flat[safe_flat_idx[ol_mask]]
-        out_ln[ol_mask] = orders_ln_flat[safe_flat_idx[ol_mask]]
-        out_order_ns[ol_mask] = orders_order_ns_flat[safe_flat_idx[ol_mask]]
-        out_delivery_ns[ol_mask] = orders_delivery_ns_flat[safe_flat_idx[ol_mask]]
 
     delivery_anchored = np.isin(out_type, tuple(_DELIVERY_ANCHORED_TYPES))
     linked_anchor_ns = np.where(
@@ -348,6 +403,7 @@ def _generate_rows_batch(
         out_so[unobservable_link] = -1
         out_ln[unobservable_link] = -1
         is_order_linked = has_observable_anchor
+        row_physical = row_physical & has_observable_anchor
 
     safe_anchor_ns = np.where(
         has_observable_anchor, linked_anchor_ns, customer_lo,
@@ -357,34 +413,53 @@ def _generate_rows_batch(
     linked_date_ns = np.minimum(linked_date_ns, linked_upper_ns)
     out_date_ns = np.where(is_order_linked, linked_date_ns, out_date_ns)
 
-    # --- Resolution logic ---
-    is_resolved = resolution_rolls < cfg.resolution_rate
+    # --- Severity and resolution follow the type; channel follows the order ---
+    type_id = np.searchsorted(_TYPE_NAMES, out_type.astype(str))
+    sev_idx = _draw_rows(_SEVERITY_CDF_BY_TYPE[type_id], severity_rolls)
+    out_severity = _SEVERITY_VALUES[sev_idx]
+    chan_cdf = np.where(
+        is_order_linked[:, None],
+        np.where(row_physical[:, None], _CHANNEL_CDF_PHYSICAL, _CHANNEL_CDF_REMOTE),
+        _CHANNEL_CDF_GENERAL,
+    )
+    out_channel = _CHANNEL_VALUES[_draw_rows(chan_cdf, channel_rolls)]
+    res_type_idx = _draw_rows(_RESOLUTION_CDF_BY_TYPE[type_id], res_type_rolls)
+
+    # --- Resolution: most complaints are answered within max_response_days;
+    # the rest take longer and are sometimes escalated. Status is the state at
+    # the end of the event horizon, so only recent complaints are still open.
+    quick = resolution_rolls < cfg.resolution_rate
+    quick_days = np.minimum(
+        np.floor(resp_exp * cfg.avg_response_days * _RESPONSE_SCALE[sev_idx]),
+        cfg.max_response_days,
+    ).astype(np.int64)
+    slow_lo = int(cfg.max_response_days) + 1
+    slow_hi = max(slow_lo, int(cfg.max_response_days) * _SLOW_FACTOR)
+    slow_days = slow_lo + np.minimum(
+        (slow_rolls * (slow_hi - slow_lo + 1)).astype(np.int64), slow_hi - slow_lo,
+    )
+    resp_days = np.where(quick, quick_days, slow_days)
+    escalated = ~quick & (escalation_rolls < cfg.escalation_rate)
+
+    res_date_raw = out_date_ns + resp_days * _NS_PER_DAY
+    # A customer who leaves has the complaint settled by their last day, so
+    # only complaints of customers who are still there can be open.
+    left = customer_hi < np.int64(event_end_ns)
+    is_resolved = (res_date_raw <= np.int64(event_end_ns)) | left
+    resolution_hi = np.maximum(np.minimum(customer_hi, np.int64(event_end_ns)), out_date_ns)
+    out_res_date_ns = np.where(
+        is_resolved, np.minimum(res_date_raw, resolution_hi), np.int64(-1),
+    )
+    out_resp_days = np.where(
+        is_resolved, (out_res_date_ns - out_date_ns) // _NS_PER_DAY, -1,
+    ).astype(np.int32)
 
     out_status = np.where(
         is_resolved,
         np.where(status_rolls < 0.5, _STATUS_VALUES[0], _STATUS_VALUES[1]),
-        np.where(escalation_rolls < cfg.escalation_rate, _STATUS_VALUES[3], _STATUS_VALUES[2]),
+        np.where(escalated, _STATUS_VALUES[3], _STATUS_VALUES[2]),
     )
-
     out_res_type = np.where(is_resolved, _RESOLUTION_TYPES[res_type_idx], None)
-
-    out_resp_days = np.where(is_resolved, resp_days_raw, np.int32(-1))
-
-    # Resolution dates (only meaningful for resolved rows)
-    res_date_raw = out_date_ns + resp_days_raw.astype(np.int64) * _NS_PER_DAY
-    resolution_hi = np.minimum(customer_hi, np.int64(event_end_ns))
-    needs_clamp = is_resolved & (res_date_raw > resolution_hi)
-    clamped_resp_days = np.maximum(
-        np.int32(0),
-        ((resolution_hi - out_date_ns) // _NS_PER_DAY).astype(np.int32),
-    )
-
-    out_res_date_ns = np.where(
-        is_resolved,
-        np.where(needs_clamp, resolution_hi, res_date_raw),
-        np.int64(-1),
-    )
-    out_resp_days = np.where(needs_clamp, clamped_resp_days, out_resp_days)
 
     return {
         "ckey": out_ckey,
@@ -402,14 +477,25 @@ def _generate_rows_batch(
     }
 
 
+def _pick(rolls: np.ndarray, pool: np.ndarray) -> np.ndarray:
+    """Map uniform rolls onto the entries of a pool."""
+    return pool[np.minimum((rolls * pool.size).astype(np.int64), pool.size - 1)]
+
+
+def _draw_rows(cdf: np.ndarray, rolls: np.ndarray) -> np.ndarray:
+    """Draw one index per row from that row's cumulative probabilities."""
+    return np.minimum((cdf < rolls[:, None]).sum(axis=1), cdf.shape[1] - 1)
+
+
 # ---------------------------------------------------------------------------
 # Order lookup helper
 # ---------------------------------------------------------------------------
 
 def _build_order_lookup(
     order_arrays: Dict[str, np.ndarray],
-) -> Dict[int, Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]]:
-    """Build customer order-line arrays with order and delivery anchors."""
+) -> Dict[int, Tuple[np.ndarray, ...]]:
+    """Build customer order-line arrays with order, delivery and due dates,
+    and whether the order was placed in a store or kiosk."""
     ck_arr = order_arrays["CustomerKey"]
     so_arr = order_arrays["OrderNumber"]
     ln_arr = order_arrays["OrderLineNumber"]
@@ -418,10 +504,10 @@ def _build_order_lookup(
         np.zeros(len(ck_arr), dtype=np.int64),
     )
     delivery_date_arr = order_arrays.get("DeliveryDateNs", order_date_arr)
+    due_date_arr = order_arrays.get("DueDateNs", delivery_date_arr)
+    physical_arr = order_arrays.get("Physical", np.zeros(len(ck_arr), dtype=bool))
 
-    cust_orders: Dict[
-        int, Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]
-    ] = {}
+    cust_orders: Dict[int, Tuple[np.ndarray, ...]] = {}
     if len(ck_arr) > 0:
         sort_idx = np.argsort(ck_arr, kind="stable")
         sorted_ck = ck_arr[sort_idx]
@@ -429,18 +515,22 @@ def _build_order_lookup(
         sorted_ln = ln_arr[sort_idx]
         sorted_order_date = order_date_arr[sort_idx]
         sorted_delivery_date = delivery_date_arr[sort_idx]
+        sorted_due_date = due_date_arr[sort_idx]
+        sorted_physical = physical_arr[sort_idx]
         boundaries = np.where(np.diff(sorted_ck))[0] + 1
         ck_groups = np.split(sorted_ck, boundaries)
         so_groups = np.split(sorted_so, boundaries)
         ln_groups = np.split(sorted_ln, boundaries)
         order_date_groups = np.split(sorted_order_date, boundaries)
         delivery_date_groups = np.split(sorted_delivery_date, boundaries)
-        for g_ck, g_so, g_ln, g_order_date, g_delivery_date in zip(
+        due_date_groups = np.split(sorted_due_date, boundaries)
+        physical_groups = np.split(sorted_physical, boundaries)
+        for g_ck, g_so, g_ln, g_order_date, g_delivery_date, g_due, g_phys in zip(
             ck_groups, so_groups, ln_groups,
-            order_date_groups, delivery_date_groups,
+            order_date_groups, delivery_date_groups, due_date_groups, physical_groups,
         ):
             cust_orders[int(g_ck[0])] = (
-                g_so, g_ln, g_order_date, g_delivery_date,
+                g_so, g_ln, g_order_date, g_delivery_date, g_due, g_phys,
             )
     return cust_orders
 
@@ -552,6 +642,19 @@ def _event_horizon_end(cfg: Any, g_end: pd.Timestamp) -> pd.Timestamp:
     dates_cfg = getattr(cfg, "dates", None)
     tail_days = int(getattr(dates_cfg, "post_sale_tail_days", 120) or 0)
     return g_end + pd.Timedelta(days=max(tail_days, 0))
+
+
+def _physical_channel_mask(parquet_dims: Path, channel_keys: pd.Series) -> np.ndarray:
+    """Whether each order line was placed in a store or kiosk (ChannelGroup Physical)."""
+    keys = channel_keys.to_numpy(dtype=np.int64)
+    path = Path(parquet_dims) / "channels.parquet"
+    if not path.exists():
+        return np.zeros(keys.size, dtype=bool)
+    channels = pd.read_parquet(path)
+    if "ChannelGroup" not in channels.columns:
+        return np.zeros(keys.size, dtype=bool)
+    physical = channels.loc[channels["ChannelGroup"].eq("Physical"), "ChannelKey"]
+    return np.isin(keys, physical.to_numpy(dtype=np.int64))
 
 
 def _build_customer_bounds(
@@ -676,6 +779,27 @@ def _arrays_to_table(
     )
 
 
+def _order_arrays(frame: pd.DataFrame) -> Dict[str, np.ndarray]:
+    """Order lines as plain arrays, the input of _build_order_lookup."""
+    def _ns(column: str, fallback: str) -> np.ndarray:
+        source = frame[column] if column in frame.columns else frame[fallback]
+        return pd.to_datetime(source).to_numpy(dtype="datetime64[ns]").view(np.int64).copy()
+
+    out = {
+        "CustomerKey": frame["CustomerKey"].to_numpy(dtype=np.int64, copy=True),
+        "OrderNumber": frame["OrderNumber"].to_numpy(dtype=np.int64, copy=True),
+        "OrderLineNumber": frame["OrderLineNumber"].to_numpy(dtype=np.int64, copy=True),
+        "OrderDateNs": _ns("OrderDate", "OrderDate"),
+        "DeliveryDateNs": _ns("DeliveryDate", "OrderDate"),
+    }
+    out["DueDateNs"] = _ns("DueDate", "DeliveryDate")
+    out["Physical"] = (
+        frame["Physical"].to_numpy(dtype=bool, copy=True)
+        if "Physical" in frame.columns else np.zeros(len(frame), dtype=bool)
+    )
+    return out
+
+
 # ---------------------------------------------------------------------------
 # Complaint generation — serial path (small datasets / fallback)
 # ---------------------------------------------------------------------------
@@ -717,17 +841,7 @@ def _generate_complaints_serial(
     _complainer_set = set(int(k) for k in complainer_keys)
     _complainer_mask = order_data["CustomerKey"].isin(_complainer_set)
     filtered = order_data[_complainer_mask]
-    cust_orders = _build_order_lookup({
-        "CustomerKey": filtered["CustomerKey"].to_numpy(dtype=np.int64),
-        "OrderNumber": filtered["OrderNumber"].to_numpy(dtype=np.int64),
-        "OrderLineNumber": filtered["OrderLineNumber"].to_numpy(dtype=np.int64),
-        "OrderDateNs": pd.to_datetime(filtered["OrderDate"]).to_numpy(
-            dtype="datetime64[ns]",
-        ).view(np.int64),
-        "DeliveryDateNs": pd.to_datetime(filtered["DeliveryDate"]).to_numpy(
-            dtype="datetime64[ns]",
-        ).view(np.int64),
-    })
+    cust_orders = _build_order_lookup(_order_arrays(filtered))
 
     result = _generate_rows_batch(
         rng,
@@ -799,15 +913,8 @@ def _generate_complaints_parallel(
     filtered = order_data[_complainer_mask]
 
     # Convert to numpy arrays for pickle-efficient IPC
-    orders_ck = filtered["CustomerKey"].to_numpy(dtype=np.int64, copy=True)
-    orders_so = filtered["OrderNumber"].to_numpy(dtype=np.int64, copy=True)
-    orders_ln = filtered["OrderLineNumber"].to_numpy(dtype=np.int64, copy=True)
-    orders_anchor = pd.to_datetime(filtered["OrderDate"]).to_numpy(
-        dtype="datetime64[ns]",
-    ).view(np.int64)
-    orders_delivery = pd.to_datetime(filtered["DeliveryDate"]).to_numpy(
-        dtype="datetime64[ns]",
-    ).view(np.int64)
+    all_order_arrays = _order_arrays(filtered)
+    orders_ck = all_order_arrays["CustomerKey"]
 
     # --- Partition complainers into chunks ---
     # Chunk COUNT depends only on the data (not the worker count), so per-chunk
@@ -831,13 +938,7 @@ def _generate_complaints_parallel(
         # Filter order arrays to only this chunk's customers (minimize pickle size)
         chunk_key_set = set(int(k) for k in chunk_keys)
         mask = np.isin(orders_ck, list(chunk_key_set))
-        order_arrays_chunk = {
-            "CustomerKey": orders_ck[mask],
-            "OrderNumber": orders_so[mask],
-            "OrderLineNumber": orders_ln[mask],
-            "OrderDateNs": orders_anchor[mask],
-            "DeliveryDateNs": orders_delivery[mask],
-        }
+        order_arrays_chunk = {name: arr[mask] for name, arr in all_order_arrays.items()}
         customer_bounds_chunk = {
             int(key): customer_bounds.get(
                 int(key),
@@ -1029,6 +1130,20 @@ def run_complaints_pipeline(
     customer_bounds = _build_customer_bounds(parquet_dims, g_start, event_end)
     order_data = accumulator.finalize()
 
+    # Complaints are filed by people: with customer history on, the order lines
+    # of all versions of a customer belong to the current version, and each
+    # complaint is written with the version valid on its date.
+    versions = load_customer_versions(parquet_dims)
+    if versions is not None:
+        order_data["CustomerKey"] = versions.to_person(
+            order_data["CustomerKey"].to_numpy(dtype=np.int64),
+        )
+    order_data["Physical"] = _physical_channel_mask(
+        parquet_dims,
+        order_data["ChannelKey"] if "ChannelKey" in order_data.columns
+        else pd.Series(np.zeros(len(order_data), dtype=np.int64)),
+    )
+
     complaints_dir = Path(fact_out) / "complaints"
     complaints_dir.mkdir(parents=True, exist_ok=True)
 
@@ -1045,6 +1160,21 @@ def run_complaints_pipeline(
         customer_bounds=customer_bounds,
         workers=workers,
     )
+
+    if versions is not None and versions.has_history and table.num_rows:
+        complaint_ns = (
+            table.column("ComplaintDate").to_numpy(zero_copy_only=False)
+            .astype("datetime64[ns]").view(np.int64)
+        )
+        version_keys = versions.version_on(
+            table.column("CustomerKey").to_numpy(zero_copy_only=False).astype(np.int64),
+            complaint_ns,
+        )
+        table = table.set_column(
+            table.schema.get_field_index("CustomerKey"),
+            table.schema.field("CustomerKey"),
+            pa.array(version_keys, type=pa.int64()),
+        )
 
     n_rows = table.num_rows
     if n_rows == 0:

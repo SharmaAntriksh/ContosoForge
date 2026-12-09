@@ -14,9 +14,11 @@ frozen like the rest.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
+
+from .shopping import ProductShopping
 
 
 @dataclass(frozen=True)
@@ -78,9 +80,13 @@ class CustomerPool:
     customer_base_weight: Optional[np.ndarray]
     customer_geo_key: Optional[np.ndarray]
     customer_gender_by_pool: Optional[np.ndarray]
+    customer_gender_code_by_key: np.ndarray                # 0 neutral, 1 male, 2 female
+    customer_digital_access_by_key: Optional[np.ndarray]   # bit 1 online account, bit 2 app
+    digital_access_shares: Tuple[float, float]             # share of customers with each
     customer_first_eff_start_by_key: Optional[np.ndarray]
     customer_last_eff_end_by_key: Optional[np.ndarray]
     customer_loyalty_tier_by_key: Optional[np.ndarray]
+    customer_end_day_by_any_key: Optional[np.ndarray]   # every version; epoch day, max = open
     customer_income_score_by_key: Optional[np.ndarray]
     customer_is_organization_by_key: Optional[np.ndarray]
     customer_org_scale_score_by_key: Optional[np.ndarray]
@@ -98,16 +104,16 @@ class ProductPool:
     """Product arrays, profile, date pool, and SCD2 versions (from ``_load_products``)."""
 
     product_np: np.ndarray
-    product_brand_key: Optional[np.ndarray]
-    brand_names: Optional[np.ndarray]
     product_brand_by_pool: Optional[np.ndarray]
     product_color_by_pool: Optional[np.ndarray]
-    product_subcat_key: Optional[np.ndarray]
+    shopping: ProductShopping
+    product_target_gender: Optional[np.ndarray]   # 0 anyone, 1 male, 2 female
+    product_delivery_kind: Optional[np.ndarray]   # 0 normal, 1 too large to take along, 2 download
+    product_is_download_by_key: Optional[np.ndarray]   # int8 by ProductKey, every version
     product_popularity: Optional[np.ndarray]
     product_seasonality: Optional[np.ndarray]
     product_return_risk_by_key: Optional[np.ndarray]
     product_defect_risk_by_key: Optional[np.ndarray]
-    product_price_score: Optional[np.ndarray]
     product_category_key: Optional[np.ndarray]
     date_pool: np.ndarray
     date_prob: np.ndarray

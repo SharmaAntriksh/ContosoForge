@@ -34,6 +34,7 @@ class SqlServerDialect(Dialect):
 
     _PARAM_TEMPLATES = {
         SqlType.VARCHAR: "VARCHAR({0})",
+        SqlType.NVARCHAR: "NVARCHAR({0})",
         SqlType.CHAR: "CHAR({0})",
         SqlType.DECIMAL: "DECIMAL({0}, {1})",
         SqlType.DATETIME2: "DATETIME2({0})",

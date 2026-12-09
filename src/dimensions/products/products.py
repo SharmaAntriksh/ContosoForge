@@ -9,6 +9,7 @@ from src.utils.output_utils import write_parquet_with_date32
 from src.versioning import delete_version, save_version, should_regenerate
 from src.versioning.version_store import frame_content_hash
 
+from .contoso_loader import clean_text
 from .generator import load_product_dimension
 from .static_loader import _file_sha256
 from .taxonomy_policy import (
@@ -41,7 +42,7 @@ def _has_policy_columns(path: Path, columns) -> bool:
 
 
 def _write_versioned(name: str, df: pd.DataFrame, path: Path, version_key: dict) -> None:
-    delete_version(name)
+    delete_version(name, path.parent)
     write_parquet_with_date32(df, path)
     save_version(name, version_key, path)
 
@@ -68,7 +69,7 @@ def build_taxonomy_dimensions(output_folder: Path, products_df, profile_df, *, f
         or not _has_policy_columns(cat_path, CATEGORY_POLICY_COLUMNS)
     )
     if regen_cat:
-        df_cat = enrich_category(pd.read_parquet(CATEGORY_SOURCE))
+        df_cat = enrich_category(clean_text(pd.read_parquet(CATEGORY_SOURCE)))
         _write_versioned("product_category", df_cat, cat_path, cat_key)
         info(f"Product Category: {len(df_cat):,} rows")
     else:
@@ -88,7 +89,7 @@ def build_taxonomy_dimensions(output_folder: Path, products_df, profile_df, *, f
         or not _has_policy_columns(sub_path, SUBCATEGORY_POLICY_COLUMNS)
     )
     if regen_sub:
-        df_sub = enrich_subcategory(pd.read_parquet(SUBCATEGORY_SOURCE), inputs)
+        df_sub = enrich_subcategory(clean_text(pd.read_parquet(SUBCATEGORY_SOURCE)), inputs)
         _write_versioned("product_subcategory", df_sub, sub_path, sub_key)
         info(f"Product Subcategory: {len(df_sub):,} rows")
     else:

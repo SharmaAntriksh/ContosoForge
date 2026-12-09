@@ -16,6 +16,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT))
 
 from src.exceptions import PipelineError, PostgresImportError
+from src.tools.sql._import_common import make_output_safe
 from src.tools.sql.postgres_import import import_postgres
 
 
@@ -86,6 +87,7 @@ def main() -> int:
     )
 
     args = parser.parse_args()
+    make_output_safe()
 
     try:
         run_dir = _resolve_run_dir(args.run_path)

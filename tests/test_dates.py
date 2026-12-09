@@ -833,3 +833,13 @@ class TestWeeksInPeriods:
     def test_invalid_defaults_to_445(self):
         assert _weeks_in_periods("999") == (4, 4, 5)
         assert _weeks_in_periods("") == (4, 4, 5)
+
+
+def test_edge_dates_do_not_depend_on_the_range():
+    """The first and last dates match those of a longer calendar."""
+    cols = ["NextBusinessDay", "PreviousBusinessDay"]
+    short = _make("2024-01-01", "2024-03-31").set_index("Date")[cols]
+    long = _make("2023-01-01", "2024-12-31").set_index("Date")[cols]
+    pd.testing.assert_frame_equal(short, long.loc[short.index])
+    assert short["PreviousBusinessDay"].iloc[0] == pd.Timestamp("2023-12-29")
+    assert short["NextBusinessDay"].iloc[-1] == pd.Timestamp("2024-04-01")

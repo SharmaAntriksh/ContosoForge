@@ -86,11 +86,13 @@ class TestBuildDimGeography:
 
     def test_no_matching_currency_raises(self):
         # base_currency (USD) is always included, so use a non-USD base
-        # with a currency that has no geography rows
+        # with a currency that has no geography rows. The schema only accepts
+        # USD, so set it after validation to reach the generator's own guard.
         cfg = AppConfig.model_validate({
             "geography": {},
-            "exchange_rates": {"from_currencies": ["XYZ"], "to_currencies": ["XYZ"], "base_currency": "XYZ"},
+            "exchange_rates": {"from_currencies": ["XYZ"], "to_currencies": ["XYZ"]},
         })
+        cfg.exchange_rates.base_currency = "XYZ"
 
         with pytest.raises(DimensionError, match="No geography rows remain"):
             build_dim_geography(cfg)

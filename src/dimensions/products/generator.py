@@ -15,13 +15,15 @@ from src.versioning import delete_version, should_regenerate, save_version
 from src.utils.config_precedence import resolve_dates, resolve_seed
 from src.defaults import SCD2_END_OF_TIME
 
-from .contoso_loader import load_contoso_products, resolve_catalog_source
+from .contoso_loader import clean_text, load_contoso_products, resolve_catalog_source
 from .contoso_expander import expand_contoso_products
 from .pricing import apply_product_pricing
 from .product_profile import (
-    enrich_products_attributes, apply_post_merge_enrichment, _subcategory_source,
+    enrich_products_attributes, apply_post_merge_enrichment,
+    _resolve_subcategory_names, _subcategory_source,
 )
 from .scd2 import generate_scd2_versions
+from .sourcing import assign_suppliers_by_brand
 from .static_loader import _file_sha256
 from .suppliers import _NO_SUPPLIER_KEY
 
@@ -29,10 +31,13 @@ from .suppliers import _NO_SUPPLIER_KEY
 # ---------------------------------------------------------------------
 # Supplier assignment
 # ---------------------------------------------------------------------
-def _load_supplier_keys(output_folder: Path) -> np.ndarray:
-    """
-    Loads SupplierKey values from suppliers.parquet in the same dims folder.
-    Returns sorted unique int64 keys.
+SUPPLIER_STRATEGIES = ("by_brand", "by_base_product", "by_subcategory", "uniform")
+
+
+def _load_suppliers(output_folder: Path) -> pd.DataFrame:
+    """Assignable suppliers from the same dims folder, one row per SupplierKey.
+
+    Holds SupplierKey (int64) plus SupplierName and SupplierType when present.
     """
     sup_path = output_folder / "suppliers.parquet"
     if not sup_path.exists():
@@ -50,11 +55,12 @@ def _load_supplier_keys(output_folder: Path) -> np.ndarray:
     if key_col is None:
         raise DimensionError(f"suppliers.parquet missing SupplierKey/Key. Available: {list(sup.columns)}")
 
-    keys = pd.to_numeric(sup[key_col], errors="coerce").dropna().astype("int64").to_numpy()
-    keys = np.unique(keys[keys > _NO_SUPPLIER_KEY])
-    if keys.size == 0:
+    keys = pd.to_numeric(sup[key_col], errors="coerce")
+    sup = sup[[c for c in ("SupplierName", "SupplierType") if c in sup.columns]].assign(SupplierKey=keys)
+    sup = sup[keys > _NO_SUPPLIER_KEY].astype({"SupplierKey": "int64"})
+    if sup.empty:
         raise DimensionError("suppliers.parquet has zero valid SupplierKey values")
-    return keys
+    return sup.drop_duplicates("SupplierKey").sort_values("SupplierKey").reset_index(drop=True)
 
 
 def _assign_supplier_keys(
@@ -64,14 +70,16 @@ def _assign_supplier_keys(
     strategy: str,
     seed: int,
 ) -> np.ndarray:
-    """Return one int64 SupplierKey per row of *df*.
+    """Return one int64 SupplierKey per row of *df* for the simple strategies.
+
+    The default, ``by_brand``, is in ``sourcing.assign_suppliers_by_brand``.
 
     When ``supplier_keys`` is None or empty (assignment disabled), every row
     gets the sentinel ``_NO_SUPPLIER_KEY`` so the column is always present and
     non-null. Otherwise keys are assigned deterministically per ``strategy``:
       - ``by_subcategory``: SupplierKey indexed by ``SubcategoryKey % n``
       - ``uniform``:        random (seeded) draw across the supplier pool
-      - anything else:      ``by_base_product`` — ``BaseProductID % n``
+      - ``by_base_product``: ``BaseProductID % n``
     """
     n_rows = len(df)
     if supplier_keys is None or supplier_keys.size == 0:
@@ -168,7 +176,7 @@ def _subcategory_names_fingerprint(path: Path) -> str:
     """Content digest of the subcategory key/name pairs used by enrichment."""
     from src.versioning.version_store import frame_content_hash
 
-    sc = pd.read_parquet(path)
+    sc = clean_text(pd.read_parquet(path))
     return frame_content_hash(sc, ["SubcategoryKey", "Subcategory", "SubcategoryLabel"])
 
 
@@ -208,17 +216,22 @@ def load_product_dimension(config, output_folder: Path, *, log_skip: bool = True
     # Supplier assignment
     sup_cfg = p.get("supplier_assignment") or {}
     sup_enabled = bool(sup_cfg.get("enabled", True))
-    sup_seed = int(sup_cfg.get("seed", seed))
-    sup_strategy = str(sup_cfg.get("strategy", "by_base_product")).lower()
+    sup_seed = int_or(sup_cfg.get("seed"), seed)
+    sup_strategy = str_or(sup_cfg.get("strategy"), SUPPLIER_STRATEGIES[0]).strip().lower()
+    if sup_strategy not in SUPPLIER_STRATEGIES:
+        raise DimensionError(
+            f"products.supplier_assignment.strategy must be one of {', '.join(SUPPLIER_STRATEGIES)}; "
+            f"got {sup_strategy!r}"
+        )
 
-    supplier_keys = None
+    suppliers = None
     supplier_version = {"enabled": sup_enabled}
     if sup_enabled:
-        supplier_keys = _load_supplier_keys(output_folder)
+        suppliers = _load_suppliers(output_folder)
         supplier_version.update(
             strategy=sup_strategy,
             seed=sup_seed,
-            keys_sha256=sha256(supplier_keys.astype("<i8", copy=False).tobytes()).hexdigest(),
+            suppliers_sha256=sha256(suppliers.to_csv(index=False).encode("utf-8")).hexdigest(),
         )
 
     # Versioning / skip
@@ -236,6 +249,9 @@ def load_product_dimension(config, output_folder: Path, *, log_skip: bool = True
         # policy columns cannot feed back into the products cache.
         "subcategory_names": _subcategory_names_fingerprint(_subcategory_source(output_folder)),
         "supplier_assignment": supplier_version,
+        # The inventory stage overwrites ABCClassification in product_profile from
+        # actual sales. Rebuild on a toggle so switching inventory off restores it.
+        "inventory_enabled": bool(getattr(getattr(config, "inventory", None), "enabled", False)),
     }
 
     if profile_path.exists() and not should_regenerate("products", version_key, parquet_path):
@@ -297,11 +313,16 @@ def load_product_dimension(config, output_folder: Path, *, log_skip: bool = True
         df = enrich_products_attributes(df, seed=seed, output_folder=output_folder)
 
     # SupplierKey (deterministic). Always emit the column — the schema declares
-    # it NOT NULL — using a sentinel when assignment is disabled. supplier_keys
-    # is None when sup_enabled is False.
-    df["SupplierKey"] = _assign_supplier_keys(
-        df, supplier_keys, strategy=sup_strategy, seed=sup_seed,
-    )
+    # it NOT NULL — using a sentinel when assignment is disabled.
+    if suppliers is not None and sup_strategy == "by_brand":
+        df["SupplierKey"] = assign_suppliers_by_brand(
+            df, suppliers, _resolve_subcategory_names(df, output_folder), sup_seed,
+        )
+    else:
+        df["SupplierKey"] = _assign_supplier_keys(
+            df, None if suppliers is None else suppliers["SupplierKey"].to_numpy(),
+            strategy=sup_strategy, seed=sup_seed,
+        )
 
     # Minimal required fields for Sales
     required = [
@@ -349,6 +370,8 @@ def load_product_dimension(config, output_folder: Path, *, log_skip: bool = True
                 index=df.index, dtype="string",
             )
 
+    df = df.drop(columns="FamilyKey", errors="ignore")
+
     # Backfill any null descriptions with the product name
     if "ProductDescription" in df.columns:
         df["ProductDescription"] = df["ProductDescription"].fillna(df["ProductName"])
@@ -360,7 +383,7 @@ def load_product_dimension(config, output_folder: Path, *, log_skip: bool = True
 
     # Invalidate the old stamp before replacing either half of the pair so
     # a retry with the prior config also rebuilds after an interrupted write.
-    delete_version("products")
+    delete_version("products", parquet_path.parent)
     write_parquet_with_date32(products_df, parquet_path, cast_all_datetime=True)
     write_parquet_with_date32(profile_df, profile_path, cast_all_datetime=True)
 
@@ -426,7 +449,9 @@ def _enrichment_constants_hash() -> str:
     from .product_profile import (
         _SUBCATEGORY_ARCHETYPES, _DEFAULT_ARCHETYPE, _SIZE_DIMS,
         _SUBCATEGORY_GENDER_PROFILE, _SUBCATEGORY_AGE_PROFILE,
+        _AGE_KEYWORDS, _GENDER_KEYWORDS, _SEASON_KEYWORDS,
     )
+    from src.defaults import DEFAULT_CERTIFICATION_ODDS, SUPPLIER_SECTORS
     payload = json.dumps(
         {
             "archetypes": _SUBCATEGORY_ARCHETYPES,
@@ -434,11 +459,27 @@ def _enrichment_constants_hash() -> str:
             "size_dims": _SIZE_DIMS,
             "gender": _SUBCATEGORY_GENDER_PROFILE,
             "age": _SUBCATEGORY_AGE_PROFILE,
+            "keywords": [_AGE_KEYWORDS, _GENDER_KEYWORDS, _SEASON_KEYWORDS],
+            "sectors": [SUPPLIER_SECTORS, DEFAULT_CERTIFICATION_ODDS],
         },
         sort_keys=True,
         default=str,
     )
     return hashlib.sha1(payload.encode("utf-8")).hexdigest()[:16]
+
+
+# bump whenever you add/remove enrichment columns or change their values
+# (forces one regen). v10: channel eligibility variation + per-version
+# MarginCategory refresh after SCD2 drift. v11: MarginCategory bucket
+# thresholds (20/30/40), subcategory-driven AgeGroup/TargetGender,
+# realistic ReorderPoint/SafetyStock units.
+# v12: CPU-independent tie ordering for ABC and bestseller ranks.
+# v13: colors of a product share attributes and cost, services are not
+# goods, suppliers and certifications fit the product, fine price steps.
+# v14: price limits on price points, one price history per color family.
+# v15: no reorder point or safety stock for products never held in stock.
+# v16: products follow the season of their subcategory, not a random one.
+PRODUCTS_SCHEMA_VERSION = 16
 
 
 def _version_key(p: dict, seed: int) -> dict:
@@ -453,13 +494,7 @@ def _version_key(p: dict, seed: int) -> dict:
         "num_products": p.get("num_products"),
         "seed": int(seed),
         "pricing": p.get("pricing"),
-        # bump whenever you add/remove enrichment columns or change their values
-        # (forces one regen). v10: channel eligibility variation + per-version
-        # MarginCategory refresh after SCD2 drift. v11: MarginCategory bucket
-        # thresholds (20/30/40), subcategory-driven AgeGroup/TargetGender,
-        # realistic ReorderPoint/SafetyStock units.
-        # v12: CPU-independent tie ordering for ABC and bestseller ranks.
-        "enrichment_v": 12,
+        "enrichment_v": PRODUCTS_SCHEMA_VERSION,
         # Auto-detect edits to enrichment data tables (archetypes + gender/age
         # profiles) so they trigger regen without a manual enrichment_v bump.
         "enrichment_constants_hash": _enrichment_constants_hash(),

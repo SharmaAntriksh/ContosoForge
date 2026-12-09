@@ -24,9 +24,7 @@ from src.facts.sales.sales_worker.task import derive_chunk_seed
 from src.tools.sql.dialect import SqlType
 from src.utils.static_schemas import get_sales_schema, order_id_int64_for_rows
 from src.facts.sales.sales_logic.core.orders import (
-    _reset_month_demand,
     _safe_normalized_prob,
-    build_month_demand,
     build_orders,
 )
 from src.facts.sales.sales_logic.core.pricing import compute_prices
@@ -57,8 +55,6 @@ from src.facts.sales.sales_logic.core.customer_sampling import (
 )
 from src.facts.sales.sales_logic.chunk_builder import (
     _apply_organization_channel_routing,
-    _apply_segment_product_preferences,
-    _enforce_channel_product_eligibility,
     _eligible_counts_fast,
     _eligible_idx_by_month,
     _organization_quantity_multiplier,
@@ -134,60 +130,15 @@ class TestSegmentBehavior:
 
         assert got.tolist() == [4, 4, 2, 2]
 
-    def test_income_product_preference_is_modest_and_directional(self):
-        n = 20_000
-        State.product_price_score = np.linspace(-1.0, 1.0, 21, dtype=np.float32)
-        State.customer_income_score_by_key = np.array([0.0, -1.0, 1.0], dtype=np.float32)
-        State.customer_is_organization_by_key = np.zeros(3, dtype=np.int8)
-        baseline = np.full(n, 10, dtype=np.int32)
-        customers = np.repeat(np.array([1, 2], dtype=np.int32), n // 2)
-        order_numbers = np.arange(1, n + 1, dtype=np.int64)
-        lines = np.ones(n, dtype=np.int32)
-
-        got = _apply_segment_product_preferences(
-            _rng(), baseline, customers, np.ones(21),
-            order_numbers=order_numbers, line_numbers=lines,
-            income_strength=0.8,
-            organization_category_strength=0.0,
-        )
-
-        low = State.product_price_score[got[: n // 2]].mean()
-        high = State.product_price_score[got[n // 2 :]].mean()
-        assert high > 0.08
-        assert low < -0.08
-        assert np.mean(got == baseline) > 0.65  # preserve broad overlap
-
-    def test_organization_category_preference_uses_semantic_mask(self):
-        n = 20_000
-        State.product_price_score = np.zeros(4, dtype=np.float32)
-        State.product_category_key = np.array([3, 14, 15, 16], dtype=np.int16)
-        State.customer_income_score_by_key = np.zeros(2, dtype=np.float32)
-        State.customer_is_organization_by_key = np.array([0, 1], dtype=np.int8)
-        # Construction: Office (14), Garden/tools (15), Automotive (16).
-        State.customer_org_preferred_category_mask_by_key = np.array(
-            [0, (1 << 13) | (1 << 14) | (1 << 15)], dtype=np.uint32,
-        )
-        baseline = np.zeros(n, dtype=np.int32)  # Computers: off preference
-
-        got = _apply_segment_product_preferences(
-            _rng(), baseline, np.ones(n, dtype=np.int32), np.ones(4),
-            order_numbers=np.arange(1, n + 1, dtype=np.int64),
-            line_numbers=np.ones(n, dtype=np.int32),
-            income_strength=0.0,
-            organization_category_strength=1.0,
-        )
-
-        assert np.isin(got, [1, 2, 3]).mean() > 0.30
-
     def test_organization_quantity_uses_scale_and_procurement(self):
         State.customer_is_organization_by_key = np.array([0, 1, 1], dtype=np.int8)
         State.customer_org_scale_score_by_key = np.array([0.0, 0.2, 0.9], dtype=np.float32)
         State.customer_org_procurement_score_by_key = np.array([0.0, 0.2, 0.9], dtype=np.float32)
         cfg = {
             "enabled": True,
-            "quantity_multiplier": 1.4,
-            "company_scale_strength": 0.3,
-            "procurement_strength": 0.2,
+            "quantity_multiplier": 4.0,
+            "company_scale_strength": 2.2,
+            "procurement_strength": 0.3,
         }
 
         got = _organization_quantity_multiplier(
@@ -195,53 +146,12 @@ class TestSegmentBehavior:
         )
 
         assert got[0] == 1.0
-        assert got[2] > got[1] > 1.0
-
-    def test_channel_eligibility_resample_is_counter_based(self):
-        prod_idx = np.zeros(200, dtype=np.int32)
-        channels = np.full(200, 4, dtype=np.int16)
-        eligibility = np.array([[1, 1, 1, 0], [1, 1, 1, 1], [1, 1, 1, 1]], dtype=np.int8)
-        channel_groups = np.array([0, 0, 1, 2, 3], dtype=np.int8)
-        order_numbers = np.arange(1, 201, dtype=np.int64)
-        lines = np.ones(200, dtype=np.int32)
-
-        a = _enforce_channel_product_eligibility(
-            _rng(1), prod_idx.copy(), channels, eligibility, channel_groups,
-            np.ones(3), order_numbers, lines,
-        )
-        b = _enforce_channel_product_eligibility(
-            _rng(999), prod_idx.copy(), channels, eligibility, channel_groups,
-            np.ones(3), order_numbers, lines,
-        )
-
-        assert np.array_equal(a, b)
-        assert set(a.tolist()) <= {1, 2}
+        assert got[2] > 3 * got[1] > 3.0
 
 
 # ===================================================================
 # 1. Order generation
 # ===================================================================
-
-class TestBuildMonthDemand:
-    def test_returns_12_elements(self):
-        demand = build_month_demand()
-        assert demand.shape == (12,)
-
-    def test_dtype_float64(self):
-        demand = build_month_demand()
-        assert demand.dtype == np.float64
-
-    def test_q4_boost_increases_oct_dec(self):
-        no_boost = build_month_demand(q4_boost=0.0)
-        with_boost = build_month_demand(q4_boost=0.60)
-        # Oct (9), Nov (10), Dec (11) should be higher with boost
-        for m in [9, 10, 11]:
-            assert with_boost[m] >= no_boost[m]
-
-    def test_zero_amplitude_flat(self):
-        demand = build_month_demand(amplitude=0.0, q4_boost=0.0)
-        np.testing.assert_allclose(demand, 1.0)
-
 
 class TestSafeNormalizedProb:
     def test_none_returns_none(self):
@@ -270,11 +180,9 @@ class TestBuildOrders:
     def setup_method(self):
         State.reset()
         State.max_lines_per_order = 5
-        _reset_month_demand()
 
     def teardown_method(self):
         State.reset()
-        _reset_month_demand()
 
     def test_zero_n_returns_empty(self):
         rng = _rng()
@@ -846,14 +754,15 @@ class TestComputeDiscoveryMonths:
                                         run_seed=7, lag_scale=0.0)
         np.testing.assert_array_equal(disc, start)
 
-    def test_warm_start_debuts_month_zero(self):
+    def test_customers_from_before_the_data_are_already_known(self):
         keys = np.array([1, 2, 3], dtype=np.int32)
         active = np.ones(3, dtype=np.int64)
         start = np.array([-5, -1, 0], dtype=np.int64)   # pre-existing customers
         end = np.full(3, -1, dtype=np.int64)
         disc = compute_discovery_months(keys, active, start, end, T=12,
                                         run_seed=7, lag_scale=2.0)
-        assert disc[0] == 0 and disc[1] == 0
+        assert disc[0] == disc[1] == -1
+        assert disc[2] >= 0
 
     def test_inactive_and_out_of_window_never(self):
         keys = np.array([1, 2, 3], dtype=np.int32)
@@ -1416,6 +1325,7 @@ def _make_detail_table(n: int = 50) -> pa.Table:
     return pa.table({
         "OrderNumber": pa.array(np.arange(1, n + 1, dtype=np.int32), type=pa.int32()),
         "OrderLineNumber": pa.array(np.ones(n, dtype=np.int32), type=pa.int32()),
+        "OrderDate": pa.array(np.full(n, np.datetime64("2023-06-10", "D")), type=pa.date32()),
         "DueDate": pa.array(np.full(n, np.datetime64("2023-06-15", "D")), type=pa.date32()),
         "DeliveryDate": pa.array(
             np.array(["2023-06-15"] * n, dtype="datetime64[D]"), type=pa.date32()
@@ -1447,6 +1357,7 @@ class TestBuildReturns:
         return pa.table({
             "OrderNumber": pa.array(so, type=pa.int64()),
             "OrderLineNumber": pa.array(np.ones(n, dtype=np.int32), type=pa.int32()),
+            "OrderDate": pa.array(np.full(n, np.datetime64("2023-06-10", "D")), type=pa.date32()),
             "DueDate": pa.array(np.full(n, np.datetime64("2023-06-15", "D")), type=pa.date32()),
             "DeliveryDate": pa.array(
                 np.array(["2023-06-15"] * n, dtype="datetime64[D]"), type=pa.date32()

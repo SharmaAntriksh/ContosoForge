@@ -7,12 +7,12 @@
 #
 # Usage:
 #   .\scripts\check_python.ps1
-#   .\scripts\check_python.ps1 -MinPythonVersion 3.11
+#   .\scripts\check_python.ps1 -MinPythonVersion 3.13
 # ------------------------------------------------------------
 
 [CmdletBinding()]
 param(
-    [version]$MinPythonVersion = '3.11',
+    [version]$MinPythonVersion = '3.13',
     [switch]$Quiet
 )
 

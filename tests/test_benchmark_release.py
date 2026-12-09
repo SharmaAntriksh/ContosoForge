@@ -62,3 +62,15 @@ def test_registry_rejects_paths_outside_repository(tmp_path: Path) -> None:
     assert "dataset_path escapes the repository root" in verify_benchmark_registry(
         registry, tmp_path
     )
+
+
+def test_main_explains_a_missing_registry(tmp_path: Path, monkeypatch, capsys) -> None:
+    import scripts.verify_benchmark_release as verifier
+
+    monkeypatch.setattr("sys.argv", ["verify", "--repo-root", str(tmp_path)])
+    assert verifier.main() == 2
+    assert "No approved benchmark has been published yet" in capsys.readouterr().out
+
+    # The default registry is found under --repo-root, not the current folder.
+    _approved_benchmark(tmp_path)
+    assert verifier.main() == 0

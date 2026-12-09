@@ -95,8 +95,8 @@ returns:
 # ------------------------------------------------------------------
 products:
   active_ratio: 0.96
-  value_scale: 1                      # multiplier on all base prices
-  price_range: [20, 4000]             # [min, max] ListPrice
+  value_scale: 1                      # multiplier on all catalog prices
+  price_range: [0.99, 5500]           # [min, max] ListPrice; prices outside are capped
   margin_range: [0.15, 0.45]          # [min, max] cost margin pct
 
   brand_normalize: false               # pull brand prices toward global median
@@ -132,7 +132,7 @@ wishlists:
   participation_rate: 0.35        # fraction of customers who wishlist
   avg_items: 3.5                  # mean items per participant (Poisson λ)
   max_items: 20                   # cap per customer
-  pre_browse_days: 90             # days before CustomerStartDate wishlisting can begin
+  pre_browse_days: 90             # most days a bought item can sit on the list before the purchase
   affinity_strength: 0.6          # probability of picking from same subcategory as a prior item
   conversion_rate: 0.50            # fraction of wishlist items drawn from actual purchases
   seed: 500
@@ -145,12 +145,12 @@ complaints:
   complaint_rate: 0.03              # fraction of customers who file a complaint
   repeat_complaint_rate: 0.15       # fraction of complainers who file more than one
   max_complaints: 5                 # max complaints per customer
-  resolution_rate: 0.85             # fraction of complaints that get resolved
-  escalation_rate: 0.10             # fraction of unresolved that get escalated (rest stay open)
+  resolution_rate: 0.85             # fraction answered within max_response_days; the rest take longer
+  escalation_rate: 0.10             # fraction of the slow ones that get escalated
   min_days_after_anchor: 0           # after DeliveryDate for product/delivery issues; otherwise OrderDate
   max_days_after_anchor: 30
-  avg_response_days: 5              # mean days to resolve
-  max_response_days: 30             # cap on resolution time
+  avg_response_days: 5              # mean days to answer a quick Medium complaint
+  max_response_days: 30             # the quick ones are answered within this many days
   seed: 600
 
 # ------------------------------------------------------------------
@@ -164,7 +164,7 @@ subscriptions:
   avg_subscriptions_per_customer: 1.5
   max_subscriptions: 5
   churn_rate: 0.25                  # fraction that cancel before expiry
-  trial_rate: 0.30                  # fraction that start with a trial
+  trial_rate: 0.30                  # fraction that start with a trial, for plans that offer one
   trial_conversion_rate: 0.85       # fraction of trial users that convert to paid
 
   seed: 700
@@ -201,7 +201,17 @@ stores:
   #   EUR: 0.30                        # 30% in Eurozone cities
   #   GBP: 0.10                        # 10% in UK cities
   #   INR: 0.20                        # 20% in Indian cities
-  # (omit to use population-weighted distribution across all regions)
+  # (omit to place stores where the customers live)
+  # What each type of store sells: the share of all subcategories it carries.
+  # A convenience store starts with food and care products, and only online
+  # stores and the largest stores carry furniture and appliances.
+  assortment:
+    enabled: true                      # false = every store sells everything
+    coverage:
+      Online: 1.0
+      Hypermarket: 0.85
+      Supermarket: 0.50
+      Convenience: 0.25
   closing:
     enabled: true
     close_share: 0.20                  # fraction of physical stores that close
@@ -221,9 +231,9 @@ warehouses:
 employees:
   transfers:
     enabled: true                     # enable inter-store staff transfers
-    annual_rate: 0.40                  # fraction of eligible staff that transfer per year
+    annual_rate: 0.40                  # fraction of eligible staff drawn to transfer per year (fewer find a place)
     min_tenure_months: 6               # minimum months at current store before eligible
-    same_region_pref: 0.70             # probability transfer stays within the same region
+    same_region_pref: 0.70             # probability transfer stays within the same region (always within the country)
     eligible_roles:                    # physical-store roles allowed to transfer
       - "Sales Associate"
       - "Cashier"
@@ -259,10 +269,10 @@ dates:
 # ------------------------------------------------------------------
 exchange_rates:
   from_currencies: ["USD"] #, "CAD", "GBP", "EUR"]
-  to_currencies: ["CAD", "GBP", "EUR", "INR", "AUD", "CNY", "JPY", "NOK", "PLN", "SEK", "CHF"] #, "KRW", "SGD", "AED", "ZAR", "BRL", "MXN"]
+  to_currencies: ["CAD", "GBP", "EUR", "INR", "AUD", "CNY", "JPY", "NOK", "PLN", "SEK", "CHF", "DKK"] #, "KRW", "SGD", "AED", "ZAR", "BRL", "MXN"]
   base_currency: "USD"
 
-  future_annual_drift: 0.02   # annual compounding rate applied to project rates beyond today
+  future_annual_drift: 0.02   # yearly trend of estimated rates for currencies with under a year of history
   include_monthly: true        # generate exchange_rates_monthly.parquet
   # refresh_fx_master is CLI-only: use --refresh-fx-master flag
 
@@ -296,7 +306,7 @@ inventory:
   lead_time: fractional                                            # fractional | whole_months
   order_outcomes: { on_time: 0.90, late: 0.08 }                    # remainder missed
   seasonality: shared                                              # shared (same table as Sales) | none
-  stocking: { pool_below_units_per_month: 1.0, pool_scope: continent, activation_demand_months: 3 }
+  stocking: { pool_below_units_per_month: 3.0, pool_scope: continent, activation_demand_months: 3 }
   publish_policy_columns: true         # QuantityOrdered, ShortageQuantity, ReorderPointQuantity, OrderUpToQuantity
 
   write_chunk_rows: 3_000_000           # rows per CSV chunk (inventory compresses well, use larger chunks)

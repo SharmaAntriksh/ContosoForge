@@ -13,12 +13,55 @@ import pandas as pd
 from src.exceptions import DimensionError
 from src.defaults import (
     EMPLOYEE_ANNUAL_HOURS,
+    EMPLOYEE_MAX_AGE,
+    EMPLOYEE_ONLINE_REP_SALARY_BAND,
+    EMPLOYEE_PAY_BY_COUNTRY,
+    EMPLOYEE_PAY_COUNTRY_DEFAULT,
+    EMPLOYEE_PAY_COUNTRY_EXPONENT,
+    EMPLOYEE_PAY_TENURE_SHARE,
+    EMPLOYEE_PAY_TENURE_YEARS,
     EMPLOYEE_SALARY_BAND_BY_LEVEL,
-    EMPLOYEE_STAFF_HOURLY_BAND,
+    EMPLOYEE_STAFF_HOURLY_BAND_BY_ROLE,
     EMPLOYEE_TERMINATION_REASON_LABELS,
     EMPLOYEE_TERMINATION_REASON_PROBS,
     ONLINE_SALES_REP_ROLE,
+    STORE_MANAGER_FIRST,
 )
+from src.dimensions.employees.names import relative_names
+
+
+def pay_countries(
+    df: pd.DataFrame,
+    stores: pd.DataFrame,
+    country_by_geo: dict[int, str] | None,
+) -> np.ndarray:
+    """Country whose pay level applies to each employee.
+
+    For district and regional managers that is the best-paid country of their
+    area, so that they earn more than everyone who reports to them.
+    """
+    country = stores["GeographyKey"].map(
+        lambda g: str((country_by_geo or {}).get(int(g), "")) if pd.notna(g) else ""
+    )
+
+    def best_paid(names: pd.Series) -> str:
+        return min(names.unique(), key=lambda c: (
+            -EMPLOYEE_PAY_BY_COUNTRY.get(c, EMPLOYEE_PAY_COUNTRY_DEFAULT), c,
+        ))
+
+    by_district = {int(k): best_paid(c) for k, c in country.groupby(stores["DistrictId"])}
+    by_region = {int(k): best_paid(c) for k, c in country.groupby(stores["RegionId"])}
+
+    def place(own: str, geo, district, region) -> str:
+        if pd.notna(geo) or pd.isna(region):
+            return own
+        return by_district[int(district)] if pd.notna(district) else by_region[int(region)]
+
+    return np.array([
+        place(*row) for row in zip(
+            df["_Country"], df["GeographyKey"], df["DistrictId"], df["RegionId"],
+        )
+    ], dtype=object)
 
 
 def _enrich_employee_hr_columns(
@@ -27,12 +70,15 @@ def _enrich_employee_hr_columns(
     global_end: pd.Timestamp,
     email_domain: str = "contoso.com",
     primary_sales_role: str = "Sales Associate",
+    people_pools=None,
+    seed: int = 42,
 ) -> pd.DataFrame:
     """
     Adds Contoso-like HR columns.
 
     Assumes *df* already has: EmployeeKey, Title, OrgLevel, HireDate,
-    TerminationDate, IsActive, and deterministic name columns.
+    TerminationDate, IsActive, and deterministic name columns. ``people_pools``
+    supplies the names of emergency contacts.
     """
     n = len(df)
     if n == 0:
@@ -45,6 +91,9 @@ def _enrich_employee_hr_columns(
     # BirthDate: age-at-hire varies by level (staff younger, management older)
     age_mean = np.where(org_level >= 6, 27, np.where(org_level >= 5, 34, 42))
     ages = np.clip(rng.normal(loc=age_mean, scale=6.0, size=n), 18, 62).astype(int)
+    # Nobody works past retirement age, however long ago they were hired.
+    years_to_end = np.ceil((pd.Timestamp(global_end) - hire).dt.days.to_numpy() / 365.25).astype(int)
+    ages = np.maximum(18, np.minimum(ages, EMPLOYEE_MAX_AGE - years_to_end))
     birth_year = hire.dt.year.to_numpy() - ages
     birth_month = rng.integers(1, 13, size=n)
     dim = (
@@ -68,9 +117,9 @@ def _enrich_employee_hr_columns(
 
     # Email / Phone
     email_local = (
-        df["FirstName"].str.lower().str.replace(" ", "", regex=False)
+        df["FirstName"].str.lower().str.replace(r"[ ']", "", regex=True)
         + "."
-        + df["LastName"].str.lower().str.replace(" ", "", regex=False)
+        + df["LastName"].str.lower().str.replace(r"[ ']", "", regex=True)
         + "."
         + df["EmployeeKey"].astype("Int32").astype(str)
     )
@@ -79,28 +128,23 @@ def _enrich_employee_hr_columns(
     phone_raw = rng.integers(0, 10, size=n * 10, dtype=np.uint8) + np.uint8(48)
     df["Phone"] = pd.Series(phone_raw.view("S10").astype("U10"), dtype="object")
 
-    # Emergency contacts: pick a plausible name from the employee population
-    if n > 1:
-        pick = rng.integers(0, n - 1, size=n)
-        self_idx = np.arange(n)
-        # Shift picks >= self to avoid self-selection (uniform over n-1 others)
-        pick = np.where(pick >= self_idx, pick + 1, pick)
-        df["EmergencyContactName"] = (
-            df["FirstName"].iloc[pick].to_numpy(dtype=object)
-            + " "
-            + df["LastName"].iloc[pick].to_numpy(dtype=object)
-        )
+    # Emergency contacts: the partner or a relative.
+    if people_pools is not None:
+        df["EmergencyContactName"] = relative_names(df, rng, people_pools, seed)
     else:
-        self_name = df["FirstName"].iloc[0] + " " + df["LastName"].iloc[0] + " (Self)"
-        df["EmergencyContactName"] = pd.Series([self_name], dtype="object")
+        pick = rng.integers(0, len(STORE_MANAGER_FIRST), size=n)
+        own = STORE_MANAGER_FIRST[pick] == df["FirstName"].to_numpy(dtype=object)
+        df["EmergencyContactName"] = (
+            STORE_MANAGER_FIRST[(pick + own) % len(STORE_MANAGER_FIRST)] + " " + df["LastName"]
+        )
     ec_raw = rng.integers(0, 10, size=n * 10, dtype=np.uint8) + np.uint8(48)
     df["EmergencyContactPhone"] = pd.Series(ec_raw.view("S10").astype("U10"), dtype="object")
 
-    # Compensation — BaseRate scales with org level so executives out-earn staff.
-    # Salaried levels (1–5) draw an annual salary within their level band and
-    # BaseRate is the hourly equivalent; store staff (level 6) draw an hourly
-    # BaseRate. Bands are non-overlapping in hourly terms (validated in defaults),
-    # so BaseRate is monotonic in OrgLevel.
+    # Compensation in US dollars: BaseRate depends on org level, role, country and
+    # years of service. Salaried levels (1–5) have an annual salary and BaseRate is
+    # its hourly equivalent; store staff (level 6) have an hourly BaseRate. Within
+    # a country, levels do not overlap (validated in defaults). See pay_countries
+    # for managers of several countries.
     salaried = org_level <= 5
     df["SalariedFlag"] = salaried.astype(bool)
     df["PayFrequency"] = np.where(salaried, 1, 2).astype(np.int32)
@@ -112,27 +156,39 @@ def _enrich_employee_hr_columns(
         salaried, "Monthly", "Biweekly",
     ).astype(object)
 
-    _default_band = EMPLOYEE_SALARY_BAND_BY_LEVEL[5]
-    lo_ann = np.array(
-        [EMPLOYEE_SALARY_BAND_BY_LEVEL.get(int(lv), _default_band)[0] for lv in org_level],
-        dtype=np.float64,
+    def _band(lv: int, role: str) -> tuple[float, float]:
+        if lv >= 6:
+            return EMPLOYEE_STAFF_HOURLY_BAND_BY_ROLE.get(
+                role, EMPLOYEE_STAFF_HOURLY_BAND_BY_ROLE["Sales Associate"],
+            )
+        lo, hi = (
+            EMPLOYEE_ONLINE_REP_SALARY_BAND if role == ONLINE_SALES_REP_ROLE
+            else EMPLOYEE_SALARY_BAND_BY_LEVEL.get(lv, EMPLOYEE_SALARY_BAND_BY_LEVEL[5])
+        )
+        return lo / EMPLOYEE_ANNUAL_HOURS, hi / EMPLOYEE_ANNUAL_HOURS
+
+    band = np.array([_band(int(lv), t) for lv, t in zip(org_level, title)], dtype=np.float64)
+    country = df["_PayCountry"] if "_PayCountry" in df.columns else ["United States"] * n
+    local = np.array([
+        EMPLOYEE_PAY_BY_COUNTRY.get(str(c), EMPLOYEE_PAY_COUNTRY_DEFAULT)
+        ** EMPLOYEE_PAY_COUNTRY_EXPONENT.get(int(lv), 1.0)
+        for c, lv in zip(country, org_level)
+    ], dtype=np.float64)
+
+    term = pd.to_datetime(df["TerminationDate"])
+    tenure_end = term.where(term.notna(), global_end).dt.normalize()
+    tenure_days = (tenure_end - hire).dt.days.clip(lower=0)
+    service = np.minimum(tenure_days.to_numpy() / 365.0 / EMPLOYEE_PAY_TENURE_YEARS, 1.0)
+    place = (
+        (1.0 - EMPLOYEE_PAY_TENURE_SHARE) * rng.random(n) + EMPLOYEE_PAY_TENURE_SHARE * service
     )
-    hi_ann = np.array(
-        [EMPLOYEE_SALARY_BAND_BY_LEVEL.get(int(lv), _default_band)[1] for lv in org_level],
-        dtype=np.float64,
-    )
-    u_comp = rng.random(n)
-    hourly_salaried = (lo_ann + u_comp * (hi_ann - lo_ann)) / EMPLOYEE_ANNUAL_HOURS
-    staff_lo, staff_hi = EMPLOYEE_STAFF_HOURLY_BAND
-    hourly_staff = staff_lo + u_comp * (staff_hi - staff_lo)
-    df["BaseRate"] = np.where(salaried, hourly_salaried, hourly_staff).round(2).astype(np.float64)
+    df["BaseRate"] = (
+        (band[:, 0] + place * (band[:, 1] - band[:, 0])) * local
+    ).round(2).astype(np.float64)
 
     # VacationHours: tenure-based. Accrual stops at termination — a terminated
     # employee (e.g. a store closure) does not keep banking vacation through the
     # end of the dataset window. Active employees accrue to global_end.
-    term = pd.to_datetime(df["TerminationDate"])
-    tenure_end = term.where(term.notna(), global_end).dt.normalize()
-    tenure_days = (tenure_end - hire).dt.days.clip(lower=0)
     fte = pd.to_numeric(
         df.get("FTE", pd.Series(1.0, index=df.index)), errors="coerce"
     ).fillna(1.0).clip(lower=0.0, upper=1.0).to_numpy(dtype=np.float64)

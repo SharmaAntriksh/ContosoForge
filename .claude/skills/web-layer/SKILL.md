@@ -51,6 +51,12 @@ hand-register a second copy.
 - **CORS is an allowlist, not `*`.** `web/api.py` restricts origins to `localhost` /
   `127.0.0.1` on ports `8502` and `3000` by default; override via the `CORS_ORIGINS`
   env var (gotcha #19). Do not replace it with `allow_origins=["*"]`.
+- **Local requests only.** `LocalRequestMiddleware` answers only requests whose
+  `Host` is localhost, 127.0.0.1, ::1, a CORS origin's host or a name in
+  `WEB_ALLOWED_HOSTS` (stops DNS rebinding), and refuses state-changing requests
+  whose `Origin` is another site (a body-less POST needs no CORS preflight).
+  Requests without `Origin` (scripts, tests) pass. Tests use
+  `TestClient(app, base_url="http://localhost")`.
 - **`SecurityHeadersMiddleware`** adds `X-Content-Type-Options`, `X-Frame-Options`,
   `X-XSS-Protection`, `Referrer-Policy`, and Content Security Policy to all responses. Keep new responses flowing
   through it.
@@ -65,6 +71,13 @@ YAML dict**, including the `models` key; models routes validate it using
 `ModelsConfig.from_raw_dict()` but retain the dict for editing. Do not assume
 both web globals are `ModelsInnerConfig` instances. Typed pipeline config after
 loading is a separate boundary; see the config-schema skill.
+
+`_cfg` is `None` while `config.yaml` is invalid. Read it with
+`_state.require_config()` under the lock: it re-reads the file and raises
+`ConfigError`, which `web/api.py` returns as HTTP 400 and the SPA shows with a
+Retry button. Never fall back to default settings. `/api/validate` and
+`/api/generate` both use `run_config_errors()`, which calls the pipeline's own
+`load_run_config()`; add new run-stopping checks there, not in the route.
 
 Copy editor state while holding `_cfg_lock` (`copy.deepcopy()` handles either
 representation). Do not import a mutable singleton by value and then rebind it

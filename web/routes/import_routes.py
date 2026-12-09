@@ -21,7 +21,7 @@ import uuid
 from pathlib import Path
 from typing import Literal, Optional
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
@@ -29,10 +29,12 @@ from src.tools.sql.sql_server_import import validate_tabular_login_name
 from src.utils.config_helpers import int_or
 from web.process_control import (
     attach_process_tree,
+    force_kill_process_tree,
     process_group_popen_kwargs,
     release_process_tree,
     request_process_tree_stop,
 )
+from web.routes.generation_routes import _log_snapshot_after, _new_log_buffer
 from web.shared_state import REPO_ROOT, _ANSI_RE
 
 # Terminal spinner lines from the import runners use \r to overwrite in-place.
@@ -134,6 +136,8 @@ class ImportRequest(BaseModel):
     verify: bool = False
     manage_recovery: bool = True
     odbc_driver: Optional[str] = None
+    trust_server_certificate: bool = False  # for a container's self-signed certificate
+    server_data_path: Optional[str] = None  # dataset folder as SQL Server sees it
     provision_tabular_user: bool = False
     tabular_login: Optional[str] = None
     tabular_password: Optional[str] = None
@@ -272,7 +276,7 @@ def _build_import_command(
     dataset_path: Path,
 ) -> tuple[list[str], dict[str, str]]:
     """Build an engine-specific importer command and password-safe environment."""
-    env = {**os.environ, "PYTHONUNBUFFERED": "1"}
+    env = {**os.environ, "PYTHONUNBUFFERED": "1", "PYTHONIOENCODING": "utf-8"}
 
     if req.engine == "postgres":
         cmd = [
@@ -335,6 +339,10 @@ def _build_import_command(
             cmd.extend(["--tabular-login", req.tabular_login])
     if req.odbc_driver:
         cmd.extend(["--odbc-driver", req.odbc_driver])
+    if req.trust_server_certificate:
+        cmd.append("--trust-server-certificate")
+    if req.server_data_path:
+        cmd.append(f"--server-data-path={req.server_data_path}")
 
     if req.password:
         env["SYNDATA_DB_PASSWORD"] = req.password
@@ -352,14 +360,24 @@ def _run_import_thread(job: dict, req: ImportRequest, dataset_path: Path):
     terminal_exit_code = -1
     try:
         cmd, env = _build_import_command(req, dataset_path)
-        job["command"] = " ".join(cmd)
+        with _import_lock:
+            job["command"] = " ".join(cmd)
+            if job["status"] != "running":
+                # Cancelled (or the server stopped) before the importer started.
+                terminal_status = "cancelled"
+                terminal_current_status = "Import cancelled"
+                return
         proc = subprocess.Popen(
             cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-            text=True, bufsize=1, env=env, cwd=str(REPO_ROOT),
+            encoding="utf-8", errors="replace", bufsize=1, env=env, cwd=str(REPO_ROOT),
             **process_group_popen_kwargs(),
         )
         attach_process_tree(proc)
-        job["process"] = proc
+        with _import_lock:
+            job["process"] = proc
+            stop_after_launch = job["status"] != "running"
+        if stop_after_launch:
+            _stop_child(job, proc)
 
         # Timer fires while the stdout loop is still blocking — the
         # only way to enforce a wall-clock limit on the subprocess. Try a
@@ -373,6 +391,7 @@ def _run_import_thread(job: dict, req: ImportRequest, dataset_path: Path):
                 _stop_child(job, proc)
 
         timer = threading.Timer(_IMPORT_TIMEOUT, _on_timeout)
+        timer.daemon = True
         timer.start()
         try:
             for line in proc.stdout:
@@ -420,7 +439,9 @@ def _run_import_thread(job: dict, req: ImportRequest, dataset_path: Path):
     except Exception:
         logging.getLogger(__name__).exception("Import thread failed")
         with _import_lock:
-            was_cancelled = job["status"] == "cancelling"
+            # An error before the importer started is a failure, even when a
+            # cancel arrived at the same moment.
+            was_cancelled = job["status"] == "cancelling" and proc is not None
             if not was_cancelled:
                 job["logs"].append(
                     "ERROR: Import failed unexpectedly. Check server logs for details."
@@ -497,8 +518,9 @@ def start_import(req: ImportRequest):
         job = {
             "id": str(uuid.uuid4())[:8],
             "status": "running",
-            "logs": [],
+            "logs": _new_log_buffer(),
             "process": None,
+            "thread": None,
             "exit_code": None,
             "started": time.time(),
             "ended": None,
@@ -517,20 +539,34 @@ def start_import(req: ImportRequest):
         _current_import = job
 
     t = threading.Thread(target=_run_import_thread, args=(job, req, dataset_path), daemon=True)
+    with _import_lock:
+        job["thread"] = t
     t.start()
     return {"ok": True, "job_id": job["id"]}
 
 
 @router.get("/import/stream")
-async def stream_import_logs():
-    """SSE stream for import progress."""
+async def stream_import_logs(
+    after: int = Query(0, ge=0),
+    job_id: Optional[str] = Query(None, max_length=64),
+):
+    """SSE stream for import progress; ``after`` is the last log number the page
+    has of the import ``job_id``."""
     async def event_stream():
-        idx = 0
+        cursor = after
+        followed_job = job_id
+        truncation_reported = False
         while True:
             with _import_lock:
                 job = _current_import
+                # A cursor belongs to one import: another one starts from its first line.
+                new_job = job is not None and followed_job is not None and job["id"] != followed_job
+                if new_job:
+                    cursor = 0
+                    followed_job = job["id"]
                 snapshot = None if job is None else {
-                    "logs": list(job["logs"]),
+                    "job_id": job["id"],
+                    "log_window": _log_snapshot_after(job, cursor),
                     "status": job["status"],
                     "started": job["started"],
                     "elapsed": job.get("elapsed", 0),
@@ -540,10 +576,17 @@ async def stream_import_logs():
             if snapshot is None:
                 yield f"data: {_json.dumps({'type': 'idle'})}\n\n"
                 break
-            logs = snapshot["logs"]
-            for line in logs[idx:]:
-                yield f"data: {_json.dumps({'type': 'log', 'line': line})}\n\n"
-            idx = len(logs)
+            if new_job:
+                yield f"data: {_json.dumps({'type': 'new_job', 'job_id': snapshot['job_id']})}\n\n"
+            log_window = snapshot["log_window"]
+            if log_window["missing_after_cursor"] and not truncation_reported:
+                truncation_reported = True
+                notice = {"type": "truncated", "dropped": log_window["missing_after_cursor"]}
+                yield f"data: {_json.dumps(notice)}\n\n"
+            for sequence, line in log_window["entries"]:
+                event = {"type": "log", "sequence": sequence, "line": line}
+                yield f"id: {sequence}\ndata: {_json.dumps(event)}\n\n"
+                cursor = sequence
             elapsed = (
                 time.time() - snapshot["started"]
                 if snapshot["status"] in {"running", "cancelling"}
@@ -554,6 +597,7 @@ async def stream_import_logs():
                 "status": snapshot["status"],
                 "elapsed": round(elapsed, 1),
                 "current_status": snapshot["current_status"],
+                "last_sequence": log_window["last_sequence"],
             }
             yield f"data: {_json.dumps(progress)}\n\n"
             if snapshot["status"] in ("done", "failed", "cancelled"):
@@ -573,18 +617,57 @@ def cancel_import():
     """Cancel a running import."""
     global _current_import
     with _import_lock:
+        if _current_import and _current_import["status"] == "cancelling":
+            return {"ok": True}  # already stopping
         if not _current_import or _current_import["status"] != "running":
             raise HTTPException(400, "No running import to cancel.")
         proc = _current_import.get("process")
-        if proc and proc.poll() is None:
-            _current_import["status"] = "cancelling"
-            _current_import["current_status"] = "Cancelling import"
-            _current_import["logs"].append("Import cancelled by user.")
+        if proc is not None and proc.poll() is not None:
+            # The importer has exited; its result is being recorded.
+            raise HTTPException(400, "The import has already finished.")
+        _current_import["status"] = "cancelling"
+        _current_import["current_status"] = "Cancelling import"
+        _current_import["logs"].append("Import cancelled by user.")
+        # Without a process yet, the import thread sees the status and stops
+        # the importer as soon as it starts (or never starts it).
+        if proc is not None:
             # Graceful stop first (lets the child revert the recovery model),
             # then hard-kill after the grace window if it doesn't exit.
             _stop_child(_current_import, proc)
-            return {"ok": True}
-    raise HTTPException(400, "Could not cancel.")
+    return {"ok": True}
+
+
+def shutdown_import() -> None:
+    """Stop a running import when the web server stops, like shutdown_generation.
+
+    The importer gets the same grace window as a cancel, so SQL Server's
+    recovery model is restored, before the process tree is killed.
+    """
+    with _import_lock:
+        job = _current_import
+        if not job or job["status"] not in {"running", "cancelling"}:
+            return
+        proc = job.get("process")
+        # A cancelling import was already asked to stop, and one whose importer
+        # has exited is only recording its result: wait for either.
+        stop_now = job["status"] == "running" and (proc is None or proc.poll() is None)
+        if stop_now:
+            job["status"] = "cancelling"
+            job["current_status"] = "Cancelling import"
+            job["logs"].append("Import cancelled because the web server is shutting down.")
+        thread = job.get("thread")
+
+    if stop_now and proc is not None and proc.poll() is None:
+        _stop_child(job, proc)
+    if thread is not None and thread is not threading.current_thread():
+        thread.join(timeout=_KILL_GRACE + 2)
+        if thread.is_alive() and proc is not None and proc.poll() is None:
+            force_kill_process_tree(proc)
+            thread.join(timeout=5)
+    with _import_lock:
+        for timer in job.get("_kill_timers", []):
+            if thread is None or not thread.is_alive():
+                timer.cancel()
 
 
 @router.get("/import/status")
@@ -599,6 +682,7 @@ def import_status():
             "elapsed": job.get("elapsed", 0),
             "exit_code": job.get("exit_code"),
             "log_count": len(job["logs"]),
+            "last_sequence": getattr(job["logs"], "last_sequence", len(job["logs"])),
             "dataset": job.get("dataset"),
             "database": job.get("database"),
             "server": job.get("server"),
@@ -618,6 +702,7 @@ def import_status():
         "elapsed": round(elapsed, 1),
         "exit_code": snapshot["exit_code"],
         "log_count": snapshot["log_count"],
+        "last_sequence": snapshot["last_sequence"],
         "dataset": snapshot["dataset"],
         "database": snapshot["database"],
         "server": snapshot["server"],

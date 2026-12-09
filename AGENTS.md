@@ -103,6 +103,9 @@ config.yaml + models.yaml --> Pipeline Runner
 
 ## Code map
 
+For scoped reviews ("review part 4"), use the 14 numbered parts in
+`docs/REVIEW_MAP.md`: it lists each part's files, boundaries and tests.
+
 | Area | Entry points / guidance |
 |---|---|
 | CLI and orchestration | `src/cli.py`, `src/engine/runners/` |
@@ -158,7 +161,7 @@ One line per tripwire. Where a skill owns the detail, it's tagged `→ skill`; l
 - **Coercion helpers** (`bool_or`/`int_or`/`float_or`/`str_or`) come from `src.utils.config_helpers`; don't redefine. → config-schema
 - **Dimension versioning:** a SHA-256 of each dim's config section gates regen. If an edit "did nothing," the hash didn't change — force with `--regen-dimensions`. → generate-dataset
 - **Pricing injection:** editing `models.yaml` pricing bands requires `--regen-dimensions products` to resync the product dim. → generate-dataset
-- **FX dates are coupled:** `exchange_rates` range is overridden to `defaults.dates.start/end`; can't be set independently. → generate-dataset
+- **FX dates are coupled:** `exchange_rates` range is `defaults.dates.start/end` plus `dates.post_sale_tail_days`, to the end of that month; can't be set independently. → generate-dataset
 - **Scratch vs final:** workers write scratch (`data/`), packaging copies to `generated_datasets/`; interrupted runs may leave scratch behind. → generate-dataset
 
 ### Web — load **web-layer** before editing `web/`
@@ -168,7 +171,7 @@ One line per tripwire. Where a skill owns the detail, it's tagged `→ skill`; l
 
 ### SQL & Power BI — load **sql-and-dialects** before editing `src/tools/sql/`
 - **SQL escaping:** `N'...'` prefix for paths in `BULK INSERT FROM`; escape single quotes in `OBJECT_ID()` names. → sql-and-dialects
-- **TMDL injection:** escape `"` → `\"` in file paths embedded in Power BI M expressions (`powerbi_packaging.py`). → sql-and-dialects
+- **TMDL injection:** escape file paths embedded in Power BI M expressions with `_m_text` (`"` → `""`; backslashes stay single) in `powerbi_packaging.py`. → sql-and-dialects
 - **Constraints/indexes/views are generated from `src/tools/sql/schema_model.py`** (rendered by `constraint_sql.py`/`view_sql.py`), not hand-written SQL — edit the roster, not the output. → sql-and-dialects
 - **Identifier casing is an import-time choice, not generation.** Generation is always PascalCase. The importers (`--identifier-case pascal|snake`) re-render the whole SQL bundle in the chosen case via `src/engine/packaging/reemit_sql.py` (reads the run's config + data, drives the same roster generators, never touches CSV/parquet). The effective run shape (CLI overrides, OrderNumber width) comes from `config/sql_generation.json` written at packaging, since the packaged config.yaml predates overrides. snake is the Postgres quote-free win. → sql-and-dialects
 

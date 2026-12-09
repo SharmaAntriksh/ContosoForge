@@ -38,6 +38,7 @@ _SQL_TO_ARROW = {
     SqlType.DATETIME2: pa.date32(),
     SqlType.BIT: pa.bool_(),
     SqlType.VARCHAR: pa.string(),
+    SqlType.NVARCHAR: pa.string(),
     SqlType.CHAR: pa.string(),
     SqlType.TIME: pa.string(),
 }
@@ -160,25 +161,17 @@ def build_worker_schemas(
     # canonical Sales schema. Dtypes come from that single source.
     #   - StoreKey and EmployeeKey are ORDER-level (header)
     #   - Detail remains line-level for product/pricing/shipping facts
-    # Header follows the canonical projection order. Detail keeps its
-    # established output column order (the price-trio order differs from the SQL
-    # projection — a pre-existing layout preserved here so the OrderDetail
-    # output is byte-identical).
+    # Both follow the canonical column order: the SQL tables are created from it
+    # and load CSV files by position.
     # ---------------------------------------------------------------------
     header_fields = _fields_from_logical(
         get_sales_order_header_schema(), order_id_int64=order_id_int64
     )
     header_schema = pa.schema(header_fields + delta_fields) if is_delta else pa.schema(header_fields)
 
-    _detail_specs = {name: spec for name, spec in get_sales_order_detail_schema()}
-    _detail_order = (
-        "OrderNumber", "OrderLineNumber", "ProductKey", "DueDate", "DeliveryDate",
-        "Quantity", "NetPrice", "UnitCost", "UnitPrice", "DiscountAmount", "DeliveryStatus",
+    detail_fields = _fields_from_logical(
+        get_sales_order_detail_schema(), order_id_int64=order_id_int64
     )
-    detail_fields = [
-        pa.field(name, _arrow_type(_detail_specs[name], name, order_id_int64))
-        for name in _detail_order
-    ]
     detail_schema = pa.schema(detail_fields + delta_fields) if is_delta else pa.schema(detail_fields)
 
     schema_by_table: dict[str, pa.Schema] = {

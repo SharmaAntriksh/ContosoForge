@@ -22,6 +22,7 @@ pytestmark = pytest.mark.tier1_integrity
 
 
 LOCAL_CURRENCIES = {
+    "Denmark": "DKK",
     "Norway": "NOK",
     "Poland": "PLN",
     "Sweden": "SEK",
@@ -54,12 +55,12 @@ def test_geography_fallback_uses_same_local_currency_contract():
         assert observed[country] == code
 
 
-def test_bundled_fx_master_has_dense_nok_and_pln_daily_series():
+def test_bundled_fx_master_has_dense_dkk_nok_and_pln_daily_series():
     master = pd.read_parquet(
         "data/exchange_rates_master/fx_master.parquet",
         columns=["Date", "FromCurrency", "ToCurrency", "Rate"],
     )
-    for code in ("NOK", "PLN"):
+    for code in ("DKK", "NOK", "PLN"):
         series = master.loc[master["ToCurrency"] == code].sort_values("Date")
         assert not series.empty
         assert set(series["FromCurrency"]) == {"USD"}
@@ -111,21 +112,22 @@ def test_sales_store_loader_rejects_missing_currency_join(tmp_path):
 
 def test_sales_store_loader_preserves_local_currency_keys(tmp_path):
     codes = list(LOCAL_CURRENCIES.values())
+    keys = np.arange(1, len(codes) + 1, dtype=np.int32)
     pd.DataFrame({
-        "StoreKey": np.arange(1, 5, dtype=np.int32),
-        "GeographyKey": np.arange(1, 5, dtype=np.int32),
+        "StoreKey": keys,
+        "GeographyKey": keys,
     }).to_parquet(tmp_path / "stores.parquet", index=False)
     pd.DataFrame({
-        "GeographyKey": np.arange(1, 5, dtype=np.int32),
+        "GeographyKey": keys,
         "ISOCode": codes,
     }).to_parquet(tmp_path / "geography.parquet", index=False)
     pd.DataFrame({
-        "CurrencyKey": np.arange(10, 14, dtype=np.int32),
+        "CurrencyKey": keys + 9,
         "CurrencyCode": codes,
     }).to_parquet(tmp_path / "currency.parquet", index=False)
 
     pool = _load_stores(tmp_path, pd.Timestamp("2025-12-31"))
-    assert pool.geo_to_currency == {1: 10, 2: 11, 3: 12, 4: 13}
+    assert pool.geo_to_currency == {int(k): int(k) + 9 for k in keys}
 
 
 def _make_pbip_template(root: Path, *, extra_expression: str = "") -> Path:

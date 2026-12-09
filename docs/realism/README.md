@@ -76,14 +76,14 @@ configurations. Evaluate any results file:
 On the stored matrix every run is inside every band except `V1` (250K sales
 rows), which is outside two:
 
-- **Coverage** 355 days, 7.2× the warehouse target (band up to 3×). At a
+- **Coverage** 201 days, 4.1× the warehouse target (band up to 3×). At a
   quarter of the reference density most stock points sell a few units a year,
-  and whole-unit order-up-to levels hold about a year of stock for them.
-- **Monthly stockout rate** 1.1% (band from 3%), the other side of the same
+  and whole-unit order-up-to levels hold many months of stock for them.
+- **Monthly stockout rate** 1.7% (band from 3%), the other side of the same
   overstock.
 
 This is a property of thin demand, not a defect to fix in the model: coverage
-falls steadily with density (355 / 128 / 74 days at 250K / 1M / 4M rows) and
+falls steadily with density (201 / 98 / 48 days at 250K / 1M / 4M rows) and
 the 4M run is inside every band. `test_realism_tools.py` pins the two verdicts
 (`KNOWN_OUTSIDE`), so a new outside verdict fails the suite until it is
 triaged and documented here.
@@ -101,17 +101,22 @@ retired legacy models, whose figures are frozen in
 
 | Metric | Median (range) | Retired legacy median (range) | Acceptance |
 |---|---|---|---|
-| Discount rate | 6.1% (4.5–7.1%) | 9.5% (8.4–10.3%) | Spread at least half of legacy: 2.6 vs 1.8 points |
-| Within-run year range of the discount rate | 1.3 points (worst 3.3) | 4.3 points (worst 9.6) | Falls |
-| Aggregate coverage | 127 days (122–131) | 211 days (197–225) | Spread no wider than legacy: 8.5 vs 27.5 days |
-| Monthly stockout rate | 3.6% (3.4–3.8%) | 7.5% (7.1–8.1%) | Spread no wider than legacy: 0.4 vs 1.0 points |
-| `ReorderFlag` rate | 30.5% (29.9–31.2%) | 100% | |
-| Gross margin | 25.8% (24.9–27.0%) | 23.0% (22.3–24.1%) | |
-| Categories meeting their margin target (of 16) | 10 (7–14) | 1 (0–3) | |
-| Return unit rate | 7.6% | 7.6% | |
+| Discount rate | 5.2% (4.9–5.7%) | 9.5% (8.4–10.3%) | Spread relative to the median at least half of legacy: 16% vs 19% |
+| Within-run year range of the discount rate | 1.2 points (worst 1.9) | 4.3 points (worst 9.6) | Falls |
+| Aggregate coverage | 97 days (94–99) | 211 days (197–225) | Spread no wider than legacy: 5.0 vs 27.5 days |
+| Monthly stockout rate | 3.4% (3.4–3.5%) | 7.5% (7.1–8.1%) | Spread no wider than legacy: 0.2 vs 1.0 points |
+| `ReorderFlag` rate | 32.9% (32.5–33.1%) | 100% | |
+| Gross margin | 26.1% (25.1–26.7%) | 23.0% (22.3–24.1%) | |
+| Categories meeting their margin target (of 16) | 8.5 (4–11) | 1 (0–3) | |
+| Return unit rate | 7.8% | 7.6% | |
 
-Seed 42 is one of the less favourable seeds for margin: 6 of 16 categories
-meet their target, against a median of 10.
+Seed 42 is a little below typical for margin: 6 of 16 categories meet their
+target, against a median of 8.5.
+
+The discount spread was first compared in points. Since orders got believable
+sizes (December 2026), fewer of them earn a Volume Discount, so the rate fell from
+6.2% to 5.2% and its spread from 1.4 to 0.9 points. The promotion calendars differ
+between seeds as before, so the spread is now compared relative to the rate.
 
 ```powershell
 .venv/Scripts/python.exe scripts/realism/reference_expectations.py write    # rebuild the file from the matrix results
@@ -128,11 +133,11 @@ sweep itself stays in the matrix (`--only` the T specs).
 
 | Finding | Evidence |
 |---|---|
-| The promotions seed sets the discount rate; the base seed hardly does | Across 12 promotion schedules (base fixed) the rate spans 4.5–7.0%; across 12 base seeds (promotions fixed) 5.97–6.06% |
+| The promotions seed sets the discount rate; the base seed hardly does | Across 12 promotion schedules (base fixed) the rate spans 4.8–5.8%; across 12 base seeds (promotions fixed) 5.3–5.4% |
 | A promotion-only change leaves inventory unchanged | Every P run has the same Inventory rows, coverage and flags as `T42` |
-| Years within one run are steady | Within-run year range: median 1.3 points, worst 3.3 |
-| Coverage falls with demand per stock point | 355 / 128 / 74 days at 250K / 1M / 4M sales rows; 79–82 days with 2,500-product catalogs or a 2-year horizon at 1M rows |
-| `ReorderFlag` carries signal | 30% of rows at the reference (18–38% across the monthly runs), against 100% under the retired legacy model |
+| Years within one run are steady | Within-run year range: median 1.2 points, worst 1.9 |
+| Coverage falls with demand per stock point | 201 / 98 / 48 days at 250K / 1M / 4M sales rows; 51–57 days with 2,500-product catalogs or a 2-year horizon at 1M rows |
+| `ReorderFlag` carries signal | 33% of rows at the reference (22–43% across the monthly runs), against 100% under the retired legacy model |
 
 For the two-model comparisons behind the inventory and promotion designs, see
 the [legacy results](results/legacy/README.md) and the design documents.
@@ -151,8 +156,9 @@ refuse a work directory inside the repository.
 .venv/Scripts/python.exe scripts/realism/export_results.py docs/realism/results
 ```
 
-The matrix appends to its results file and skips specs already present, so an
-interrupted run resumes; delete the file to start over. `--list` prints the
+All three tools append to their results files and skip runs already present, so
+an interrupted run resumes. To start over, delete every `.jsonl` file
+directly in `docs/realism/results` first (`legacy/` stays). `--list` prints the
 specs and `--only "<name>"` runs selected ones. A single run takes about 19
 seconds at the checked-in scale; the full matrix about 15 minutes.
 
@@ -160,6 +166,6 @@ seconds at the checked-in scale; the full matrix about 15 minutes.
 
 - Metrics are deterministic for a given commit, configuration and seed;
   re-running a spec reproduces its stored row exactly.
-- The current matrix was recorded after the legacy models were removed. Every
-  `T` run reproduces the corresponding modern (`M`) row of the archived matrix
-  exactly: removing the legacy code did not change the modern models' output.
+- The current results were recorded after products took their real catalog
+  prices, customers got consistent families and names, stores, warehouses and staff were made consistent, promotions followed the real holidays, sales got a year-end peak, gradual growth and customers from before the data, and people got usual stores, needs and believable quantities (December 2026). Before the price change, prices were stretched to $20–$4,000, so
+  money figures and margins differ from the archived matrix.

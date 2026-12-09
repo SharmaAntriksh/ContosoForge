@@ -450,8 +450,8 @@ class TestExpandProductsPricing:
         result = _expand_products_pricing(cfg)
         pricing = result["products"]["pricing"]
 
-        assert pricing["base"]["min_unit_price"] == 10.0
-        assert pricing["base"]["max_unit_price"] == 3000.0
+        assert pricing["base"]["min_unit_price"] == 0.99
+        assert pricing["base"]["max_unit_price"] == 5500.0
 
 
 # ===================================================================

@@ -83,7 +83,7 @@ CITIES = [
     ("Lisbon", "Lisbon", "Portugal", "Europe", "EUR", 38.7223, -9.1393, "Europe/Lisbon", 544851),
 
     # === Europe — Denmark (1) ===
-    ("Copenhagen", "Capital Region", "Denmark", "Europe", "EUR", 55.6761, 12.5683, "Europe/Copenhagen", 794128),
+    ("Copenhagen", "Capital Region", "Denmark", "Europe", "DKK", 55.6761, 12.5683, "Europe/Copenhagen", 794128),
 
     # === Europe — Norway (1) ===
     ("Oslo", "Oslo", "Norway", "Europe", "NOK", 59.9139, 10.7522, "Europe/Oslo", 697549),
