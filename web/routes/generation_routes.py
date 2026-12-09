@@ -22,6 +22,8 @@ from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
+from src.engine.runners.dimensions_runner import resolve_regen_names
+from src.exceptions import ConfigError
 from src.utils.config_helpers import int_or
 from web.process_control import (
     attach_process_tree,
@@ -53,9 +55,6 @@ _LOG_RETENTION = max(
     int_or(os.environ.get("WEB_LOG_RETENTION_LINES"), 5_000),
 )
 _VALID_ONLY = {"dimensions", "sales"}
-_VALID_REGEN = {"all", "products", "customers", "stores", "employees", "dates",
-                "geography", "currency", "exchange_rates", "promotions", "suppliers",
-                "return_reasons", "subscriptions", "lookups", "time"}
 
 
 # ---------------------------------------------------------------------------
@@ -356,9 +355,11 @@ def start_generate(req: GenerateRequest):
     if req.only and req.only not in _VALID_ONLY:
         raise HTTPException(400, f"Invalid 'only' value: {req.only}. Must be one of {_VALID_ONLY}")
     if req.regen_dimensions:
-        invalid = set(req.regen_dimensions) - _VALID_REGEN
-        if invalid:
-            raise HTTPException(400, f"Invalid regen_dimensions: {invalid}. Must be from {_VALID_REGEN}")
+        # The same names as --regen-dimensions, checked by the same code.
+        try:
+            resolve_regen_names(req.regen_dimensions)
+        except ConfigError as exc:
+            raise HTTPException(400, str(exc)) from exc
     with _state._cfg_lock:
         cfg_snapshot = copy.deepcopy(_state.require_config())
         models_snapshot = copy.deepcopy(_state._models_cfg)
@@ -380,14 +381,25 @@ def start_generate(req: GenerateRequest):
 
 
 @router.get("/generate/stream")
-async def stream_logs(after: int = Query(0, ge=0)):
+async def stream_logs(
+    after: int = Query(0, ge=0),
+    job_id: Optional[str] = Query(None, max_length=64),
+):
+    """``after`` is the last log number the page has, of the job ``job_id``."""
     async def event_stream():
         cursor = after
+        followed_job = job_id
         truncation_reported = False
         while True:
             with _job_lock:
                 job = _state._current_job
+                # A cursor belongs to one job: another job starts from its first line.
+                new_job = job is not None and followed_job is not None and job["id"] != followed_job
+                if new_job:
+                    cursor = 0
+                    followed_job = job["id"]
                 snapshot = None if job is None else {
+                    "job_id": job["id"],
                     "log_window": _log_snapshot_after(job, cursor),
                     "status": job["status"],
                     "started": job["started"],
@@ -397,6 +409,8 @@ async def stream_logs(after: int = Query(0, ge=0)):
             if snapshot is None:
                 yield f"data: {_json.dumps({'type': 'idle'})}\n\n"
                 break
+            if new_job:
+                yield f"data: {_json.dumps({'type': 'new_job', 'job_id': snapshot['job_id']})}\n\n"
             log_window = snapshot["log_window"]
             if log_window["missing_after_cursor"] and not truncation_reported:
                 truncation_reported = True

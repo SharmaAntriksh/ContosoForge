@@ -22,6 +22,9 @@ function ImportCheck({ id, checked, onChange, title, help, disabled, describedBy
   );
 }
 
+/* The page keeps the newest lines; the server keeps its own bounded window. */
+const IMPORT_LOG_LIMIT = 2000;
+
 function SqlImport({ onBack }) {
   const [step, setStep] = useState(1);
   const [furthestStep, setFurthestStep] = useState(1);
@@ -77,6 +80,12 @@ function SqlImport({ onBack }) {
   const idleTimerRef = useRef(null);
   const esRef = useRef(null);
   const logsEndRef = useRef(null);
+  const logCursorRef = useRef(0);
+  const jobIdRef = useRef(null);
+  const reconnectTimerRef = useRef(null);
+  /* Set when the page picked up a running import: the lists that load
+     afterwards must not replace its dataset, database and server. */
+  const restoredRef = useRef(false);
 
   const isPostgres = engine === "postgres";
   const engineName = isPostgres ? "PostgreSQL" : "SQL Server";
@@ -96,6 +105,7 @@ function SqlImport({ onBack }) {
       esRef.current.close();
       esRef.current = null;
     }
+    clearTimeout(reconnectTimerRef.current);
     clearInterval(timerRef.current);
     clearInterval(idleTimerRef.current);
     setIdleSecs(0);
@@ -107,7 +117,119 @@ function SqlImport({ onBack }) {
   useEffect(() => () => {
     clearInterval(timerRef.current);
     clearInterval(idleTimerRef.current);
+    clearTimeout(reconnectTimerRef.current);
     if (esRef.current) esRef.current.close();
+  }, []);
+
+  const appendLogs = lines => setLogs(previous => {
+    const next = previous.concat(lines);
+    return next.length > IMPORT_LOG_LIMIT ? next.slice(-IMPORT_LOG_LIMIT) : next;
+  });
+
+  /* Follow the import's log from the last line this page has. Used when an
+     import starts, when the page opens during one, and after a dropped connection. */
+  const connectImportStream = initialElapsed => {
+    if (esRef.current) esRef.current.close();
+    clearTimeout(reconnectTimerRef.current);
+    clearInterval(timerRef.current);
+    clearInterval(idleTimerRef.current);
+
+    setIsRunning(true);
+    setElapsed(initialElapsed);
+    const startTime = Date.now() - initialElapsed * 1000;
+    timerRef.current = setInterval(
+      () => setElapsed((Date.now() - startTime) / 1000),
+      100,
+    );
+    lastLogRef.current = Date.now();
+    idleTimerRef.current = setInterval(() => {
+      const seconds = Math.floor((Date.now() - lastLogRef.current) / 1000);
+      setIdleSecs(previous => previous === seconds ? previous : seconds);
+    }, 1000);
+
+    const jobQuery = jobIdRef.current ? `&job_id=${encodeURIComponent(jobIdRef.current)}` : "";
+    const stream = new EventSource(
+      `${API}/import/stream?after=${encodeURIComponent(logCursorRef.current)}${jobQuery}`,
+    );
+    esRef.current = stream;
+    stream.onmessage = event => {
+      let data;
+      try {
+        data = JSON.parse(event.data);
+      } catch (_error) {
+        return;
+      }
+      if (data.type === "new_job") {
+        // Another import started while this page was away: show that one.
+        jobIdRef.current = data.job_id;
+        logCursorRef.current = 0;
+        setLogs(["A new import was started elsewhere; showing that import."]);
+        setJobStatus(null);
+      }
+      if (data.type === "truncated") {
+        appendLogs([`Earlier log lines are no longer kept (${data.dropped.toLocaleString()} skipped).`]);
+      }
+      if (data.type === "log") {
+        const sequence = Number(data.sequence || 0);
+        if (Number.isFinite(sequence) && sequence > logCursorRef.current) logCursorRef.current = sequence;
+        lastLogRef.current = Date.now();
+        setIdleSecs(0);
+        appendLogs([data.line]);
+      }
+      if (data.type === "status") {
+        setElapsed(data.elapsed);
+        if (data.current_status) setCurrentStatus(data.current_status);
+        if (data.status === "cancelling") setJobStatus("cancelling");
+      }
+      if (data.type === "end" || data.type === "idle") {
+        if (data.current_status) setCurrentStatus(data.current_status);
+        stopTimers(data.status || "done", data.elapsed || 0);
+      }
+    };
+    stream.onerror = () => {
+      // A dropped connection does not end the import: ask the server first.
+      if (esRef.current !== stream) return;
+      stream.close();
+      esRef.current = null;
+      window.apiRequest(API + "/import/status")
+        .then(status => {
+          if (status.status === "running" || status.status === "cancelling") {
+            appendLogs(["Live log connection was interrupted. Reconnecting..."]);
+            reconnectTimerRef.current = setTimeout(() => connectImportStream(status.elapsed || 0), 1200);
+          } else if (status.status === "idle") {
+            stopTimers(null);
+          } else {
+            if (status.current_status) setCurrentStatus(status.current_status);
+            stopTimers(status.status, status.elapsed || 0);
+          }
+        })
+        .catch(error => {
+          appendLogs([`Lost the live log connection: ${error.message}. The import may still be running; reopen this page to check.`]);
+          stopTimers("unknown");
+        });
+    };
+  };
+
+  /* An import keeps running when this page is left: pick it up again. */
+  useEffect(() => {
+    window.apiRequest(API + "/import/status")
+      .then(status => {
+        if (status.status !== "running" && status.status !== "cancelling") return;
+        restoredRef.current = true;
+        jobIdRef.current = status.id || null;
+        if (status.engine) setEngine(status.engine);
+        if (status.database) setDatabase(status.database);
+        if (status.dataset) setSelectedDataset(status.dataset);
+        if (status.server) (status.engine === "postgres" ? setPgHost : setServer)(status.server);
+        if (status.current_status) setCurrentStatus(status.current_status);
+        setJobStatus(status.status === "cancelling" ? "cancelling" : null);
+        setStep(4);
+        setFurthestStep(4);
+        logCursorRef.current = 0;
+        setLogs([]);
+        connectImportStream(status.elapsed || 0);
+      })
+      .catch(error => setRequestError(`Could not check for a running import: ${error.message}`));
   }, []);
 
   useEffect(() => {
@@ -115,7 +237,7 @@ function SqlImport({ onBack }) {
       .then(data => {
         const csvDatasets = (data.datasets || []).filter(ds => ds.format === "csv");
         setDatasets(csvDatasets);
-        if (csvDatasets.length > 0) {
+        if (csvDatasets.length > 0 && !restoredRef.current) {
           setSelectedDataset(csvDatasets[0].name);
           setDatabase(toDbName(csvDatasets[0].description));
         }
@@ -154,7 +276,7 @@ function SqlImport({ onBack }) {
       .then(data => {
         const servers = data.servers || [];
         setDiscoveredServers(servers);
-        if (servers.length) setServer(servers[0].server);
+        if (servers.length && !restoredRef.current) setServer(servers[0].server);
         setServersLoading(false);
       })
       .catch(error => {
@@ -229,47 +351,21 @@ function SqlImport({ onBack }) {
         load_workers: isPostgres ? Number(pgLoadWorkers) : 1,
       }),
     })
-      .then(() => {
-        setIsRunning(true);
-        const startTime = Date.now();
-        timerRef.current = setInterval(
-          () => setElapsed((Date.now() - startTime) / 1000),
-          100,
-        );
-        idleTimerRef.current = setInterval(() => {
-          const seconds = Math.floor((Date.now() - lastLogRef.current) / 1000);
-          setIdleSecs(previous => previous === seconds ? previous : seconds);
-        }, 1000);
-
-        const stream = new EventSource(API + "/import/stream");
-        esRef.current = stream;
-        stream.onmessage = event => {
-          const data = JSON.parse(event.data);
-          if (data.type === "log") {
-            lastLogRef.current = Date.now();
-            setIdleSecs(0);
-            setLogs(previous => [...previous, data.line]);
-          }
-          if (data.type === "status") {
-            setElapsed(data.elapsed);
-            if (data.current_status) setCurrentStatus(data.current_status);
-          }
-          if (data.type === "end" || data.type === "idle") {
-            if (data.current_status) setCurrentStatus(data.current_status);
-            stopTimers(data.status || "done", data.elapsed || 0);
-          }
-        };
-        stream.onerror = () => stopTimers("failed");
+      .then(response => {
+        logCursorRef.current = 0;
+        jobIdRef.current = (response && response.job_id) || null;
+        connectImportStream(0);
       })
       .catch(error => {
         stopTimers("failed");
         setRequestError(error.message);
-        setLogs(previous => [...previous, `ERROR: ${error.message}`]);
+        appendLogs([`ERROR: ${error.message}`]);
       });
   };
 
   const cancelImport = () => {
     window.apiRequest(API + "/import/cancel", { method: "POST" })
+      .then(() => setJobStatus("cancelling"))
       .catch(error => setRequestError(`Cancellation failed: ${error.message}`));
   };
 
@@ -635,7 +731,9 @@ function SqlImport({ onBack }) {
               ? "Import completed"
               : jobStatus === "cancelled"
                 ? "Import cancelled"
-                : "Import failed"}
+                : jobStatus === "unknown"
+                  ? "Import status unknown"
+                  : "Import failed"}
           </strong>
           <span>{formatElapsed(elapsed)}</span>
         </div>
@@ -734,7 +832,9 @@ function SqlImport({ onBack }) {
               <strong role="status" aria-live="polite" aria-atomic="true">{currentStatus}</strong>
               <small>{engineName} · Total elapsed {formatElapsed(elapsed)}</small>
             </div>
-            <button type="button" className="import-cancel" onClick={cancelImport}>Cancel import</button>
+            <button type="button" className="import-cancel" onClick={cancelImport} disabled={jobStatus === "cancelling"}>
+              {jobStatus === "cancelling" ? "Cancelling\u2026" : "Cancel import"}
+            </button>
           </>
         ) : (
           <>

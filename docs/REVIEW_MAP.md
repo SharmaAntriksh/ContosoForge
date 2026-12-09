@@ -25,7 +25,7 @@ against the part that owns them instead of following them.
 | ✅ | 10 | [Budget, inventory, wishlists and complaints](#part-10-budget-inventory-wishlists-and-complaints) | Facts | 6,000 |
 | ✅ | 11 | [Packaging, Power BI and quality report](#part-11-packaging-power-bi-and-quality-report) | Output | 4,700 |
 | ✅ | 12 | [SQL scripts and database import](#part-12-sql-scripts-and-database-import) | Output | 6,500 |
-| | 13 | [Web interface](#part-13-web-interface) | Interface | 3,300 |
+| ✅ | 13 | [Web interface](#part-13-web-interface) | Interface | 3,300 |
 | | 14 | [Maintenance, realism and release scripts](#part-14-maintenance-realism-and-release-scripts) | Tooling | 6,500 |
 
 ✅ means the part was reviewed and the agreed fixes are in. Lines are approximate

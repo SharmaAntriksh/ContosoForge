@@ -46,6 +46,9 @@ function useDebounce(fn, ms) {
   }, [fn, ms]);
 }
 
+/* Fields that only steer the browser; the server never sees them. */
+const UI_ONLY_FIELDS = new Set(["autoWorkers", "regenAll", "regenDims"]);
+
 const BROWSER_LOG_LIMIT = 2000;
 const BROWSER_LOG_TRUNCATION_NOTICE =
   `Earlier browser log output was trimmed to the latest ${BROWSER_LOG_LIMIT.toLocaleString()} lines.`;
@@ -82,6 +85,7 @@ function App() {
   const eventSourceRef = useRef(null);
   const reconnectTimerRef = useRef(null);
   const logCursorRef = useRef(0);
+  const generationJobIdRef = useRef(null);
   const syncSequenceRef = useRef(0);
   const [serverErrors, setServerErrors] = useState([]);
   const mainContentRef = useRef(null);
@@ -201,6 +205,7 @@ function App() {
     window.apiRequest(API + "/generate/status").then(status => {
       setRunStatus(status.status);
       if (status.status === "running") {
+        generationJobIdRef.current = status.id || null;
         setIsRunning(true);
         setElapsed(status.elapsed || 0);
         connectGenerationStream(status.elapsed || 0);
@@ -238,10 +243,19 @@ function App() {
     });
   }, [cfg, modelsForm, quickDraft]);
 
-  /* ─── Debounced config sync ─── */
-  const syncToBackend = useDebounce((vals, sequence) => {
-    if (sequence !== syncSequenceRef.current) return;
-    window.apiRequest(API + "/config", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({values: vals})})
+  /* ─── Debounced config sync ───
+     Only the fields changed since the last send go to the server, so a form
+     that is out of date (another tab, the YAML editor) never puts old values back. */
+  const pendingConfigRef = useRef({});
+  /* Saves go out one after another, so an older value never lands last. */
+  const configSaveChainRef = useRef(Promise.resolve());
+  const flushConfig = useDebounce(() => {
+    const values = pendingConfigRef.current;
+    pendingConfigRef.current = {};
+    if (Object.keys(values).length === 0) return;
+    const sequence = syncSequenceRef.current;
+    configSaveChainRef.current = configSaveChainRef.current
+      .then(() => window.apiRequest(API + "/config", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({values})}))
       .then(() => {
         if (sequence === syncSequenceRef.current) {
           setConfigSynced(true);
@@ -249,12 +263,20 @@ function App() {
         }
       })
       .catch(error => {
+        // Keep what failed, under any newer edit, so the next change sends it again.
+        pendingConfigRef.current = {...values, ...pendingConfigRef.current};
         if (sequence === syncSequenceRef.current) {
           setConfigSynced(false);
           setSyncError(`Settings were not saved: ${error.message}`);
         }
       });
   }, 400);
+
+  /* Replacing the whole config (preset, guided setup, YAML) drops unsent edits. */
+  const discardPendingConfig = () => {
+    pendingConfigRef.current = {};
+    ++syncSequenceRef.current;
+  };
 
   /* Check what the server holds with the same rules as a run */
   useEffect(() => {
@@ -268,14 +290,13 @@ function App() {
   }, [cfg, configSynced, modelsOrig]);
 
   const setConfigField = useCallback((key, value) => {
-    const sequence = ++syncSequenceRef.current;
+    setCfg(prev => ({...prev, [key]: value}));
+    if (UI_ONLY_FIELDS.has(key)) return;
+    ++syncSequenceRef.current;
     setConfigSynced(false);
-    setCfg(prev => {
-      const next = {...prev, [key]: value};
-      syncToBackend(next, sequence);
-      return next;
-    });
-  }, [syncToBackend]);
+    pendingConfigRef.current = {...pendingConfigRef.current, [key]: value};
+    flushConfig();
+  }, [flushConfig]);
 
   const reloadFormFromServer = useCallback(() => {
     window.apiRequest(API + "/config").then(data => {
@@ -292,7 +313,7 @@ function App() {
   }, []);
 
   const applyPreset = async (name) => {
-    ++syncSequenceRef.current;
+    discardPendingConfig();
     setConfigSynced(false);
     try {
       await window.apiRequest(API + "/presets/apply", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({name})});
@@ -308,7 +329,8 @@ function App() {
   };
 
   const applyGuidedSetup = async (draft) => {
-    ++syncSequenceRef.current;
+    discardPendingConfig();
+    pendingModelsRef.current = {};
     setConfigSynced(false);
     setSyncError(null);
     try {
@@ -357,8 +379,9 @@ function App() {
     const start = Date.now() - initialElapsed * 1000;
     timerRef.current = setInterval(() => setElapsed((Date.now() - start) / 1000), 100);
 
+    const jobQuery = generationJobIdRef.current ? `&job_id=${encodeURIComponent(generationJobIdRef.current)}` : "";
     const eventSource = new EventSource(
-      `${API}/generate/stream?after=${encodeURIComponent(logCursorRef.current)}`,
+      `${API}/generate/stream?after=${encodeURIComponent(logCursorRef.current)}${jobQuery}`,
     );
     eventSourceRef.current = eventSource;
     let intentionallyClosed = false;
@@ -379,6 +402,12 @@ function App() {
       } catch (_error) {
         appendLogLines("Live log stream returned an unreadable message.");
         return;
+      }
+      if (data.type === "new_job") {
+        // Another run started while this page was away: show that one.
+        generationJobIdRef.current = data.job_id;
+        logCursorRef.current = 0;
+        setLogs(["A new run was started elsewhere; showing that run."]);
       }
       if (data.type === "truncated") {
         appendLogLines(
@@ -459,15 +488,17 @@ function App() {
       return;
     }
     if (isRunning || !configSynced) return;
-    const regenDims = cfg.regenAll ? DIMS : Object.keys(cfg.regenDims).filter(key => cfg.regenDims[key]);
+    // "all" also covers the tables without a box here, such as suppliers and lookups.
+    const regenDims = cfg.regenAll ? ["all"] : Object.keys(cfg.regenDims).filter(key => cfg.regenDims[key]);
     try {
-      await window.apiRequest(API + "/generate", {
+      const started = await window.apiRequest(API + "/generate", {
         method: "POST",
         headers: {"Content-Type": "application/json"},
         body: JSON.stringify({regen_dimensions: regenDims.length ? regenDims : null}),
       });
       setLogs([]);
       logCursorRef.current = 0;
+      generationJobIdRef.current = (started && started.job_id) || null;
       setElapsed(0);
       connectGenerationStream(0);
     } catch (error) {
@@ -503,11 +534,15 @@ function App() {
     window.apiRequest(API + "/models", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({yaml_text: modelsYaml})})
       .then(() => {
         setModelsOrig(modelsYaml); setModelsErr(null); flash("Models saved (in memory)");
+        pendingModelsRef.current = {};
+        // The visual form shows the applied YAML, so its next change keeps these edits.
+        return window.apiRequest(API + "/models/form").then(data => setModelsForm(data));
       })
       .catch(err => setModelsErr(err.message));
   };
 
   const resetModels = () => {
+    pendingModelsRef.current = {};
     window.apiRequest(API + "/models/reset", {method: "POST"})
       .then(() => Promise.all([
         window.apiRequest(API + "/models"),
@@ -520,9 +555,19 @@ function App() {
       .catch(error => setModelsErr(`Reset failed: ${error.message}`));
   };
 
-  /* ─── Models form sync ─── */
-  const syncModelsForm = useDebounce((vals) => {
-    window.apiRequest(API + "/models/form", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({values: vals})})
+  /* ─── Models form sync ───
+     Like the config form, only changed fields are sent. */
+  const pendingModelsRef = useRef({});
+  const modelsFormRef = useRef(null);
+  modelsFormRef.current = modelsForm;
+  /* Saves go out one after another, so an older value never lands last. */
+  const modelsSaveChainRef = useRef(Promise.resolve());
+  const flushModelsForm = useDebounce(() => {
+    const values = pendingModelsRef.current;
+    pendingModelsRef.current = {};
+    if (Object.keys(values).length === 0) return;
+    modelsSaveChainRef.current = modelsSaveChainRef.current
+      .then(() => window.apiRequest(API + "/models/form", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({values})}))
       .then(data => Promise.all([
         data,
         window.apiRequest(API + "/models/form"),
@@ -532,17 +577,25 @@ function App() {
         setModelsForm(refreshedForm);
         setModelsErr(null);
       })
-      .catch(error => setModelsErr(`Visual editor sync failed: ${error.message}`));
+      .catch(error => {
+        pendingModelsRef.current = {...values, ...pendingModelsRef.current};
+        setModelsErr(`Visual editor sync failed: ${error.message}`);
+      });
   }, 400);
 
   const setModelField = useCallback((key, value) => {
-    setModelsForm(prev => { const next = {...prev, [key]: value}; syncModelsForm(next); return next; });
-  }, [syncModelsForm]);
+    setModelsForm(prev => ({...prev, [key]: value}));
+    const changes = {[key]: value};
+    // A manual year curve is its factors and its mode together.
+    if (key === "demandFactors") changes.demandMode = modelsFormRef.current?.demandMode;
+    pendingModelsRef.current = {...pendingModelsRef.current, ...changes};
+    flushModelsForm();
+  }, [flushModelsForm]);
 
   /* ─── Config YAML ─── */
   const saveCfgYaml = () => {
     setCfgYamlErr(null);
-    ++syncSequenceRef.current;
+    discardPendingConfig();
     setConfigSynced(false);
     window.apiRequest(API + "/config/yaml", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({yaml_text: cfgYaml})})
       .then(() => { setCfgYamlOrig(cfgYaml); setCfgYamlErr(null); flash("Config applied (in memory)"); reloadFormFromServer(); })
@@ -550,7 +603,7 @@ function App() {
   };
 
   const resetCfgYaml = () => {
-    ++syncSequenceRef.current;
+    discardPendingConfig();
     setConfigSynced(false);
     window.apiRequest(API + "/config/yaml/reset", {method: "POST"})
       .then(() => { loadCfgYaml(); reloadFormFromServer(); flash("Config reset to disk version"); })
@@ -739,7 +792,7 @@ function App() {
                   <F label={code}><N value={weight} onChange={v => s("storeRegionWeights", {...(cfg.storeRegionWeights || {}), [code]: v})} min={0} max={1} step={0.05} /></F>
                 </R2>
               )}
-              {Object.keys(cfg.storeRegionWeights || {}).length === 0 && <Hint>No region weights set. Stores distributed by population weighting.</Hint>}
+              {Object.keys(cfg.storeRegionWeights || {}).length === 0 && <Hint>No region weights set. Stores open where the customers live.</Hint>}
             </Box>
             <Box title="Online stores">
               <F label="Online store count" help="Number of online stores carved from total store count."><N value={cfg.storeOnlineStores} onChange={v => s("storeOnlineStores", v)} min={0} step={1} /></F>
@@ -831,8 +884,8 @@ function App() {
               </F>
             </R2>
             <R2>
-              <F label="Base currency"><input type="text" style={iS} value={cfg.erBaseCurrency} onChange={e => s("erBaseCurrency", e.target.value.toUpperCase())} /></F>
-              <F label="Future annual drift" help="Annual compounding rate for projected rates beyond today."><N value={cfg.erFutureDrift} onChange={v => s("erFutureDrift", v)} min={0} max={.5} step={.005} /></F>
+              <F label="Base currency" help="The saved rates are against the US dollar, so this is always USD."><input type="text" style={{...iS, opacity: .6}} value="USD" readOnly aria-readonly="true" /></F>
+              <F label="Future annual drift" help="Yearly trend of estimated rates, used only for a currency with less than about a year of saved rates. Others follow their own trend of the last 10 years."><N value={cfg.erFutureDrift} onChange={v => s("erFutureDrift", v)} min={0} max={.5} step={.005} /></F>
             </R2>
             <div style={{marginTop: 10}}><Check checked={cfg.erIncludeMonthly} onChange={v => s("erIncludeMonthly", v)} label="Generate monthly exchange rates table" /></div>
           </div>}
@@ -853,7 +906,7 @@ function App() {
                 <F label="Grain"><Sel value={cfg.inventoryGrain} onChange={v => s("inventoryGrain", v)} options={["monthly", "quarterly"]} /></F>
                 <F label=" "><div style={{paddingTop: 16}}><Check checked={cfg.inventoryShrinkageEnabled} onChange={v => s("inventoryShrinkageEnabled", v)} label="Enable shrinkage" /></div></F>
               </R2>
-              {cfg.inventoryShrinkageEnabled && <F label="Shrinkage rate" help="Annual shrinkage as a fraction (e.g. 0.02 = 2%)."><N value={cfg.inventoryShrinkageRate} onChange={v => s("inventoryShrinkageRate", v)} min={0} max={.1} step={.005} /></F>}
+              {cfg.inventoryShrinkageEnabled && <F label="Shrinkage rate" help="Yearly loss as a fraction of stock (0.02 = 2%). Each warehouse has its own target rate, which comes first; this rate is only used where a warehouse has none."><N value={cfg.inventoryShrinkageRate} onChange={v => s("inventoryShrinkageRate", v)} min={0} max={.1} step={.005} /></F>}
             </>}
           </div>}
 
@@ -880,7 +933,7 @@ function App() {
             <div style={{marginTop: 4}}><Check checked={cfg.ccEnabled} onChange={v => s("ccEnabled", v)} label="Generate Customer Complaints" /></div>
             {cfg.ccEnabled && <>
               <R3>
-                <F label="Complaint rate" help="Fraction of orders that generate a complaint."><N value={cfg.ccComplaintRate} onChange={v => s("ccComplaintRate", v)} min={0} max={1} step={0.005} /></F>
+                <F label="Complaint rate" help="Fraction of customers who file at least one complaint."><N value={cfg.ccComplaintRate} onChange={v => s("ccComplaintRate", v)} min={0} max={1} step={0.005} /></F>
                 <F label="Repeat rate" help="Fraction of complainers who complain again."><N value={cfg.ccRepeatComplaintRate} onChange={v => s("ccRepeatComplaintRate", v)} min={0} max={1} step={0.05} /></F>
                 <F label="Max complaints"><N value={cfg.ccMaxComplaints} onChange={v => s("ccMaxComplaints", v)} min={1} step={1} /></F>
               </R3>
@@ -1073,7 +1126,7 @@ function App() {
           </button>
           <h1 style={{fontSize: 22, fontWeight: 700, letterSpacing: "-.02em", marginBottom: 4}}>Models Configuration</h1>
           <p style={{fontSize: 13, color: "var(--dim)", marginTop: 3, marginBottom: 18}}>
-            Sales behavior models {"\u2014"} basket size, pricing, brand popularity, and returns. Changes are in-memory only.
+            Sales behavior models {"\u2014"} business trend, basket size, pricing and returns. Brands rise and fall with the trend. Changes are in-memory only.
           </p>
 
           {/* Tab bar */}
@@ -1108,7 +1161,7 @@ function App() {
               )}
               <Box title="Advanced: manual year curve">
               <R2>
-                <F label="Mode" help="'once' plays factors once, 'repeat' loops them."><Sel value={mf.demandMode} onChange={v => sm("demandMode", v)} options={["once", "repeat"]} /></F>
+                <F label="Mode" help={mf.hasManualDemandFactors ? "'once' plays factors once, 'repeat' loops them." : "Enter year-level factors first: the mode applies only to a manual curve."}><Sel value={mf.demandMode} onChange={v => sm("demandMode", v)} options={["once", "repeat"]} disabled={!mf.hasManualDemandFactors} /></F>
                 <F label="Year-level factors" help="Comma-separated demand multipliers per year.">
                   <input type="text" style={iS} value={(mf.demandFactors || []).join(", ")} onChange={e => sm("demandFactors", e.target.value.split(",").map(x => parseFloat(x.trim())).filter(x => !isNaN(x)))} />
                 </F>
@@ -1185,26 +1238,6 @@ function App() {
                   <div style={{fontSize: 10.5, color: "var(--muted)", marginTop: 6}}>Edit ladder values in the YAML tab.</div>
                 </Box>}
               </Box>
-            </Section>
-
-            {/* ── Brand Popularity ── */}
-            <Section num="B" title="Brand Popularity" defaultOpen={false}>
-              <Check checked={mf.brandEnabled} onChange={v => sm("brandEnabled", v)} label="Enable brand popularity rotation" />
-              {mf.brandEnabled && <>
-                <R2>
-                  <F label="Winner boost" help="Multiplier for the 'winning' brand each year."><N value={mf.brandWinnerBoost} onChange={v => sm("brandWinnerBoost", v)} min={1} max={10} step={.1} /></F>
-                  <F label="Seed"><N value={mf.brandSeed} onChange={v => sm("brandSeed", v)} min={0} step={1} /></F>
-                </R2>
-                {mf.brandWeights && Object.keys(mf.brandWeights).length > 0 && <Box title="Brand weight overrides">
-                  {Object.entries(mf.brandWeights).map(([brand, weight]) => (
-                    <div key={brand} style={{display: "flex", alignItems: "center", gap: 10, marginBottom: 6}}>
-                      <span style={{fontSize: 13, width: 160, color: "var(--text)"}}>{brand}</span>
-                      <input type="range" aria-label={`${brand} popularity weight`} min={0} max={1} step={.01} value={weight} onChange={event => { const newWeights = {...mf.brandWeights, [brand]: parseFloat(event.target.value)}; sm("brandWeights", newWeights); }} style={{flex: 1, accentColor: "var(--accent)"}} />
-                      <span style={{fontSize: 12, fontFamily: "var(--mono)", color: "var(--accent)", width: 42, textAlign: "right"}}>{(weight * 100).toFixed(0)}%</span>
-                    </div>
-                  ))}
-                </Box>}
-              </>}
             </Section>
 
             {/* ── Returns ── */}

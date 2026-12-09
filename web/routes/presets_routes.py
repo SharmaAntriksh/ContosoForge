@@ -49,26 +49,31 @@ class GuidedSetup(BaseModel):
     feature_bundle: Literal["core", "analytics", "full"]
 
 
+# Online stores keep about the share of the checked-in settings (5 of 200).
 _GUIDED_SCALES = {
     "quick-sample": {
         "sales_rows": 100_000,
         "products": 2_517,
         "stores": 10,
+        "online_stores": 1,
     },
     "power-bi-demo": {
         "sales_rows": 2_000_000,
         "products": 7_930,
         "stores": 50,
+        "online_stores": 2,
     },
     "medium-analytics": {
         "sales_rows": 10_000_000,
         "products": 12_000,
         "stores": 200,
+        "online_stores": 5,
     },
     "large-stress-test": {
         "sales_rows": 100_000_000,
         "products": 25_000,
         "stores": 500,
+        "online_stores": 12,
     },
 }
 
@@ -147,6 +152,7 @@ def apply_guided_setup(body: GuidedSetup):
         cfg.sales.total_rows = scale["sales_rows"]
         cfg.customers.total_customers = customer_count
         cfg.stores.num_stores = scale["stores"]
+        cfg.stores.online_stores = scale["online_stores"]
         cfg.products.num_products = scale["products"]
         cfg.products.catalog = body.catalog
         cfg.defaults.dates.start = body.start_date

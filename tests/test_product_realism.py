@@ -358,7 +358,7 @@ def test_web_yaml_editor_and_form_change_the_same_prices(monkeypatch):
 
     with state._cfg_lock:
         monkeypatch.setattr(state, "_cfg", state._base_config())
-    client = testclient.TestClient(app)
+    client = testclient.TestClient(app, base_url="http://localhost")
 
     def edit(change):
         cfg = yaml.safe_load(client.get("/api/config/yaml").text)

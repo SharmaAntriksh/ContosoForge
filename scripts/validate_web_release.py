@@ -32,7 +32,7 @@ from web.api import app
 
 folder = sys.argv[1]
 results = []
-with TestClient(app) as client:
+with TestClient(app, base_url="http://localhost") as client:
     for prefix in ("/api", "/v1/api"):
         tables_response = client.get(
             f"{prefix}/datasets/{quote(folder, safe='')}/tables"

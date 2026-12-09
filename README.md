@@ -473,6 +473,11 @@ uv run python -m uvicorn web.api:app --port 8502
 
 Then open `http://127.0.0.1:8502`.
 
+The server only answers requests for `localhost` and `127.0.0.1`, and accepts
+changes only from its own pages, so other websites cannot use it. To serve it
+under another name on purpose, list that name in `WEB_ALLOWED_HOSTS`
+(comma-separated) and its address in `CORS_ORIGINS`.
+
 Both SQL Server (`pyodbc`) and PostgreSQL (`psycopg[binary]`) Python drivers
 are included in the default dependencies:
 

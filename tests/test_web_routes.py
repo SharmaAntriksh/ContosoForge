@@ -79,7 +79,7 @@ def _web_routes_preserve_worktree():
 
 @pytest.fixture()
 def client():
-    return TestClient(app)
+    return TestClient(app, base_url="http://localhost")
 
 
 @pytest.fixture(autouse=True)
@@ -322,9 +322,11 @@ class TestModelsFormGet:
         resp = client.get("/api/models/form")
         data = resp.json()
         expected = ["qtyLambda", "qtyMin", "qtyMax", "inflationRate",
-                     "markdownEnabled", "brandEnabled", "retReasons"]
+                     "markdownEnabled", "retReasons"]
         for k in expected:
             assert k in data, f"Missing key: {k}"
+        # models.brand_popularity no longer does anything, so the form has no brand fields.
+        assert not any(key.startswith("brand") for key in data)
 
     def test_form_numeric_types(self, client):
         resp = client.get("/api/models/form")
@@ -349,11 +351,41 @@ class TestModelsFormPost:
 
     def test_update_returns_yaml_text(self, client):
         resp = client.post("/api/models/form", json={
-            "values": {"brandEnabled": False}
+            "values": {"qtyLambda": 2.0}
         })
         assert resp.status_code == 200
         body = resp.json()
         assert "yaml_text" in body
+
+    def test_brand_fields_of_older_pages_write_nothing(self, client):
+        # Writing models.brand_popularity would make every run warn that it is ignored.
+        with _state._cfg_lock:
+            _state._models_cfg["models"].pop("brand_popularity", None)
+        resp = client.post("/api/models/form", json={
+            "values": {"brandEnabled": False, "brandSeed": 9, "brandWinnerBoost": 3.0}
+        })
+        assert resp.status_code == 200
+        with _state._cfg_lock:
+            assert "brand_popularity" not in _state._models_cfg["models"]
+
+    def test_demand_mode_alone_changes_an_existing_year_curve(self, client):
+        client.post("/api/models/form", json={
+            "values": {"demandFactors": [1.0, 1.2], "demandMode": "once"}
+        })
+        resp = client.post("/api/models/form", json={"values": {"demandMode": "repeat"}})
+        assert resp.status_code == 200
+        form = client.get("/api/models/form").json()
+        assert form["demandMode"] == "repeat"
+        assert form["demandFactors"] == [1.0, 1.2]
+
+    def test_one_changed_field_keeps_edits_made_in_yaml(self, client):
+        # The page sends only what changed, so a form loaded before a YAML
+        # edit cannot put the old values back.
+        client.post("/api/models/form", json={"values": {"qtyLambda": 4.5}})
+        client.post("/api/models/form", json={"values": {"inflationRate": 0.01}})
+        form = client.get("/api/models/form").json()
+        assert form["qtyLambda"] == 4.5
+        assert form["inflationRate"] == 0.01
 
 
 class TestModelsReset:
@@ -1187,6 +1219,21 @@ class TestGenerateInputValidation:
         assert snapshot["retained"] == 100
         assert snapshot["dropped"] == 900
 
+    def test_stream_cursor_of_another_job_starts_from_the_first_line(self, client):
+        job = _pipeline_job(status="done")
+        job["logs"] = _generation._new_log_buffer(10)
+        for line in ("one", "two", "three"):
+            job["logs"].append(line)
+        job["exit_code"] = 0
+        with _state._job_lock:
+            _state._current_job = job
+
+        other = client.get(f"/api/generate/stream?after=400&job_id=not-{job['id']}").text
+        same = client.get(f"/api/generate/stream?after=2&job_id={job['id']}").text
+
+        assert '"new_job"' in other and '"one"' in other
+        assert '"new_job"' not in same and '"one"' not in same and '"three"' in same
+
     def test_stream_resume_cursor_returns_only_newer_logs(self, client):
         job = _pipeline_job(status="done")
         job["logs"] = _generation._new_log_buffer(3)
@@ -2010,3 +2057,110 @@ class TestControlsReachTheRun:
         source = (_state.REPO_ROOT / "web/frontend/app.jsx").read_text(encoding="utf-8")
         line = next(l for l in source.splitlines() if '"fiscalMonthOffset"' in l)
         assert "String(i + 1)" in line
+
+
+# ---------------------------------------------------------------------------
+# Review part 13: requests from other sites, regenerate names, zero values,
+# Quick Start online stores
+# ---------------------------------------------------------------------------
+
+class TestLocalRequestsOnly:
+    def test_request_for_another_host_name_is_refused(self, client):
+        # DNS rebinding: a site whose name points at 127.0.0.1 still sends its own name.
+        resp = client.get("/api/config", headers={"Host": "attacker.example:8502"})
+        assert resp.status_code == 400
+
+    @pytest.mark.parametrize("host", ["localhost:8502", "127.0.0.1:8502", "[::1]:8502", "LOCALHOST"])
+    def test_local_host_names_are_answered(self, client, host):
+        resp = client.get("/api/config", headers={"Host": host})
+        assert resp.status_code == 200
+
+    def test_change_from_another_website_is_refused(self, client):
+        resp = client.post("/api/config/yaml/reset", headers={"Origin": "https://attacker.example"})
+        assert resp.status_code == 403
+
+    def test_change_from_a_null_origin_is_refused(self, client):
+        resp = client.post("/api/generate/cancel", headers={"Origin": "null"})
+        assert resp.status_code == 403
+
+    @pytest.mark.parametrize("origin", ["http://localhost", "http://localhost:8502", "http://127.0.0.1:3000"])
+    def test_change_from_the_ui_itself_is_accepted(self, client, origin):
+        resp = client.post("/api/config/yaml/reset", headers={"Origin": origin})
+        assert resp.status_code == 200
+
+    def test_change_without_origin_is_accepted(self, client):
+        # Scripts and the command line send no Origin.
+        resp = client.post("/api/config/yaml/reset")
+        assert resp.status_code == 200
+
+    def test_read_from_another_origin_is_left_to_cors(self, client):
+        resp = client.get("/api/config", headers={"Origin": "https://attacker.example"})
+        assert resp.status_code == 200
+        assert "access-control-allow-origin" not in resp.headers
+
+    def test_extra_host_names_can_be_allowed(self, monkeypatch):
+        import web.api as api
+        monkeypatch.setenv("WEB_ALLOWED_HOSTS", "contoso.test, Other.Test")
+        names = api._allowed_hosts()
+        assert {"contoso.test", "other.test", "localhost", "127.0.0.1"} <= names
+
+
+class TestRegenerateNames:
+    @pytest.mark.parametrize("names", [["all"], ["warehouses"], ["employee_store_assignments"], ["return_reasons", "lookups"]])
+    def test_every_name_of_the_command_line_is_accepted(self, client, _prevent_real_generation, names):
+        resp = client.post("/api/generate", json={"regen_dimensions": names})
+        assert resp.status_code == 200
+        assert _prevent_real_generation[0]["request"].regen_dimensions == names
+
+    def test_unknown_name_is_refused(self, client, _prevent_real_generation):
+        resp = client.post("/api/generate", json={"regen_dimensions": ["bogus"]})
+        assert resp.status_code == 400
+        assert "bogus" in resp.json()["detail"]
+        assert _prevent_real_generation == []
+
+    def test_all_dimensions_box_sends_all(self):
+        source = (_state.REPO_ROOT / "web/frontend/app.jsx").read_text(encoding="utf-8")
+        assert 'cfg.regenAll ? ["all"]' in source
+
+
+class TestZeroSettingsStayZero:
+    def test_zero_online_stores_and_seeds_are_shown_as_zero(self, client):
+        with _state._cfg_lock:
+            _state._cfg.stores.online_stores = 0
+            _state._cfg.defaults.seed = 0
+            _state._cfg.wishlists.seed = 0
+            _state._cfg.complaints.seed = 0
+            _state._cfg.subscriptions.seed = 0
+        cfg = client.get("/api/config").json()
+        assert cfg["storeOnlineStores"] == 0
+        assert cfg["seed"] == 0
+        assert (cfg["wlSeed"], cfg["ccSeed"], cfg["subSeed"]) == (0, 0, 0)
+
+    def test_unset_online_stores_is_shown_as_none(self, client):
+        # The store generator treats an unset count as no online stores.
+        with _state._cfg_lock:
+            _state._cfg.stores.online_stores = None
+        assert client.get("/api/config").json()["storeOnlineStores"] == 0
+
+
+class TestQuickStartOnlineStores:
+    @pytest.mark.parametrize(("size", "stores", "online"), [
+        ("quick-sample", 10, 1),
+        ("power-bi-demo", 50, 2),
+        ("medium-analytics", 200, 5),
+        ("large-stress-test", 500, 12),
+    ])
+    def test_online_stores_keep_a_small_share(self, client, size, stores, online):
+        resp = client.post("/api/presets/guided", json={
+            "size": size, "start_date": "2024-01-01", "end_date": "2025-12-31",
+            "format": "parquet", "catalog": "all", "trend": "steady-growth",
+            "feature_bundle": "core",
+        })
+        assert resp.status_code == 200
+        cfg = client.get("/api/config").json()
+        assert (cfg["stores"], cfg["storeOnlineStores"]) == (stores, online)
+
+    def test_small_presets_use_the_contoso_catalog_size(self):
+        from web.presets import PRESETS
+        counts = {p["products"] for p in PRESETS.values() if p["sales_rows"] == 100_000}
+        assert 2_517 in counts and 2_157 not in counts

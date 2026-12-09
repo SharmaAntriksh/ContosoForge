@@ -20,7 +20,7 @@ import web.shared_state as _state
 @pytest.fixture()
 def client():
     """Create a TestClient for the FastAPI app."""
-    return TestClient(app)
+    return TestClient(app, base_url="http://localhost")
 
 
 @pytest.fixture(autouse=True)

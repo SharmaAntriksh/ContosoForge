@@ -51,6 +51,12 @@ hand-register a second copy.
 - **CORS is an allowlist, not `*`.** `web/api.py` restricts origins to `localhost` /
   `127.0.0.1` on ports `8502` and `3000` by default; override via the `CORS_ORIGINS`
   env var (gotcha #19). Do not replace it with `allow_origins=["*"]`.
+- **Local requests only.** `LocalRequestMiddleware` answers only requests whose
+  `Host` is localhost, 127.0.0.1, ::1, a CORS origin's host or a name in
+  `WEB_ALLOWED_HOSTS` (stops DNS rebinding), and refuses state-changing requests
+  whose `Origin` is another site (a body-less POST needs no CORS preflight).
+  Requests without `Origin` (scripts, tests) pass. Tests use
+  `TestClient(app, base_url="http://localhost")`.
 - **`SecurityHeadersMiddleware`** adds `X-Content-Type-Options`, `X-Frame-Options`,
   `X-XSS-Protection`, `Referrer-Policy`, and Content Security Policy to all responses. Keep new responses flowing
   through it.

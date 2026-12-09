@@ -13,6 +13,8 @@ from fastapi import APIRouter, HTTPException
 from fastapi.responses import Response
 from pydantic import BaseModel
 
+from src.utils.config_helpers import int_or
+
 from web.shared_state import (
     ConfigUpdate,
     _g,
@@ -137,7 +139,7 @@ def get_config():
     brand_norm = _g(cfg, "products", "pricing", "brand_normalization", default={})
     return {
         # Global
-        "seed": int(_g(cfg, "defaults", "seed", default=42) or 42),
+        "seed": int_or(_g(cfg, "defaults", "seed", default=42), 42),
         # Output
         "format": str(getattr(sales, "file_format", "parquet")),
         "salesOutput": str(getattr(sales, "sales_output", "sales")),
@@ -166,9 +168,9 @@ def get_config():
         "chunkSize": int(getattr(sales, "chunk_size", 200000)),
         "workers": int(getattr(sales, "workers", 0) or 0),
         # Dimensions
-        "customers": int(getattr(cust, "total_customers", 10000) or 10000),
-        "stores": int(getattr(stores, "num_stores", 100) or 100),
-        "products": int(getattr(prods, "num_products", 5000) or 5000),
+        "customers": int_or(getattr(cust, "total_customers", 10000), 10000),
+        "stores": int_or(getattr(stores, "num_stores", 100), 100),
+        "products": int_or(getattr(prods, "num_products", 5000), 5000),
         "productCatalog": str(getattr(prods, "catalog", "all")),
         "promotions": _promo_total(promos),
         # Customers detail
@@ -218,7 +220,7 @@ def get_config():
         "wlPreBrowseDays": int(getattr(wl, "pre_browse_days", 90)),
         "wlAffinityStrength": float(getattr(wl, "affinity_strength", 0.6)),
         "wlConversionRate": float(getattr(wl, "conversion_rate", 0.30)),
-        "wlSeed": int(getattr(wl, "seed", 500) or 500),
+        "wlSeed": int_or(getattr(wl, "seed", 500), 500),
         # Complaints
         "ccEnabled": bool(getattr(cc, "enabled", False)),
         "ccComplaintRate": float(getattr(cc, "complaint_rate", 0.03)),
@@ -228,7 +230,7 @@ def get_config():
         "ccEscalationRate": float(getattr(cc, "escalation_rate", 0.10)),
         "ccAvgResponseDays": int(getattr(cc, "avg_response_days", 5)),
         "ccMaxResponseDays": int(getattr(cc, "max_response_days", 30)),
-        "ccSeed": int(getattr(cc, "seed", 600) or 600),
+        "ccSeed": int_or(getattr(cc, "seed", 600), 600),
         # Subscriptions
         "subEnabled": bool(getattr(sub, "enabled", False)),
         "subGenerateBridge": bool(getattr(sub, "generate_bridge", False)),
@@ -239,14 +241,14 @@ def get_config():
         "subTrialRate": float(getattr(sub, "trial_rate", 0.30)),
         "subTrialConversionRate": float(getattr(sub, "trial_conversion_rate", 0.85)),
         "subTrialDays": int(getattr(sub, "trial_days", 14)),
-        "subSeed": int(getattr(sub, "seed", 700) or 700),
+        "subSeed": int_or(getattr(sub, "seed", 700), 700),
         # Stores detail
         "storeEnsureIsoCoverage": bool(getattr(stores, "ensure_iso_coverage", True)),
         "storeOpeningStart": str(_g(stores, "opening", "start", default="2018-01-01")),
         "storeOpeningEnd": str(_g(stores, "opening", "end", default="2025-12-31")),
         "storeClosingEnd": str(getattr(stores, "closing_end", "2028-12-31")),
         "storeAssortmentEnabled": bool(_g(stores, "assortment", "enabled", default=True)),
-        "storeOnlineStores": int(getattr(stores, "online_stores", 5) or 5),
+        "storeOnlineStores": int_or(getattr(stores, "online_stores", None), 0),
         "storeClosingEnabled": bool(_g(stores, "closing", "enabled", default=True)),
         "storeCloseShare": float(_g(stores, "closing", "close_share", default=0.10)),
         "storeStaffingRanges": dict(getattr(stores, "staffing_ranges", None) or {}),

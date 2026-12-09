@@ -35,8 +35,8 @@ def _build_label(cust: int, prod: int, sales: int) -> str:
 # (customers, products, sales_rows)
 _PRESET_TABLE: list[tuple[int, int, int]] = [
     # 100K Sales
-    (5_000,       2_157,    100_000),
-    (10_000,      2_157,    100_000),
+    (5_000,       2_517,    100_000),
+    (10_000,      2_517,    100_000),
     (10_000,      5_000,    100_000),
     # 1M Sales
     (20_000,      3_000,  1_000_000),
