@@ -18,9 +18,15 @@ class WishlistAccumulator(BaseAccumulator):
     wishlist items, and holding every pair grows with the sales row count.
     """
 
+    # Reduce the held pairs once the pairs waiting to be reduced reach this
+    # many, or as many as are already reduced, whichever is more.
+    _MERGE_ROWS_AT = 4_000_000
+
     def __init__(self, keep_customers: Optional[np.ndarray] = None) -> None:
         super().__init__(validator_key="customer_key")
         self._keep_customers = keep_customers
+        self._pending_rows = 0
+        self._merged_rows = 0
 
     def add(self, micro: Optional[Dict[str, np.ndarray]]) -> None:
         if micro is None or len(micro.get(self._validator_key, [])) == 0:
@@ -33,7 +39,39 @@ class WishlistAccumulator(BaseAccumulator):
             if name in ("customer_key", "product_key"):
                 values = narrow_int(values)
             part[name] = values
+        if len(part["customer_key"]) == 0:
+            return
         super().add(part)
+        self._pending_rows += len(part["customer_key"])
+        if self._pending_rows >= max(self._MERGE_ROWS_AT, self._merged_rows):
+            self._merge_parts()
+
+    def _merge_parts(self) -> None:
+        """Reduce every held part to one row per pair, keeping the earliest date.
+
+        Every sales chunk covers every month, so a customer who buys the same
+        product in many chunks posts the pair many times. The earliest date
+        does not depend on the order chunks arrive in, so finalize() returns
+        exactly what it would have from the separate parts.
+        """
+        if len(self._parts) < 2:
+            return
+        ck = np.concatenate([p["customer_key"] for p in self._parts])
+        pk = np.concatenate([p["product_key"] for p in self._parts])
+        ns = np.concatenate([p["first_purchase_ns"] for p in self._parts])
+        order = np.lexsort((pk, ck))
+        ck, pk, ns = ck[order], pk[order], ns[order]
+        new_pair = np.empty(len(ck), dtype=bool)
+        new_pair[0] = True
+        new_pair[1:] = (ck[1:] != ck[:-1]) | (pk[1:] != pk[:-1])
+        starts = np.flatnonzero(new_pair)
+        self._parts = [{
+            "customer_key": narrow_int(ck[starts]),
+            "product_key": narrow_int(pk[starts]),
+            "first_purchase_ns": np.minimum.reduceat(ns, starts),
+        }]
+        self._merged_rows = len(starts)
+        self._pending_rows = 0
 
     def finalize(self) -> pd.DataFrame:
         """Return pairs with their deterministic first purchase date."""

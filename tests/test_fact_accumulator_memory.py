@@ -109,6 +109,17 @@ class TestComplaintsAccumulatorKeep:
         df = a.finalize()
         assert df["CustomerKey"].is_monotonic_increasing
 
+    def test_finalize_for_some_customers_matches_filtering_after(self):
+        acc = ComplaintsAccumulator()
+        acc.add(_complaint_part([4, 1, 2, 4], start_order=10))
+        acc.add(_complaint_part([2, 9, 1], start_order=1))
+        whole = acc.finalize()
+        some = acc.finalize(customers=np.array([1, 4]))
+        expected = whole[whole["CustomerKey"].isin([1, 4])].reset_index(drop=True)
+        pd.testing.assert_frame_equal(some, expected)
+        assert len(acc.finalize(customers=np.array([77]))) == 0
+        assert len(acc.finalize()) == 7
+
     def test_customer_keys_merge_keeps_every_key(self, monkeypatch):
         monkeypatch.setattr(ComplaintsAccumulator, "_MERGE_KEYS_AT", 3)
         acc = ComplaintsAccumulator()
@@ -213,6 +224,52 @@ class TestWishlistKeep:
         assert participant_keep_mask(tmp_path, cfg) is None
 
 
+class TestWishlistMerge:
+    @staticmethod
+    def _parts(seed, n_parts=60, rows=40):
+        rng = np.random.default_rng(seed)
+        return [{
+            "customer_key": rng.integers(1, 20, rows).astype(np.int64),
+            "product_key": rng.integers(1, 15, rows).astype(np.int64),
+            "first_purchase_ns": rng.integers(0, 10**15, rows).astype(np.int64),
+        } for _ in range(n_parts)]
+
+    def test_merging_early_gives_the_same_pairs_and_dates(self, monkeypatch):
+        parts = self._parts(11)
+        monkeypatch.setattr(WishlistAccumulator, "_MERGE_ROWS_AT", 10**12)
+        whole = WishlistAccumulator()
+        for part in parts:
+            whole.add(part)
+        monkeypatch.setattr(WishlistAccumulator, "_MERGE_ROWS_AT", 50)
+        merged = WishlistAccumulator()
+        for part in parts:
+            merged.add(part)
+        assert len(merged._parts) < len(parts)
+        held = sum(len(p["customer_key"]) for p in merged._parts)
+        assert held <= 2 * 19 * 14 + 50
+        pd.testing.assert_frame_equal(whole.finalize(), merged.finalize())
+
+    def test_keeps_the_earliest_date(self, monkeypatch):
+        monkeypatch.setattr(WishlistAccumulator, "_MERGE_ROWS_AT", 1)
+        acc = WishlistAccumulator()
+        for ns in (30, 10, 20):
+            acc.add({
+                "customer_key": np.array([1]), "product_key": np.array([2]),
+                "first_purchase_ns": np.array([ns], dtype=np.int64),
+            })
+        acc._merge_parts()
+        assert acc._parts[0]["first_purchase_ns"].tolist() == [10]
+        assert acc._parts[0]["customer_key"].dtype == np.int32
+
+    def test_parts_with_no_participant_are_skipped(self):
+        acc = WishlistAccumulator(keep_customers=np.zeros(5, dtype=bool))
+        acc.add({
+            "customer_key": np.array([1]), "product_key": np.array([2]),
+            "first_purchase_ns": np.array([3], dtype=np.int64),
+        })
+        assert not acc.has_data
+
+
 class TestPurchasedMapArrays:
     def _pairs(self):
         return pd.DataFrame({
@@ -270,3 +327,82 @@ class TestInventoryKeys:
         assert part["grain"] == "warehouse"
         df = acc.finalize()
         assert df["QuantitySold"].sum() == 11
+
+
+class TestInventoryMerge:
+    @staticmethod
+    def _random_parts(seed, n_parts=40, rows=50):
+        rng = np.random.default_rng(seed)
+        parts = []
+        for _ in range(n_parts):
+            parts.append({
+                "product_key": rng.integers(1, 30, rows).astype(np.int32),
+                "location_key": rng.integers(1, 4, rows).astype(np.int32),
+                "year": rng.integers(2021, 2023, rows).astype(np.int16),
+                "month": rng.integers(1, 13, rows).astype(np.int8),
+                "quantity_sold": rng.integers(1, 9, rows).astype(np.int32),
+                "grain": "warehouse",
+            })
+        return parts
+
+    def test_merging_early_gives_the_same_totals(self, monkeypatch):
+        parts = self._random_parts(7)
+        whole = InventoryAccumulator()
+        monkeypatch.setattr(InventoryAccumulator, "_MERGE_ROWS_AT", 10**12)
+        for part in parts:
+            whole.add(part)
+        assert len(whole._parts) == len(parts)
+
+        monkeypatch.setattr(InventoryAccumulator, "_MERGE_ROWS_AT", 100)
+        merged = InventoryAccumulator()
+        for part in parts:
+            merged.add(part)
+        assert len(merged._parts) < len(parts)
+        assert merged._parts[0]["grain"] == "warehouse"
+
+        pd.testing.assert_frame_equal(whole.finalize(), merged.finalize())
+        assert list(merged.finalize().columns) == [
+            "ProductKey", "WarehouseKey", "Year", "Month", "QuantitySold",
+        ]
+
+    def test_held_rows_stay_near_the_distinct_keys(self, monkeypatch):
+        monkeypatch.setattr(InventoryAccumulator, "_MERGE_ROWS_AT", 100)
+        acc = InventoryAccumulator()
+        for part in self._random_parts(3, n_parts=400):
+            acc.add(part)
+        held = sum(len(p["quantity_sold"]) for p in acc._parts)
+        distinct = 29 * 3 * 2 * 12
+        assert held <= 2 * distinct + 100
+
+    def test_merged_part_is_sorted_and_summed(self, monkeypatch):
+        monkeypatch.setattr(InventoryAccumulator, "_MERGE_ROWS_AT", 2)
+        acc = InventoryAccumulator()
+        for pk, qty in ((5, 1), (2, 3), (5, 4)):
+            acc.add({
+                "product_key": np.array([pk]), "location_key": np.array([1]),
+                "year": np.array([2021], dtype=np.int16), "month": np.array([1], dtype=np.int8),
+                "quantity_sold": np.array([qty], dtype=np.int32), "grain": "store",
+            })
+        assert len(acc._parts) == 2  # the third waits for more rows
+        acc._merge_parts()
+        part = acc._parts[0]
+        assert len(acc._parts) == 1
+        assert part["product_key"].tolist() == [2, 5]
+        assert part["quantity_sold"].tolist() == [3, 5]
+        assert part["grain"] == "store"
+        assert acc.finalize()["StoreKey"].tolist() == [1, 1]
+
+    def test_mixed_formats_are_left_for_finalize(self, monkeypatch):
+        monkeypatch.setattr(InventoryAccumulator, "_MERGE_ROWS_AT", 1)
+        acc = InventoryAccumulator()
+        acc.add({
+            "product_key": np.array([1]), "store_key": np.array([1]),
+            "year": np.array([2021]), "month": np.array([1]),
+            "quantity_sold": np.array([2]),
+        })
+        acc.add({
+            "product_key": np.array([1]), "location_key": np.array([1]),
+            "year": np.array([2021]), "month": np.array([1]),
+            "quantity_sold": np.array([2]), "grain": "warehouse",
+        })
+        assert len(acc._parts) == 2

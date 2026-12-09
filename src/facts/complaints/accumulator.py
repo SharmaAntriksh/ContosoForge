@@ -56,11 +56,27 @@ class ComplaintsAccumulator(BaseAccumulator):
             return np.empty(0, dtype=np.int64)
         return np.unique(np.concatenate(self._customer_parts))
 
-    def finalize(self) -> pd.DataFrame:
+    def finalize(self, customers: Optional[np.ndarray] = None) -> pd.DataFrame:
         """Return deduplicated (CustomerKey, OrderNumber,
         OrderLineNumber) identities, their order, delivery and due dates,
-        and their channel."""
-        if not self._parts:
+        and their channel.
+
+        *customers*, when given, limits the result to those CustomerKeys.
+        Each chunk is filtered before anything is joined, so only their
+        lines are ever copied.
+        """
+        parts = self._parts
+        if customers is not None:
+            wanted = np.asarray(customers, dtype=np.int64)
+            parts = []
+            for part in self._parts:
+                keep = np.isin(part["customer_key"], wanted)
+                if keep.any():
+                    parts.append({
+                        name: (values[keep] if isinstance(values, np.ndarray) else values)
+                        for name, values in part.items()
+                    })
+        if not parts:
             return pd.DataFrame(
                 columns=[
                     "CustomerKey", "OrderNumber", "OrderLineNumber",
@@ -68,15 +84,15 @@ class ComplaintsAccumulator(BaseAccumulator):
                 ]
             )
 
-        all_ck = np.concatenate([p["customer_key"] for p in self._parts])
-        all_so = np.concatenate([p["sales_order_number"] for p in self._parts])
-        all_ln = np.concatenate([p["line_number"] for p in self._parts])
-        all_order_ns = np.concatenate([p["order_date_ns"] for p in self._parts])
-        all_delivery_ns = np.concatenate([p["delivery_date_ns"] for p in self._parts])
-        all_due_ns = np.concatenate([p.get("due_date_ns", p["delivery_date_ns"]) for p in self._parts])
+        all_ck = np.concatenate([p["customer_key"] for p in parts])
+        all_so = np.concatenate([p["sales_order_number"] for p in parts])
+        all_ln = np.concatenate([p["line_number"] for p in parts])
+        all_order_ns = np.concatenate([p["order_date_ns"] for p in parts])
+        all_delivery_ns = np.concatenate([p["delivery_date_ns"] for p in parts])
+        all_due_ns = np.concatenate([p.get("due_date_ns", p["delivery_date_ns"]) for p in parts])
         all_channel = np.concatenate([
             p.get("channel_key", np.zeros(len(p["customer_key"]), dtype=np.int64))
-            for p in self._parts
+            for p in parts
         ])
 
         # Each chunk already deduplicates per-chunk via micro_agg, and

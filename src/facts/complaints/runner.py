@@ -1208,18 +1208,22 @@ def run_complaints_pipeline(
     g_start, g_end = _parse_global_dates(cfg)
     event_end = _event_horizon_end(cfg, g_end)
     customer_bounds = _build_customer_bounds(parquet_dims, g_start, event_end)
-    order_data = accumulator.finalize()
-
     # Complaints are filed by people: with customer history on, the order lines
     # of all versions of a customer belong to the current version, and each
     # complaint is written with the version valid on its date.
     versions = load_customer_versions(parquet_dims)
-    customer_keys = accumulator.customer_keys()
+    seen_keys = accumulator.customer_keys()
+    customer_keys = seen_keys if versions is None else versions.to_person(seen_keys)
+
+    # Only the chosen complainers' lines are used, so join only theirs.
+    complainers = _choose_complainers(customer_keys, c)
+    order_data = accumulator.finalize(
+        customers=seen_keys[np.isin(customer_keys, complainers)],
+    )
     if versions is not None:
         order_data["CustomerKey"] = versions.to_person(
             order_data["CustomerKey"].to_numpy(dtype=np.int64),
         )
-        customer_keys = versions.to_person(customer_keys)
     order_data["Physical"] = _physical_channel_mask(
         parquet_dims,
         order_data["ChannelKey"] if "ChannelKey" in order_data.columns

@@ -3,8 +3,10 @@
 Collects micro-aggregate dicts as they arrive from workers via IPC,
 then produces the final consolidated demand DataFrame for the inventory engine.
 
-Memory: holds (ProductKey × StoreKey × Month) summary rows — typically
-~50K-500K rows depending on product/store count.
+Memory: every sales chunk covers every month, so each chunk posts up to one
+row per (product, location, month). Rows are summed into one merged part as
+they arrive, so what is held stays near one row per (product, location,
+month) however many chunks a run has.
 """
 from __future__ import annotations
 
@@ -27,8 +29,14 @@ class InventoryAccumulator(BaseAccumulator):
         demand = acc.finalize()
     """
 
+    # Sum the held rows once the rows waiting to be summed reach this many,
+    # or as many as are already summed, whichever is more.
+    _MERGE_ROWS_AT = 4_000_000
+
     def __init__(self) -> None:
         super().__init__(validator_key="quantity_sold")
+        self._pending_rows = 0
+        self._merged_rows = 0
 
     def add(self, micro: Optional[Dict[str, Any]]) -> None:
         """Hold the keys as int32, the type finalize() gives them anyway."""
@@ -41,7 +49,56 @@ class InventoryAccumulator(BaseAccumulator):
                 )
                 for name, values in micro.items()
             }
+        before = len(self._parts)
         super().add(micro)
+        if len(self._parts) == before:
+            return
+        self._pending_rows += len(micro["quantity_sold"])
+        if self._pending_rows >= max(self._MERGE_ROWS_AT, self._merged_rows):
+            self._merge_parts()
+
+    def _merge_parts(self) -> None:
+        """Sum every held part into one, one row per (product, location, month).
+
+        Sums of whole numbers do not depend on the order they are added in,
+        so merging early gives finalize() exactly the totals it would have
+        found from the separate parts.
+        """
+        if len(self._parts) < 2:
+            return
+        first = self._parts[0]
+        loc_key = "location_key" if "location_key" in first else "store_key"
+        if any(loc_key not in p or p.get("grain") != first.get("grain") for p in self._parts):
+            return  # mixed formats: leave them for finalize() to sort out
+
+        pk = np.concatenate([p["product_key"] for p in self._parts]).astype(np.int32)
+        lk = np.concatenate([p[loc_key] for p in self._parts]).astype(np.int32)
+        yr = np.concatenate([p["year"] for p in self._parts]).astype(np.int16)
+        mo = np.concatenate([p["month"] for p in self._parts]).astype(np.int8)
+        qty = np.concatenate([p["quantity_sold"] for p in self._parts]).astype(np.int64)
+
+        order = np.lexsort((mo, yr, lk, pk))
+        pk, lk, yr, mo, qty = pk[order], lk[order], yr[order], mo[order], qty[order]
+        new_group = np.empty(len(pk), dtype=bool)
+        new_group[0] = True
+        new_group[1:] = (
+            (pk[1:] != pk[:-1]) | (lk[1:] != lk[:-1])
+            | (yr[1:] != yr[:-1]) | (mo[1:] != mo[:-1])
+        )
+        starts = np.flatnonzero(new_group)
+
+        merged: Dict[str, Any] = {
+            "product_key": pk[starts],
+            loc_key: lk[starts],
+            "year": yr[starts],
+            "month": mo[starts],
+            "quantity_sold": np.add.reduceat(qty, starts),
+        }
+        if "grain" in first:
+            merged["grain"] = first["grain"]
+        self._parts = [merged]
+        self._merged_rows = len(starts)
+        self._pending_rows = 0
 
     def finalize(self) -> pd.DataFrame:
         """
