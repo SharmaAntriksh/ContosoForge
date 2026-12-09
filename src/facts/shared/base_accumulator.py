@@ -36,3 +36,30 @@ class BaseAccumulator:
 
     def finalize(self) -> pd.DataFrame:
         raise NotImplementedError
+
+
+_INT32 = np.iinfo(np.int32)
+
+
+def rows_to_keep(keys: np.ndarray, mask: Optional[np.ndarray]) -> Optional[np.ndarray]:
+    """Return a row filter from a boolean mask indexed by key, or None for all.
+
+    Keys outside the mask are kept, so an unexpected key never loses data.
+    """
+    if mask is None:
+        return None
+    keys = np.asarray(keys, dtype=np.int64)
+    inside = (keys >= 0) & (keys < len(mask))
+    keep = ~inside
+    keep[inside] = mask[keys[inside]]
+    return keep
+
+
+def narrow_int(values: np.ndarray) -> np.ndarray:
+    """Store integer keys as int32 when they fit, halving what is held."""
+    values = np.asarray(values)
+    if values.dtype == np.int32 or values.dtype.kind not in "iu":
+        return values
+    if values.size == 0 or (values.min() >= _INT32.min and values.max() <= _INT32.max):
+        return values.astype(np.int32)
+    return values

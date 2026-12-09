@@ -341,6 +341,22 @@ def _build_worker_cfg(
     return worker_cfg
 
 
+def _customer_mask(build, parquet_folder_p, cfg, label):
+    """Return the customers a streamed fact keeps lines for, or None for all.
+
+    Keeping every customer's lines only costs memory, so a mask that cannot be
+    built (missing or unreadable customers) falls back to keeping all of them.
+    """
+    try:
+        mask = build(parquet_folder_p, cfg)
+    except (FileNotFoundError, OSError, KeyError, ValueError) as exc:
+        info(f"{label}: keeping every customer's sales lines ({exc})")
+        return None
+    if mask is not None:
+        debug(f"{label}: keeping the sales lines of {int(mask.sum()):,} customer keys")
+    return mask
+
+
 def _setup_accumulators(cfg, worker_cfg, parquet_folder_p):
     """Set up streaming accumulators for budget, inventory, wishlists, complaints."""
     # The dimensions parquet folder must reach every worker regardless of which
@@ -409,7 +425,11 @@ def _setup_accumulators(cfg, worker_cfg, parquet_folder_p):
     wishlists_enabled = _WISHLISTS_AVAILABLE and bool(getattr(_wl_obj, "enabled", False))
 
     if wishlists_enabled:
-        wishlists_acc = WishlistAccumulator()
+        from src.facts.wishlists.runner import participant_keep_mask
+
+        wishlists_acc = WishlistAccumulator(
+            keep_customers=_customer_mask(participant_keep_mask, parquet_folder_p, cfg, "wishlists"),
+        )
         worker_cfg["wishlists_enabled"] = True
         debug("Wishlists streaming aggregation: enabled")
     else:
@@ -420,7 +440,11 @@ def _setup_accumulators(cfg, worker_cfg, parquet_folder_p):
     complaints_enabled = _COMPLAINTS_AVAILABLE and bool(getattr(_cc_obj, "enabled", False))
 
     if complaints_enabled:
-        complaints_acc = ComplaintsAccumulator()
+        from src.facts.complaints.runner import complainer_keep_mask
+
+        complaints_acc = ComplaintsAccumulator(
+            keep_customers=_customer_mask(complainer_keep_mask, parquet_folder_p, cfg, "complaints"),
+        )
         worker_cfg["complaints_enabled"] = True
         debug("Complaints streaming aggregation: enabled")
     else:

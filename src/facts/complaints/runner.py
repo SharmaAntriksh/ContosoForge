@@ -36,7 +36,8 @@ from src.exceptions import ValidationError
 from src.facts.complaints.accumulator import ComplaintsAccumulator
 from src.facts.shared.customer_versions import load_customer_versions
 from src.facts.shared.writers import write_fact_table
-from src.utils.logging_utils import info, skip
+from src.utils.hashing import hash_u01
+from src.utils.logging_utils import info, skip, warn
 from src.utils.config_helpers import parse_global_dates as _parse_global_dates_shared
 
 
@@ -158,6 +159,15 @@ _ORDER_LINKED_RATE = 0.75
 
 # Below this complainer count, use the serial path (spawning overhead not worth it)
 _PARALLEL_THRESHOLD = 50_000
+
+# Who complains is a fixed hash of the person's key: the complainers are the
+# customers with the lowest draws. The choice is then the same whatever order
+# the sales chunks arrive in, and is known before sales run, so the sales
+# accumulator keeps only the order lines of customers who could be chosen:
+# those whose draw is below a threshold with a wide margin over the rate.
+_COMPLAINER_SALT = 0x434F4D50          # "COMP"
+_CANDIDATE_MARGIN = 3.0                 # threshold = margin * rate + floor / persons
+_CANDIDATE_FLOOR = 200
 
 # Pre-flattened (type, detail) pairs — computed once at import time so neither
 # the serial path nor the worker rebuild them on every call.
@@ -800,6 +810,65 @@ def _order_arrays(frame: pd.DataFrame) -> Dict[str, np.ndarray]:
     return out
 
 
+def _complainer_draw(person_keys: np.ndarray, seed: int) -> np.ndarray:
+    """Each person's fixed uniform draw; the lowest draws complain."""
+    return hash_u01(
+        _COMPLAINER_SALT + int(seed), np.asarray(person_keys, dtype=np.int64),
+    )
+
+
+def _candidate_threshold(rate: float, n_persons: int) -> float:
+    """Draw below which a person's order lines are kept during sales."""
+    if n_persons <= 0:
+        return 1.0
+    return float(min(1.0, _CANDIDATE_MARGIN * float(rate) + _CANDIDATE_FLOOR / n_persons))
+
+
+def _choose_complainers(customer_keys: np.ndarray, c: _ComplaintsCfg) -> np.ndarray:
+    """Choose round(persons * rate) complainers, at least one, by lowest draw.
+
+    Returns their keys in ascending order, so later draws do not depend on the
+    order the customers were seen in.
+    """
+    persons = np.unique(np.asarray(customer_keys, dtype=np.int64))
+    if len(persons) == 0:
+        return persons
+    n_complainers = max(1, int(round(len(persons) * c.complaint_rate)))
+    draws = _complainer_draw(persons, c.seed)
+    order = np.lexsort((persons, draws))
+    return np.sort(persons[order[:n_complainers]])
+
+
+def complainer_keep_mask(parquet_dims: Path, cfg: Any) -> Optional[np.ndarray]:
+    """Return which CustomerKeys' order lines complaints may need, before sales.
+
+    A boolean array indexed by CustomerKey that covers every version of each
+    person whose draw is below the candidate threshold; None when complaints
+    are off, the customers are missing, or every line has to be kept anyway.
+    """
+    c = _read_cfg(cfg)
+    if not c.enabled:
+        return None
+    path = Path(parquet_dims) / "customers.parquet"
+    if not path.exists():
+        path = Path(parquet_dims) / "Customers.parquet"
+    if not path.exists():
+        return None
+    version_keys = pd.read_parquet(path, columns=["CustomerKey"])["CustomerKey"].to_numpy(
+        dtype=np.int64,
+    )
+    if version_keys.size == 0:
+        return None
+    versions = load_customer_versions(parquet_dims)
+    persons = versions.to_person(version_keys) if versions is not None else version_keys
+    threshold = _candidate_threshold(c.complaint_rate, len(np.unique(persons)))
+    if threshold >= 1.0:
+        return None
+    mask = np.zeros(int(version_keys.max()) + 1, dtype=bool)
+    mask[version_keys] = _complainer_draw(persons, c.seed) < threshold
+    return mask
+
+
 # ---------------------------------------------------------------------------
 # Complaint generation — serial path (small datasets / fallback)
 # ---------------------------------------------------------------------------
@@ -811,22 +880,20 @@ def _generate_complaints_serial(
     g_end: pd.Timestamp,
     event_end: pd.Timestamp,
     customer_bounds: Dict[int, Tuple[int, int]],
+    complainer_keys: Optional[np.ndarray] = None,
 ) -> pa.Table:
     rng = np.random.default_rng(c.seed)
 
     g_start_ns = np.int64(g_start.value)
     g_end_ns = np.int64(g_end.value)
 
-    unique_customers = order_data["CustomerKey"].unique()
-    n_customers = len(unique_customers)
+    if complainer_keys is None:
+        complainer_keys = _choose_complainers(order_data["CustomerKey"].to_numpy(), c)
 
     schema = _complaints_schema()
-    if n_customers == 0:
+    n_complainers = len(complainer_keys)
+    if n_complainers == 0:
         return pa.table({f.name: pa.array([], type=f.type) for f in schema}, schema=schema)
-
-    # Select complaining customers
-    n_complainers = max(1, int(round(n_customers * c.complaint_rate)))
-    complainer_keys = rng.choice(unique_customers, size=n_complainers, replace=False)
 
     # Determine number of complaints per customer
     complaints_per = np.ones(n_complainers, dtype=np.int32)
@@ -877,6 +944,7 @@ def _generate_complaints_parallel(
     event_end: pd.Timestamp,
     customer_bounds: Dict[int, Tuple[int, int]],
     n_workers: int,
+    complainer_keys: Optional[np.ndarray] = None,
 ) -> pa.Table:
     """Partition complainers across workers and merge results."""
     from src.utils.pool import PoolRunSpec, iter_imap_unordered
@@ -884,20 +952,18 @@ def _generate_complaints_parallel(
     g_start_ns = np.int64(g_start.value)
     g_end_ns = np.int64(g_end.value)
 
-    unique_customers = order_data["CustomerKey"].unique()
-    n_customers = len(unique_customers)
+    if complainer_keys is None:
+        complainer_keys = _choose_complainers(order_data["CustomerKey"].to_numpy(), c)
 
     schema = _complaints_schema()
-    if n_customers == 0:
+    n_complainers = len(complainer_keys)
+    if n_complainers == 0:
         return pa.table({f.name: pa.array([], type=f.type) for f in schema}, schema=schema)
 
     # --- Setup phase (main process) ---
-    # Use a seeded RNG for the setup (complainer selection + complaint counts)
-    # so results are deterministic regardless of worker count.
+    # Use a seeded RNG for the complaint counts so results are deterministic
+    # regardless of worker count.
     setup_rng = np.random.default_rng(c.seed)
-
-    n_complainers = max(1, int(round(n_customers * c.complaint_rate)))
-    complainer_keys = setup_rng.choice(unique_customers, size=n_complainers, replace=False)
 
     complaints_per = np.ones(n_complainers, dtype=np.int32)
     repeat_mask = setup_rng.random(n_complainers) < c.repeat_complaint_rate
@@ -1026,11 +1092,23 @@ def _generate_complaints(
     event_end: pd.Timestamp,
     customer_bounds: Dict[int, Tuple[int, int]],
     workers: Optional[int] = None,
+    customer_keys: Optional[np.ndarray] = None,
 ) -> pa.Table:
-    """Generate the complaints table; dispatches to parallel or serial path."""
-    unique_customers = order_data["CustomerKey"].unique()
-    n_customers = len(unique_customers)
-    n_complainers = max(1, int(round(n_customers * c.complaint_rate))) if n_customers > 0 else 0
+    """Generate the complaints table; dispatches to parallel or serial path.
+
+    *customer_keys* are the persons who bought anything; by default the
+    customers in *order_data*, which may hold only the candidates' lines.
+    """
+    if customer_keys is None:
+        customer_keys = order_data["CustomerKey"].to_numpy()
+    complainer_keys = _choose_complainers(customer_keys, c)
+    n_complainers = len(complainer_keys)
+    missing = np.setdiff1d(complainer_keys, order_data["CustomerKey"].to_numpy())
+    if len(missing):
+        warn(
+            f"Complaints: {len(missing):,} of {n_complainers:,} complainers have "
+            "no kept order lines, so their complaints link to no order."
+        )
 
     n_cpus = max(1, cpu_count() - 1)
     if workers is not None and workers >= 1:
@@ -1050,6 +1128,7 @@ def _generate_complaints(
             event_end=event_end,
             customer_bounds=customer_bounds,
             n_workers=n_cpus,
+            complainer_keys=complainer_keys,
         )
     else:
         return _generate_complaints_serial(
@@ -1059,6 +1138,7 @@ def _generate_complaints(
             g_end=g_end,
             event_end=event_end,
             customer_bounds=customer_bounds,
+            complainer_keys=complainer_keys,
         )
 
 
@@ -1134,10 +1214,12 @@ def run_complaints_pipeline(
     # of all versions of a customer belong to the current version, and each
     # complaint is written with the version valid on its date.
     versions = load_customer_versions(parquet_dims)
+    customer_keys = accumulator.customer_keys()
     if versions is not None:
         order_data["CustomerKey"] = versions.to_person(
             order_data["CustomerKey"].to_numpy(dtype=np.int64),
         )
+        customer_keys = versions.to_person(customer_keys)
     order_data["Physical"] = _physical_channel_mask(
         parquet_dims,
         order_data["ChannelKey"] if "ChannelKey" in order_data.columns
@@ -1159,6 +1241,7 @@ def run_complaints_pipeline(
         event_end=event_end,
         customer_bounds=customer_bounds,
         workers=workers,
+        customer_keys=customer_keys,
     )
 
     if versions is not None and versions.has_history and table.num_rows:

@@ -42,6 +42,7 @@ from src.facts.wishlists.selection import (
     build_subcategory_pool,
     generate_wishlist_items,
     pool_to_dict,
+    purchase_anchors,
 )
 from src.facts.shared.customer_versions import CustomerVersions, build_customer_versions
 from src.utils.logging_utils import info, skip
@@ -150,11 +151,25 @@ def _build_product_weights(
 def _build_purchased_map(
     purchased_pairs: pd.DataFrame,
     prod_key_to_idx: pd.Series,
-) -> Dict[int, List[Tuple[int, int]]]:
-    """Build stable product-index/first-purchase anchors by customer."""
-    cust_purchased: Dict[int, List[Tuple[int, int]]] = {}
+    customers: Optional[np.ndarray] = None,
+) -> Dict[int, np.ndarray]:
+    """Build stable product-index/first-purchase anchors by customer.
+
+    Each value is an ``(n, 2)`` int64 array of (product index, first purchase
+    time in ns), ordered by product index then time. Arrays keep large datasets
+    small: one tuple of Python ints per pair costs about ten times as much.
+    *customers*, when given, limits the map to those customers.
+    """
+    cust_purchased: Dict[int, np.ndarray] = {}
     if len(purchased_pairs) == 0:
         return cust_purchased
+
+    if customers is not None:
+        purchased_pairs = purchased_pairs[
+            purchased_pairs["CustomerKey"].isin(np.asarray(customers, dtype=np.int64))
+        ]
+        if len(purchased_pairs) == 0:
+            return cust_purchased
 
     _pp_ckeys = purchased_pairs["CustomerKey"].to_numpy().astype(np.int64)
     _pp_pkeys = purchased_pairs["ProductKey"].to_numpy().astype(np.int64)
@@ -176,22 +191,16 @@ def _build_purchased_map(
         _sorted_idxs = _pp_idxs_valid[_sort_order]
         _sorted_dates = _pp_dates_valid[_sort_order]
         _uniq_ckeys, _split_pos = np.unique(_sorted_ckeys, return_index=True)
-        _split_groups = np.split(_sorted_idxs, _split_pos[1:])
-        _date_groups = np.split(_sorted_dates, _split_pos[1:])
-        for _ck, _idxs, _dates in zip(
-            _uniq_ckeys, _split_groups, _date_groups,
-        ):
-            cust_purchased[int(_ck)] = [
-                (int(product_idx), int(purchase_ns))
-                for product_idx, purchase_ns in zip(_idxs, _dates)
-            ]
+        _anchors = np.column_stack((_sorted_idxs, _sorted_dates))
+        for _ck, _group in zip(_uniq_ckeys, np.split(_anchors, _split_pos[1:])):
+            cust_purchased[int(_ck)] = _group
     return cust_purchased
 
 
 def _calibrate_conversion_probability(
     participant_keys: np.ndarray,
     items_per: np.ndarray,
-    purchased_map: Dict[int, List[Tuple[int, int]]],
+    purchased_map: Dict[int, Any],
     target_rate: float,
 ) -> float:
     """Convert a global dated-conversion target to an eligible-row probability.
@@ -210,8 +219,8 @@ def _calibrate_conversion_probability(
     for key, count in zip(participant_keys, items_per):
         n_items = int(count)
         distinct_products = {
-            int(entry[0]) if isinstance(entry, (tuple, list)) else int(entry)
-            for entry in purchased_map.get(int(key), ())
+            product_idx
+            for product_idx, _ in purchase_anchors(purchased_map.get(int(key)), 0)
         }
         capacity = min(n_items, len(distinct_products))
         if capacity <= 0:
@@ -319,9 +328,11 @@ def _write_bridge(
 
     if product_key_to_idx is None:
         product_key_to_idx = pd.Series(np.arange(n_products), index=prod_keys)
-    cust_purchased = _build_purchased_map(purchased_pairs, product_key_to_idx)
     participant_idx = _select_participant_indices(
         rng, cust_keys, n_participants,
+    )
+    cust_purchased = _build_purchased_map(
+        purchased_pairs, product_key_to_idx, customers=cust_keys[participant_idx],
     )
 
     pool, global_cdf = build_subcategory_pool(prod_subcat, product_weights)
@@ -478,13 +489,11 @@ def _partition_participants(
 
 
 def _partition_purchased_pairs(
-    purchased_pairs: pd.DataFrame,
-    prod_key_to_idx: pd.Series,
+    full_map: Dict[int, np.ndarray],
     participant_chunks: List[Dict[str, Any]],
-) -> List[Dict[int, List[Tuple[int, int]]]]:
-    """For each chunk, build {customer_key: [product_indices]} filtered to that chunk's customers."""
-    full_map = _build_purchased_map(purchased_pairs, prod_key_to_idx)
-    chunk_maps: List[Dict[int, List[Tuple[int, int]]]] = []
+) -> List[Dict[int, np.ndarray]]:
+    """Split the purchased map by participant chunk, sharing its arrays."""
+    chunk_maps: List[Dict[int, np.ndarray]] = []
     for chunk in participant_chunks:
         ck_set = set(chunk["cust_keys"])
         chunk_maps.append({ck: v for ck, v in full_map.items() if ck in ck_set})
@@ -596,11 +605,13 @@ def _run_parallel(
 
     if product_key_to_idx is None:
         product_key_to_idx = pd.Series(np.arange(n_products), index=prod_keys)
-    full_purchased_map = _build_purchased_map(purchased_pairs, product_key_to_idx)
     participant_idx = _select_participant_indices(
         rng, cust_keys, n_participants,
     )
     participant_cust_keys = cust_keys[participant_idx]
+    full_purchased_map = _build_purchased_map(
+        purchased_pairs, product_key_to_idx, customers=participant_cust_keys,
+    )
     participant_earliest_ns = earliest_ns[participant_idx]
     participant_latest_ns = latest_ns[participant_idx]
 
@@ -634,7 +645,7 @@ def _run_parallel(
     n_chunks = len(participant_chunks)
 
     chunk_purchased_maps = _partition_purchased_pairs(
-        purchased_pairs, product_key_to_idx, participant_chunks,
+        full_purchased_map, participant_chunks,
     )
 
     config_scalars = {
@@ -729,27 +740,8 @@ def run_wishlist_pipeline(
     g_start, g_end = parse_global_dates(cfg)
 
     # Load dimension tables
-    customers_fp = _find_parquet(parquet_dims, "customers")
     products_fp = _find_parquet(parquet_dims, "products")
-
-    _cust_cols = ["CustomerKey", "CustomerStartDate", "CustomerEndDate"]
-    _cust_schema_names = set(pq.read_schema(str(customers_fp)).names)
-    if "IsCurrent" in _cust_schema_names:
-        _cust_cols.append("IsCurrent")
-    for _optional in ("CustomerID", "EffectiveStartDate"):
-        if _optional in _cust_schema_names:
-            _cust_cols.append(_optional)
-    all_customers = pd.read_parquet(customers_fp, columns=_cust_cols)
-    # A wishlist belongs to a person: choose among current customers, credit
-    # purchases of every version to the person, and write each row with the
-    # version valid on its AddedDate.
-    customer_versions = build_customer_versions(all_customers)
-    customers = all_customers
-    if "IsCurrent" in customers.columns:
-        customers = customers[customers["IsCurrent"] == 1].copy()
-    customers = customers[["CustomerKey", "CustomerStartDate", "CustomerEndDate"]]
-    if not customer_versions.has_history:
-        customer_versions = None
+    _all_customers, customers, customer_versions = _load_customers(parquet_dims)
     _prod_cols = ["ProductKey", "ListPrice", "SubcategoryKey", "Brand"]
     _prod_schema_names = set(pq.read_schema(str(products_fp)).names) if hasattr(pq, "read_schema") else set()
     _has_scd2 = "EffectiveStartDate" in _prod_schema_names
@@ -891,6 +883,68 @@ def run_wishlist_pipeline(
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
+def _load_customers(
+    parquet_dims: Path,
+) -> Tuple[pd.DataFrame, pd.DataFrame, Optional[CustomerVersions]]:
+    """Return every customer row, the current customers wishlists choose from,
+    and the version lookups (None without customer history).
+
+    A wishlist belongs to a person: choose among current customers, credit
+    purchases of every version to the person, and write each row with the
+    version valid on its AddedDate.
+    """
+    customers_fp = _find_parquet(parquet_dims, "customers")
+    cust_cols = ["CustomerKey", "CustomerStartDate", "CustomerEndDate"]
+    schema_names = set(pq.read_schema(str(customers_fp)).names)
+    if "IsCurrent" in schema_names:
+        cust_cols.append("IsCurrent")
+    for optional in ("CustomerID", "EffectiveStartDate"):
+        if optional in schema_names:
+            cust_cols.append(optional)
+    all_customers = pd.read_parquet(customers_fp, columns=cust_cols)
+    customer_versions: Optional[CustomerVersions] = build_customer_versions(all_customers)
+    customers = all_customers
+    if "IsCurrent" in customers.columns:
+        customers = customers[customers["IsCurrent"] == 1].copy()
+    customers = customers[["CustomerKey", "CustomerStartDate", "CustomerEndDate"]]
+    if not customer_versions.has_history:
+        customer_versions = None
+    return all_customers, customers, customer_versions
+
+
+def participant_keep_mask(parquet_dims: Path, cfg: Any) -> Optional[np.ndarray]:
+    """Return which CustomerKeys' purchases wishlists can use, before sales run.
+
+    Wishlist participants are chosen from the customer dimension alone, with
+    the same seeded draw the writers make, so they are known before any sale.
+    Only their purchases can become wishlist items, so the sales accumulator
+    keeps only those. The result is a boolean array indexed by CustomerKey that
+    covers every version of each participant, or None when wishlists are off.
+    """
+    c = read_cfg(cfg)
+    if not c.enabled:
+        return None
+    g_start, g_end = parse_global_dates(cfg)
+    all_customers, customers, customer_versions = _load_customers(parquet_dims)
+    rng = np.random.default_rng(c.seed)
+    cust_keys, _earliest, _latest, _share = _compute_customer_windows(
+        customers, g_start, g_end,
+    )
+    n_participants = max(1, int(round(len(cust_keys) * c.participation_rate)))
+    participants = cust_keys[_select_participant_indices(rng, cust_keys, n_participants)]
+
+    version_keys = all_customers["CustomerKey"].to_numpy(dtype=np.int64)
+    persons = (
+        customer_versions.to_person(version_keys)
+        if customer_versions is not None else version_keys
+    )
+    size = int(max(version_keys.max(initial=-1), cust_keys.max(initial=-1))) + 1
+    mask = np.zeros(max(size, 1), dtype=bool)
+    mask[version_keys] = np.isin(persons, participants)
+    mask[participants] = True
+    return mask
+
 
 def _find_parquet(folder: Path, name: str) -> Path:
     for variant in (f"{name}.parquet", f"{name.title()}.parquet"):

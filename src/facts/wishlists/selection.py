@@ -132,6 +132,28 @@ def pool_to_dict(pool: SubcatPool) -> Dict[str, Any]:
 # Unified selection loop
 # ---------------------------------------------------------------------------
 
+def purchase_anchors(entries: Any, default_ns: int) -> List[Tuple[int, int]]:
+    """Return one customer's purchases as (product index, first purchase ns).
+
+    Accepts the ``(n, 2)`` array the purchased map holds, or a list of pairs
+    or bare product indices (older callers and unit tests), whose date is
+    *default_ns*.
+    """
+    if entries is None:
+        return []
+    if isinstance(entries, np.ndarray):
+        if entries.ndim == 2:
+            return list(zip(entries[:, 0].tolist(), entries[:, 1].tolist()))
+        return [(int(idx), int(default_ns)) for idx in entries.tolist()]
+    anchors: List[Tuple[int, int]] = []
+    for entry in entries:
+        if isinstance(entry, (tuple, list)) and len(entry) >= 2:
+            anchors.append((int(entry[0]), int(entry[1])))
+        else:
+            anchors.append((int(entry), int(default_ns)))
+    return anchors
+
+
 def generate_wishlist_items(
     rng: np.random.Generator,
     *,
@@ -139,7 +161,7 @@ def generate_wishlist_items(
     earliest_ns: np.ndarray,
     latest_ns: np.ndarray,
     items_per: np.ndarray,
-    purchased_map: Dict[int, List[Any]],
+    purchased_map: Dict[int, Any],
     prod_subcat: np.ndarray,
     n_products: int,
     global_cdf: np.ndarray,
@@ -159,7 +181,8 @@ def generate_wishlist_items(
         earliest_ns: earliest wishlist date (nanoseconds) per participant.
         latest_ns: latest wishlist date (nanoseconds) per participant.
         items_per: number of wishlist items per participant.
-        purchased_map: {customer_key: [(product_index, first_purchase_ns)]}.
+        purchased_map: {customer_key: (n, 2) array of (product_index,
+            first_purchase_ns)}; lists of pairs are accepted too.
         prod_subcat: subcategory id per product (full product array).
         n_products: total number of products.
         global_cdf: cumulative probability distribution over all products.
@@ -247,15 +270,9 @@ def generate_wishlist_items(
             continue
         ck = int(cust_keys[i])
 
-        raw_purchases = purchased_map.get(ck) or []
-        purch_list: List[Tuple[int, int]] = []
-        for entry in raw_purchases:
-            if isinstance(entry, (tuple, list)) and len(entry) >= 2:
-                purch_list.append((int(entry[0]), int(entry[1])))
-            else:
-                # Backward-compatible unit-test/input shape. Production always
-                # supplies the actual first-purchase date.
-                purch_list.append((int(entry), int(latest_ns[i])))
+        # Production supplies each purchase's first date; a bare product index
+        # (older unit-test shape) takes the end of the customer's window.
+        purch_list = purchase_anchors(purchased_map.get(ck), int(latest_ns[i]))
         has_purch = len(purch_list) > 0
         purchased_indices = {product_idx for product_idx, _ in purch_list}
 

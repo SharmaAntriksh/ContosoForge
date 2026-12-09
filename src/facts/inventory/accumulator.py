@@ -8,10 +8,12 @@ Memory: holds (ProductKey × StoreKey × Month) summary rows — typically
 """
 from __future__ import annotations
 
+from typing import Any, Dict, Optional
+
 import numpy as np
 import pandas as pd
 
-from src.facts.shared.base_accumulator import BaseAccumulator
+from src.facts.shared.base_accumulator import BaseAccumulator, narrow_int
 
 
 class InventoryAccumulator(BaseAccumulator):
@@ -27,6 +29,19 @@ class InventoryAccumulator(BaseAccumulator):
 
     def __init__(self) -> None:
         super().__init__(validator_key="quantity_sold")
+
+    def add(self, micro: Optional[Dict[str, Any]]) -> None:
+        """Hold the keys as int32, the type finalize() gives them anyway."""
+        if micro is not None:
+            micro = {
+                name: (
+                    narrow_int(values)
+                    if name in ("product_key", "location_key", "store_key")
+                    else values
+                )
+                for name, values in micro.items()
+            }
+        super().add(micro)
 
     def finalize(self) -> pd.DataFrame:
         """
