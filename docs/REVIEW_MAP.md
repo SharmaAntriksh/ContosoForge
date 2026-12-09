@@ -35,10 +35,7 @@ and count Python only.
 
 Found during those reviews and not fixed or checked yet:
 
-- [ ] **Part 3:** with customer history on, a customer can get new versions after `CustomerEndDate`, for example a move a year after leaving. Facts dated by the customer's life now stop at the end date, so these versions are never used.
-- [ ] **Part 12:** run a SQL Server import into a container, where the server sees the files under another path (`-ServerDataPath`). Imports into a local SQL Server work.
-- [ ] **Part 14:** `verify_benchmark_release.py` looks for `release_manifests/current.json` by default, and that file does not exist yet; pass the registry path until one is published.
-- [ ] **Part 14:** the workflow that copies issue labels to a pull request runs on `pull_request`, where a pull request from a fork has a read-only token, so adding the labels fails there.
+- [ ] **Part 12:** run a SQL Server import into a container. Loading from a different folder given with `-ServerDataPath` works with a local SQL Server (all checks passed, and the rows came from that folder); a SQL Server for Linux in a container has not been tried, because Docker is not installed here.
 
 ## Suggested order
 

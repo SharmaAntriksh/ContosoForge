@@ -1,7 +1,11 @@
 name: Sync closing-issue labels to PR
 
+# pull_request_target runs with this repository's token, so labels can also be
+# added to pull requests from forks (pull_request gives those a read-only token).
+# That token can write, so this workflow must never check out or run code from
+# the pull request: it only reads the pull request number and calls the API.
 on:
-  pull_request:
+  pull_request_target:
     types: [opened, edited, reopened, synchronize]
 
 permissions:

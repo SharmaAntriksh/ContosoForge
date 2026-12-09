@@ -360,6 +360,9 @@ def expand_changed_customers(
     ``data_start`` is the first day of the data. History is recorded from then
     on: customers who joined earlier have no life events before it.
 
+    Life events also stop at ``CustomerEndDate``: a customer who left gets no
+    new versions afterwards, since no fact can be dated after that day.
+
     Returns a DataFrame containing all version rows (including originals).
     """
     _geo_cache = _build_geo_cache(geo_lookup)
@@ -386,6 +389,13 @@ def expand_changed_customers(
         _eff_start_days = None
         _eff_start_np = None
     _end_date_days = np.datetime64(end_date, "D").astype("int64")
+    # Last day of each customer's life: CustomerEndDate when set, else the data end.
+    _life_end_days = np.full(_n_changed, _end_date_days, dtype="int64")
+    if "CustomerEndDate" in _col_arrays:
+        _cust_end = pd.to_datetime(pd.Series(_col_arrays["CustomerEndDate"]))
+        _has_end = _cust_end.notna().to_numpy()
+        _end_days = _cust_end.to_numpy().astype("datetime64[D]").astype("int64")
+        _life_end_days[_has_end] = np.minimum(_end_days[_has_end], _end_date_days)
     _birth = pd.DatetimeIndex(pd.to_datetime(_col_arrays["DOB"])) if "DOB" in _col_arrays else None
 
     for _ri in range(_n_changed):
@@ -394,11 +404,12 @@ def expand_changed_customers(
         n_events = int(rng.integers(1, max_versions))
 
         if _eff_start_days is not None:
-            total_days = int(_end_date_days - _eff_start_days[_ri])
+            total_days = int(_life_end_days[_ri] - _eff_start_days[_ri])
             cust_start = pd.Timestamp(_eff_start_np[_ri])
         else:
             cust_start = pd.Timestamp(row_dict["EffectiveStartDate"])
-            total_days = (end_date - cust_start).days
+            total_days = int(_life_end_days[_ri]
+                             - np.datetime64(cust_start, "D").astype("int64"))
 
         if total_days <= 90:
             if _row_count < len(new_rows):

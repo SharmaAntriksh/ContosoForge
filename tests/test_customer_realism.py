@@ -172,7 +172,10 @@ def test_family_agrees_on_every_day(data):
     shared = ["GeographyKey", "HomeAddress", "PostalCode", "Latitude", "Longitude", "HomeOwnership"]
     seen = 0
     for day in pd.date_range(START, END, freq="97D"):
-        active = customers.loc[(customers.EffectiveStartDate <= day) & (customers.EffectiveEndDate >= day)]
+        # Someone who already left gets no new versions, so the family is
+        # compared among those who are still customers on that day.
+        still = customers.CustomerEndDate.isna() | (customers.CustomerEndDate >= day)
+        active = customers.loc[(customers.EffectiveStartDate <= day) & (customers.EffectiveEndDate >= day) & still]
         homes = active.loc[active.HouseholdKey.duplicated(keep=False)]
         assert homes.groupby("HouseholdKey")[shared].nunique().le(1).all(axis=None)
         pairs = (homes.loc[homes.HouseholdRole == "Spouse"].set_index("HouseholdKey")

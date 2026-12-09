@@ -203,6 +203,8 @@ SQL Server opens the files itself. If it runs in a container or on another machi
 
 This example fits a container started with `-v "<repo>\generated_datasets:/data"`. Paths you edited in the load scripts are not used; this option replaces them.
 
+The importer still checks the files under `-RunPath`, while SQL Server loads the ones under `-ServerDataPath`, so both must hold the same files. Copy them unchanged: the CSV files end their lines with a line feed only, and a copy that turns that into Windows line endings cannot be loaded (see Troubleshooting). This was tested with a local SQL Server given a different folder through `-ServerDataPath`; a SQL Server in a container has not been tested yet.
+
 If you run the packaged `sql/sqlserver/load` scripts by hand instead, they still hold the original folder's absolute paths.
 
 ---
@@ -257,6 +259,9 @@ The import generates stored procedures in the `admin` and `verify` schemas for o
 
 **"Database 'X' already exists. Import aborted to avoid partial drops / FK failures."**
 Drop the database first, or use a different `-Database` name.
+
+**`Cannot obtain the required interface ("IID_IColumnsInfo") from OLE DB provider "BULK"` (error 7301)**
+A CSV file no longer has the layout the load script expects. Most often its line endings changed: the files end each line with a line feed only (`ROWTERMINATOR = '0x0a'`), and a copy or an editor that writes Windows line endings leaves a carriage return in the last column. Copy the dataset again without converting it (for git, mark `*.csv` as `-text`).
 
 **`BULK INSERT` fails with code-page errors**
 Generated CSVs are UTF-8. The generated `BULK INSERT` statements use `CODEPAGE = '65001'`, and columns with accents or symbols (product, place and currency names, addresses) are `NVARCHAR`, so they load correctly under any collation. Datasets generated before this change use `VARCHAR` there and show `₹` as `?`; generate them again to fix it.

@@ -108,6 +108,9 @@ def test_snapshot_history_and_temporal_contracts(customer_inputs, scd):
     previous_end = ordered.groupby("CustomerID").EffectiveEndDate.shift()
     assert (ordered.loc[previous_end.notna(), "EffectiveStartDate"] == previous_end.dropna() + pd.Timedelta(days=1)).all()
     assert (customers.EffectiveStartDate <= customers.EffectiveEndDate).all()
+    # No version begins after the customer left, also not through a family member.
+    later = customers.VersionNumber.gt(1) & customers.CustomerEndDate.notna()
+    assert (customers.loc[later, "EffectiveStartDate"] <= customers.loc[later, "CustomerEndDate"]).all()
     adults = people.DOB.map(lambda date: date + pd.DateOffset(years=18))
     assert (adults <= people.CustomerStartDate).all()
     current = customers.loc[customers.IsCurrent].set_index("CustomerID")
@@ -123,7 +126,8 @@ def test_snapshot_history_and_temporal_contracts(customer_inputs, scd):
     # Evaluate membership on every changed boundary, independently of generator
     # grouping logic. Co-residents must share the complete dwelling address.
     for date in customers.EffectiveStartDate.unique():
-        active = customers.loc[(customers.EffectiveStartDate <= date) & (customers.EffectiveEndDate >= date)]
+        still = customers.CustomerEndDate.isna() | (customers.CustomerEndDate >= date)
+        active = customers.loc[(customers.EffectiveStartDate <= date) & (customers.EffectiveEndDate >= date) & still]
         homes = active.groupby("HouseholdKey")
         for col in ["GeographyKey", "HomeAddress", "PostalCode", "Latitude", "Longitude"]:
             assert homes[col].nunique().le(1).all()

@@ -121,8 +121,10 @@ nobody starts a marriage after age 75.
 
 Every version differs from the one before it. scd2.max_versions caps the events
 drawn per person. Events of other family members can take the total above this
-cap. Personal history runs through dataset end even when sales and subscriptions
-stop at churn.
+cap. Personal history stops at CustomerEndDate, like sales and subscriptions: no
+version starts after a customer left, also not when the rest of the family moves
+later. The last version stays current with the details known when they left, so
+household members compare only among those who are still customers on a day.
 
 ## Referral links
 

@@ -37,7 +37,9 @@ def reconcile_household_history(customers: pd.DataFrame, geography: pd.DataFrame
     ``geography`` tells which moves lead abroad; everyone who moves abroad gets
     a new workplace, drawn from ``seed``.
 
-    Personal history continues after purchase churn.
+    History stops at ``CustomerEndDate``: a family member who already left
+    still moves with the family, but gets no new version for it, as no fact can
+    be dated after that day.
     """
     # Worker parquet uses Arrow date32 (Python dates on pandas read), whereas
     # in-process life events use Timestamps. Normalize before interval sorting.
@@ -94,7 +96,7 @@ def _replay_family(rows: list, new_key, country: dict, rng) -> list:
                 # Not a customer yet: the event shapes their first version.
                 start = past[0]["EffectiveStartDate"]
                 history[person] = [dict(row, EffectiveStartDate=start)]
-            elif any(row[c] != past[-1][c] for c in tracked):
+            elif _still_customer(row, date) and any(row[c] != past[-1][c] for c in tracked):
                 past.append(dict(row, EffectiveStartDate=date))
     out = []
     for person, own in history.items():
@@ -103,6 +105,12 @@ def _replay_family(rows: list, new_key, country: dict, rng) -> list:
         own[-1]["EffectiveEndDate"] = open_end[person]
         out.extend(own)
     return out
+
+
+def _still_customer(row, date) -> bool:
+    """True unless the person's CustomerEndDate is before ``date``."""
+    end = row.get("CustomerEndDate")
+    return end is None or pd.isna(end) or date <= end
 
 
 def _apply_to_family(state, person, before, after, date, new_key) -> None:

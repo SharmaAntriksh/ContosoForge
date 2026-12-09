@@ -330,3 +330,12 @@ def test_launcher_python_minimum_matches_project():
         text = (ROOT / "scripts" / script).read_text(encoding="utf-8")
         found = set(re.findall(r'\[version\]\s*\$?\w*\s*=?\s*["\'](\d+\.\d+)["\']', text))
         assert found == {requires}, (script, found)
+
+
+def test_label_workflow_works_for_forks_without_running_their_code():
+    text = (ROOT / ".github" / "workflows" / "sync-issue-labels-to-pr.yml").read_text(encoding="utf-8")
+    assert re.search(r"^on:\s*\n\s+pull_request_target:", text, re.M)
+    # The write token must never meet code from the pull request.
+    assert "actions/checkout" not in text
+    assert "github.event.pull_request.head" not in text
+    assert not re.search(r"\$\{\{[^}]*\}\}", text.split("script: |", 1)[1])

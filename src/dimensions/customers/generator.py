@@ -1802,7 +1802,7 @@ def _generate_parallel(cfg, parquet_dims_folder: Path, n_workers: int):
 # Pipeline entry
 # ---------------------------------------------------------
 # Raise when the generated table changes for the same settings.
-CUSTOMERS_SCHEMA_VERSION = 17  # Existing customers joined before the data begins
+CUSTOMERS_SCHEMA_VERSION = 18  # No customer versions after CustomerEndDate
 
 
 def run_customers(cfg: Dict, parquet_folder: Path):
