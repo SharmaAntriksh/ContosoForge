@@ -839,11 +839,15 @@ def _choose_complainers(customer_keys: np.ndarray, c: _ComplaintsCfg) -> np.ndar
     return np.sort(persons[order[:n_complainers]])
 
 
-def complainer_keep_mask(parquet_dims: Path, cfg: Any) -> Optional[np.ndarray]:
+def complainer_keep(
+    parquet_dims: Path, cfg: Any,
+) -> Optional[Tuple[np.ndarray, np.ndarray]]:
     """Return which CustomerKeys' order lines complaints may need, before sales.
 
-    A boolean array indexed by CustomerKey that covers every version of each
-    person whose draw is below the candidate threshold; None when complaints
+    Two arrays indexed by CustomerKey, for ``ComplaintsAccumulator``: a mask
+    that covers every version of each person whose draw is below the
+    candidate threshold, and each key's draw (inf where there is no
+    customer), so the lowest-draw buyers are kept too. None when complaints
     are off, the customers are missing, or every line has to be kept anyway.
     """
     c = _read_cfg(cfg)
@@ -864,9 +868,15 @@ def complainer_keep_mask(parquet_dims: Path, cfg: Any) -> Optional[np.ndarray]:
     threshold = _candidate_threshold(c.complaint_rate, len(np.unique(persons)))
     if threshold >= 1.0:
         return None
-    mask = np.zeros(int(version_keys.max()) + 1, dtype=bool)
-    mask[version_keys] = _complainer_draw(persons, c.seed) < threshold
-    return mask
+    draws = np.full(int(version_keys.max()) + 1, np.inf, dtype=np.float64)
+    draws[version_keys] = _complainer_draw(persons, c.seed)
+    return draws < threshold, draws
+
+
+def complainer_keep_mask(parquet_dims: Path, cfg: Any) -> Optional[np.ndarray]:
+    """The candidate mask of ``complainer_keep`` alone."""
+    keep = complainer_keep(parquet_dims, cfg)
+    return None if keep is None else keep[0]
 
 
 # ---------------------------------------------------------------------------
@@ -1220,6 +1230,7 @@ def run_complaints_pipeline(
     order_data = accumulator.finalize(
         customers=seen_keys[np.isin(customer_keys, complainers)],
     )
+    accumulator.release()
     if versions is not None:
         order_data["CustomerKey"] = versions.to_person(
             order_data["CustomerKey"].to_numpy(dtype=np.int64),

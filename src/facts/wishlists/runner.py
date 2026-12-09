@@ -762,6 +762,7 @@ def run_wishlist_pipeline(
 
     product_weights = _build_product_weights(products, parquet_dims)
     purchased_pairs = accumulator.finalize()
+    accumulator.release()
     if customer_versions is not None and len(purchased_pairs):
         purchased_pairs = purchased_pairs.assign(
             CustomerKey=customer_versions.to_person(

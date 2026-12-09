@@ -261,6 +261,7 @@ def run_inventory_pipeline(
     t0 = time.time()
 
     demand = accumulator.finalize()
+    accumulator.release()
 
     # If workers already aggregated at warehouse grain, skip the expensive rollup.
     if "WarehouseKey" in demand.columns:

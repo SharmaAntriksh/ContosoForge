@@ -19,10 +19,19 @@ from src.facts.complaints.runner import (
     _choose_complainers,
     _complainer_draw,
     _ComplaintsCfg,
+    complainer_keep,
     complainer_keep_mask,
 )
 from src.facts.inventory.accumulator import InventoryAccumulator
-from src.facts.shared.base_accumulator import narrow_int, rows_to_keep
+from src.defaults import NS_PER_DAY
+from src.facts.budget.accumulator import BudgetAccumulator
+from src.facts.shared.base_accumulator import (
+    days_to_ns,
+    narrow_int,
+    ns_to_days,
+    rows_to_keep,
+    smallest_int,
+)
 from src.facts.wishlists.accumulator import WishlistAccumulator
 from src.facts.wishlists.runner import (
     _build_purchased_map,
@@ -80,6 +89,27 @@ class TestSharedHelpers:
         assert narrow_int(floats).dtype == np.float64
 
 
+class TestCompactTypes:
+    def test_smallest_int(self):
+        assert smallest_int(np.array([1, 100])).dtype == np.int8
+        assert smallest_int(np.array([-1, 300])).dtype == np.int16
+        assert smallest_int(np.array([70_000])).dtype == np.int32
+        assert smallest_int(np.array([2**40])).dtype == np.int64
+        assert smallest_int(np.array([1.5])).dtype == np.float64
+
+    def test_whole_days_round_trip(self):
+        ns = pd.to_datetime(["1999-12-31", "2021-03-01", "2040-01-01"]).values.astype("datetime64[ns]").view(np.int64)
+        days = ns_to_days(ns)
+        assert days.dtype == np.int32
+        assert days_to_ns(days).tolist() == ns.tolist()
+
+    def test_part_days_and_nat_stay_nanoseconds(self):
+        for ns in (np.array([NS_PER_DAY + 1]), np.array([np.iinfo(np.int64).min])):
+            kept = ns_to_days(ns)
+            assert kept.dtype == np.int64
+            assert days_to_ns(kept).tolist() == ns.tolist()
+
+
 class TestComplaintsAccumulatorKeep:
     def test_keeps_only_candidates_but_records_every_customer(self):
         mask = np.zeros(10, dtype=bool)
@@ -119,6 +149,31 @@ class TestComplaintsAccumulatorKeep:
         pd.testing.assert_frame_equal(some, expected)
         assert len(acc.finalize(customers=np.array([77]))) == 0
         assert len(acc.finalize()) == 7
+
+    def test_lines_are_held_compactly_and_given_back_exactly(self):
+        part = _complaint_part([3, 1, 2], start_order=5)
+        part["order_date_ns"] = part["order_date_ns"] + 7 * NS_PER_DAY
+        part["due_date_ns"] = part["due_date_ns"] + 1  # not a whole day
+        acc = ComplaintsAccumulator()
+        acc.add(dict(part))
+        held = acc._parts[0]
+        assert held["customer_key"].dtype == np.int8
+        assert held["order_date_ns"].dtype == np.int32
+        assert held["due_date_ns"].dtype == np.int64
+        df = acc.finalize()
+        assert df["CustomerKey"].dtype == np.int64
+        assert df["OrderNumber"].dtype == np.int64
+        assert df["ChannelKey"].dtype == np.int64
+        order = np.argsort(part["customer_key"], kind="stable")
+        assert df["OrderDate"].values.view(np.int64).tolist() == part["order_date_ns"][order].tolist()
+        assert df["DueDate"].values.view(np.int64).tolist() == part["due_date_ns"][order].tolist()
+
+    def test_release_drops_lines_and_keys(self):
+        acc = ComplaintsAccumulator()
+        acc.add(_complaint_part([1, 2]))
+        acc.release()
+        assert acc._parts == [] and not acc.has_data
+        assert len(acc.customer_keys()) == 0
 
     def test_customer_keys_merge_keeps_every_key(self, monkeypatch):
         monkeypatch.setattr(ComplaintsAccumulator, "_MERGE_KEYS_AT", 3)
@@ -185,6 +240,60 @@ class TestComplainerKeepMask:
 
     def test_none_without_customers(self, tmp_path):
         assert complainer_keep_mask(tmp_path, self._cfg()) is None
+
+    def _held_complainers(self, keep, buyer_chunks, c):
+        acc = ComplaintsAccumulator(*keep)
+        order = 1
+        for chunk in buyer_chunks:
+            acc.add(_complaint_part(chunk, start_order=order))
+            order += len(chunk)
+        chosen = _choose_complainers(acc.customer_keys(), c)
+        held = set(acc.finalize(customers=chosen)["CustomerKey"].tolist())
+        return chosen, held
+
+    def test_few_buyers_still_keep_their_complainers(self, tmp_path):
+        # 1,000 customers, 10 buy, 1% complain: the one complainer's draw is
+        # often far above the threshold, but it is among the lowest seen.
+        _write_customers(tmp_path, 1_000)
+        cfg = self._cfg(rate=0.01)
+        keep = complainer_keep(tmp_path, cfg)
+        assert keep is not None
+        mask, draws = keep
+        assert np.isinf(draws[0]) and not mask[0]  # key 0 is no customer
+        c = _ComplaintsCfg(complaint_rate=0.01, seed=600)
+        rng = np.random.default_rng(1)
+        outside = 0
+        for _ in range(200):
+            buyers = rng.choice(np.arange(1, 1_001), size=10, replace=False)
+            chosen, held = self._held_complainers(keep, [buyers[:4], buyers[4:]], c)
+            outside += int(not mask[chosen].all())
+            assert set(chosen.tolist()) <= held
+        assert outside > 0  # the threshold alone would have lost some
+
+    def test_lowest_draws_kept_whatever_the_chunk_order(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(ComplaintsAccumulator, "_KEEP_LOWEST", 5)
+        _write_customers(tmp_path, 20_000)
+        cfg = self._cfg(rate=0.0001)
+        keep = complainer_keep(tmp_path, cfg)
+        c = _ComplaintsCfg(complaint_rate=0.0001, seed=600)
+        rng = np.random.default_rng(2)
+        buyers = rng.choice(np.arange(1, 20_001), size=40_000 // 4, replace=False)
+        chunks = np.array_split(buyers, 8)
+        for perm in (range(8), range(7, -1, -1), rng.permutation(8)):
+            chosen, held = self._held_complainers(keep, [chunks[i] for i in perm], c)
+            assert set(chosen.tolist()) <= held
+
+    def test_lowest_kept_are_few(self, tmp_path):
+        _write_customers(tmp_path, 20_000)
+        keep = complainer_keep(tmp_path, self._cfg())
+        acc = ComplaintsAccumulator(*keep)
+        keys = np.arange(1, 20_001, dtype=np.int64)
+        for chunk in np.array_split(keys, 10):
+            acc.add(_complaint_part(chunk))
+        held = sum(len(p["customer_key"]) for p in acc._parts)
+        # The threshold keeps about a tenth; the lowest 1,000 seen add only
+        # the few customers that were among them before later chunks came.
+        assert held < int(keep[0][keys].sum()) + 2_000
 
 
 class TestWishlistKeep:
@@ -266,6 +375,19 @@ class TestWishlistMerge:
         acc.add({
             "customer_key": np.array([1]), "product_key": np.array([2]),
             "first_purchase_ns": np.array([3], dtype=np.int64),
+        })
+        assert acc._parts == []
+        # Wishlists still run: they need sales, not participant purchases.
+        assert acc.has_data
+        assert len(acc.finalize()) == 0
+
+    def test_no_data_before_any_sales(self):
+        acc = WishlistAccumulator(keep_customers=np.zeros(5, dtype=bool))
+        acc.add(None)
+        acc.add({
+            "customer_key": np.array([], dtype=np.int64),
+            "product_key": np.array([], dtype=np.int64),
+            "first_purchase_ns": np.array([], dtype=np.int64),
         })
         assert not acc.has_data
 
@@ -406,3 +528,39 @@ class TestInventoryMerge:
             "quantity_sold": np.array([2]), "grain": "warehouse",
         })
         assert len(acc._parts) == 2
+
+
+class TestRelease:
+    def test_every_collector_can_drop_its_parts(self):
+        stock = InventoryAccumulator()
+        stock.add({
+            "product_key": np.array([1]), "location_key": np.array([1]),
+            "year": np.array([2021], dtype=np.int16), "month": np.array([1], dtype=np.int8),
+            "quantity_sold": np.array([2], dtype=np.int32), "grain": "store",
+        })
+        wish = WishlistAccumulator()
+        wish.add({
+            "customer_key": np.array([1]), "product_key": np.array([2]),
+            "first_purchase_ns": np.array([3], dtype=np.int64),
+        })
+        budget = BudgetAccumulator(np.array(["US"]), np.array(["Audio"]))
+        budget.add_sales({
+            "country_id": np.array([0]), "category_id": np.array([0]),
+            "year": np.array([2021]), "month": np.array([1]), "channel_key": np.array([1]),
+            "sales_amount": np.array([10.0]), "sales_qty": np.array([1.0]),
+        })
+        for acc in (stock, wish, budget):
+            assert acc.has_data
+            acc.release()
+            assert not acc.has_data
+
+    def test_wishlist_finalize_single_unsorted_part(self):
+        acc = WishlistAccumulator()
+        acc.add({
+            "customer_key": np.array([2, 1, 2]), "product_key": np.array([5, 7, 5]),
+            "first_purchase_ns": np.array([9, 4, 3], dtype=np.int64),
+        })
+        df = acc.finalize()
+        assert df["CustomerKey"].tolist() == [1, 2]
+        assert df["FirstPurchaseDate"].values.view(np.int64).tolist() == [4, 3]
+        assert df["CustomerKey"].dtype == np.int64

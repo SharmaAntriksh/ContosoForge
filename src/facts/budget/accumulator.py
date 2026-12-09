@@ -99,3 +99,7 @@ class BudgetAccumulator:
     @property
     def has_data(self) -> bool:
         return len(self._sales_parts) > 0
+
+    def release(self) -> None:
+        """Drop the held parts once finalize_sales() has been used."""
+        self._sales_parts = []

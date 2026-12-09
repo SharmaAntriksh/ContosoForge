@@ -27,10 +27,12 @@ class WishlistAccumulator(BaseAccumulator):
         self._keep_customers = keep_customers
         self._pending_rows = 0
         self._merged_rows = 0
+        self._saw_sales = False
 
     def add(self, micro: Optional[Dict[str, np.ndarray]]) -> None:
         if micro is None or len(micro.get(self._validator_key, [])) == 0:
             return
+        self._saw_sales = True
         keep = rows_to_keep(micro["customer_key"], self._keep_customers)
         part = {}
         for name, values in micro.items():
@@ -46,7 +48,17 @@ class WishlistAccumulator(BaseAccumulator):
         if self._pending_rows >= max(self._MERGE_ROWS_AT, self._merged_rows):
             self._merge_parts()
 
-    def _merge_parts(self) -> None:
+    @property
+    def has_data(self) -> bool:
+        """True once any sales arrived, even if no participant bought anything:
+        wishlists do not need purchases, only the conversions do."""
+        return self._saw_sales
+
+    def release(self) -> None:
+        super().release()
+        self._saw_sales = False
+
+    def _merge_parts(self, *, force: bool = False) -> None:
         """Reduce every held part to one row per pair, keeping the earliest date.
 
         Every sales chunk covers every month, so a customer who buys the same
@@ -54,7 +66,7 @@ class WishlistAccumulator(BaseAccumulator):
         does not depend on the order chunks arrive in, so finalize() returns
         exactly what it would have from the separate parts.
         """
-        if len(self._parts) < 2:
+        if len(self._parts) < 2 and not (force and self._parts):
             return
         ck = np.concatenate([p["customer_key"] for p in self._parts])
         pk = np.concatenate([p["product_key"] for p in self._parts])
@@ -80,24 +92,15 @@ class WishlistAccumulator(BaseAccumulator):
                 columns=["CustomerKey", "ProductKey", "FirstPurchaseDate"]
             )
 
-        all_ck = np.concatenate([p["customer_key"] for p in self._parts]).astype(np.int64, copy=False)
-        all_pk = np.concatenate([p["product_key"] for p in self._parts]).astype(np.int64, copy=False)
-        all_purchase_ns = np.concatenate([
-            p["first_purchase_ns"] for p in self._parts
-        ])
-
-        # Dedup required: same (customer, product) pair can appear in
-        # multiple sales chunks when a customer buys the same product
-        # in different months.
-        df = pd.DataFrame({
-            "CustomerKey": all_ck,
-            "ProductKey": all_pk,
-            "FirstPurchaseNs": all_purchase_ns,
+        # The same pair arrives from every chunk in which the customer bought
+        # the product; one sort-and-reduce leaves one row per pair, ordered by
+        # customer then product, with its earliest date.
+        self._merge_parts(force=True)
+        merged = self._parts[0]
+        return pd.DataFrame({
+            "CustomerKey": merged["customer_key"].astype(np.int64),
+            "ProductKey": merged["product_key"].astype(np.int64),
+            "FirstPurchaseDate": merged["first_purchase_ns"].astype(
+                np.int64, copy=False,
+            ).astype("datetime64[ns]"),
         })
-        df = df.groupby(
-            ["CustomerKey", "ProductKey"], as_index=False, sort=True,
-        )["FirstPurchaseNs"].min()
-        df["FirstPurchaseDate"] = df.pop("FirstPurchaseNs").astype(
-            "datetime64[ns]"
-        )
-        return df

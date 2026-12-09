@@ -10,6 +10,8 @@ from typing import Dict, List, Optional
 import numpy as np
 import pandas as pd
 
+from src.defaults import NS_PER_DAY
+
 
 class BaseAccumulator:
     """Collects micro-aggregate dicts posted by sales workers.
@@ -37,6 +39,14 @@ class BaseAccumulator:
     def finalize(self) -> pd.DataFrame:
         raise NotImplementedError
 
+    def release(self) -> None:
+        """Drop the held parts once finalize() has been used.
+
+        The accumulators live until every post-sales step is done, so a step
+        that keeps its parts holds them through the steps that run after it.
+        """
+        self._parts = []
+
 
 _INT32 = np.iinfo(np.int32)
 
@@ -53,6 +63,44 @@ def rows_to_keep(keys: np.ndarray, mask: Optional[np.ndarray]) -> Optional[np.nd
     keep = ~inside
     keep[inside] = mask[keys[inside]]
     return keep
+
+
+def smallest_int(values: np.ndarray) -> np.ndarray:
+    """Store integers in the smallest signed type that holds them all."""
+    values = np.asarray(values)
+    if values.dtype.kind not in "iu":
+        return values
+    if values.size == 0:
+        return values.astype(np.int8)
+    lo, hi = int(values.min()), int(values.max())
+    for dtype in (np.int8, np.int16, np.int32):
+        info = np.iinfo(dtype)
+        if info.min <= lo and hi <= info.max:
+            return values.astype(dtype)
+    return values
+
+
+def ns_to_days(values: np.ndarray) -> np.ndarray:
+    """Store whole-day nanosecond timestamps as int32 day numbers.
+
+    Values that are not whole days (or a NaT) are left as int64 nanoseconds,
+    so ``days_to_ns`` always gives back exactly what was stored.
+    """
+    values = np.asarray(values, dtype=np.int64)
+    if values.size == 0:
+        return values.astype(np.int32)
+    days, rest = np.divmod(values, NS_PER_DAY)
+    if rest.any() or days.min() < _INT32.min or days.max() > _INT32.max:
+        return values
+    return days.astype(np.int32)
+
+
+def days_to_ns(values: np.ndarray) -> np.ndarray:
+    """Undo ``ns_to_days``: int32 day numbers back to int64 nanoseconds."""
+    values = np.asarray(values)
+    if values.dtype == np.int32:
+        return values.astype(np.int64) * NS_PER_DAY
+    return values.astype(np.int64, copy=False)
 
 
 def narrow_int(values: np.ndarray) -> np.ndarray:

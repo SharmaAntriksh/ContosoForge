@@ -353,7 +353,8 @@ def _customer_mask(build, parquet_folder_p, cfg, label):
         info(f"{label}: keeping every customer's sales lines ({exc})")
         return None
     if mask is not None:
-        debug(f"{label}: keeping the sales lines of {int(mask.sum()):,} customer keys")
+        kept = mask[0] if isinstance(mask, tuple) else mask
+        debug(f"{label}: keeping the sales lines of {int(kept.sum()):,} customer keys")
     return mask
 
 
@@ -440,11 +441,10 @@ def _setup_accumulators(cfg, worker_cfg, parquet_folder_p):
     complaints_enabled = _COMPLAINTS_AVAILABLE and bool(getattr(_cc_obj, "enabled", False))
 
     if complaints_enabled:
-        from src.facts.complaints.runner import complainer_keep_mask
+        from src.facts.complaints.runner import complainer_keep
 
-        complaints_acc = ComplaintsAccumulator(
-            keep_customers=_customer_mask(complainer_keep_mask, parquet_folder_p, cfg, "complaints"),
-        )
+        keep = _customer_mask(complainer_keep, parquet_folder_p, cfg, "complaints")
+        complaints_acc = ComplaintsAccumulator(*(keep or ()))
         worker_cfg["complaints_enabled"] = True
         debug("Complaints streaming aggregation: enabled")
     else:

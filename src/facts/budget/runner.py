@@ -52,6 +52,7 @@ def run_budget_pipeline(
 
     # ---- Finalize actuals from accumulated micro-aggregates ----
     actuals_monthly = accumulator.finalize_sales()
+    accumulator.release()
 
     info(f"Budget actuals: {len(actuals_monthly):,} monthly grain rows "
          f"({actuals_monthly['Year'].nunique()} years × "
