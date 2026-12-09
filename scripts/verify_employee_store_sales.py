@@ -36,6 +36,8 @@ if str(PROJECT_ROOT) not in sys.path:
 # ---------------------------------------------------------------------------
 ONLINE_STORE_KEY_BASE = 10_000
 
+from src.defaults import ONLINE_SALES_REP_ROLE  # noqa: E402
+
 
 def _classify_employee_keys(employees: pd.DataFrame):
     """Return (manager_keys, online_keys, store_level_keys) as sets of EmployeeKey.
@@ -171,6 +173,34 @@ def _infer_data_window(folder: Path, sales: Optional[pd.DataFrame]):
                     return smin, smax
                 return cfg_start, cfg_end
     return sales_span if sales_span is not None else (None, None)
+
+
+DEFAULT_PRIMARY_SALES_ROLE = "Sales Associate"
+
+
+def _configured_sales_roles(folder: Path) -> list[str]:
+    """The roles allowed to sell, from the packaged config (not from the data's own flags).
+
+    ``employees.store_assignments.primary_sales_role`` (schema default
+    "Sales Associate") plus the online sales role. Reading the policy from the
+    config keeps the check independent of the generated ``IsSalesperson`` flag,
+    so a wrongly flagged employee cannot pass by flagging itself.
+    """
+    primary = DEFAULT_PRIMARY_SALES_ROLE
+    cfg_path = folder / "config" / "config.yaml"
+    try:
+        import yaml
+    except ImportError:
+        yaml = None
+    if yaml is not None and cfg_path.exists():
+        try:
+            cfg = yaml.safe_load(cfg_path.read_text(encoding="utf-8")) or {}
+            value = ((cfg.get("employees") or {}).get("store_assignments") or {}).get("primary_sales_role")
+        except (yaml.YAMLError, OSError, ValueError, AttributeError):
+            value = None
+        if isinstance(value, str) and value.strip():
+            primary = value.strip()
+    return [primary, ONLINE_SALES_REP_ROLE]
 
 
 # ============================================================================
@@ -947,8 +977,10 @@ def check_sales(
     esa: pd.DataFrame,
     stores: pd.DataFrame,
     employees: pd.DataFrame,
+    salesperson_roles: Optional[list[str]] = None,
 ) -> None:
     cat = "Sales"
+    roles = list(salesperson_roles or [DEFAULT_PRIMARY_SALES_ROLE, ONLINE_SALES_REP_ROLE])
     n = len(sales)
     order_date = _to_dt(sales["OrderDate"])
 
@@ -1005,11 +1037,13 @@ def check_sales(
              bad_qty == 0 and bad_price == 0,
              f"{bad_qty} zero/negative qty, {bad_price} zero/negative price")
 
-    # Employment, role and store operation must agree with the bridge too.
+    # Roles come from the configured policy, never from the data's own flag.
     from src.engine.quality_report import (
-        QualityReport, _as_boolean_mask, _check_salesperson_assignment_integrity,
+        QualityReport, _check_salesperson_assignment_integrity,
     )
-    roles = employees.loc[_as_boolean_mask(employees["IsSalesperson"]), "Title"].unique().tolist()
+    _check_sales_roles(ek, employees, roles, cat)
+
+    # Employment, role and store operation must agree with the bridge too.
     eligibility = QualityReport()
     _check_salesperson_assignment_integrity(
         eligibility, sales, esa, employees=employees, stores=stores, salesperson_roles=roles,
@@ -1031,6 +1065,38 @@ def check_sales(
 
     # --- Post-transfer leakage ---
     _check_post_transfer_leakage(sales, esa, cat)
+
+
+def _check_sales_roles(
+    employee_keys: pd.Series,
+    employees: pd.DataFrame,
+    roles: list[str],
+    cat: str,
+) -> None:
+    """Sellers must hold a configured sales role; IsSalesperson must agree with it.
+
+    Both checks use the configured role list, so a wrong IsSalesperson flag is
+    reported rather than trusted.
+    """
+    from src.engine.quality_report import _as_boolean_mask
+
+    titles = employees.drop_duplicates("EmployeeKey").set_index("EmployeeKey")["Title"]
+    keys = employee_keys.astype(np.int64)
+    seller_titles = keys[keys > 0].map(titles)
+    outside = ~seller_titles.isin(roles)
+    wrong_role = int(outside.sum())
+    _add(cat, "Sellers hold a sales role",
+         wrong_role == 0,
+         f"{wrong_role} sale(s) by an employee whose title is not one of {roles}",
+         "titles: " + ", ".join(sorted(map(str, seller_titles[outside].dropna().unique()))[:10])
+         if wrong_role else "")
+    if "IsSalesperson" in employees.columns:
+        flagged = _as_boolean_mask(employees["IsSalesperson"])
+        in_role = employees["Title"].isin(roles)
+        mismatched = int((flagged != in_role).sum())
+        _add(cat, "IsSalesperson matches the configured sales roles",
+             mismatched == 0,
+             f"{mismatched} employee(s) whose IsSalesperson flag disagrees with {roles}")
 
 
 def _check_sales_esa_match(
@@ -1347,7 +1413,7 @@ def main() -> int:
     print("=" * 60)
     print("SALES ALIGNMENT")
     print("=" * 60)
-    check_sales(sales, esa, stores, employees)
+    check_sales(sales, esa, stores, employees, _configured_sales_roles(folder))
 
     # --- Summary ---
     elapsed = time.perf_counter() - t0

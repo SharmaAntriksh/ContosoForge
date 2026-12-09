@@ -1,71 +1,77 @@
 """Print a JSON config summary for run_generator.ps1.
 
-Usage:  python _print_config_summary.py config.yaml
-Exit 2 if PyYAML is not installed (caller silently skips).
+Usage:  python scripts/helper_print_config_summary.py config.yaml
+
+The values come from the generator's own config loader, so the summary shows
+what a run will use (scale.* row counts, sales.advanced.* tuning, schema
+defaults) rather than reading raw YAML keys that may have moved. CLI flags
+passed to run_generator.ps1 are applied after this summary and are not shown.
+
+Exit 2 if the project's dependencies are not importable (caller silently
+skips); exit 1 if the config does not validate.
 """
 
+from __future__ import annotations
+
+import contextlib
 import json
 import sys
+from pathlib import Path
 
-try:
-    import yaml
-except Exception:
-    sys.exit(2)
-
-if len(sys.argv) < 2:
-    print("Usage: python helper_print_config_summary.py <config.yaml>", file=sys.stderr)
-    sys.exit(1)
-
-path = sys.argv[1]
-with open(path, "r", encoding="utf-8") as f:
-    cfg = yaml.safe_load(f) or {}
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
 
 
-def g(dotpath, default=None):
-    cur = cfg
-    for part in dotpath.split("."):
-        if not isinstance(cur, dict) or part not in cur:
-            return default
-        cur = cur[part]
-    return cur if cur is not None else default
+def summarize(cfg) -> dict:
+    """The fields run_generator.ps1 prints, from a loaded AppConfig."""
+    from src.utils.promotion_rates import campaign_rate_total
+
+    sales = cfg.sales
+    try:
+        promo_per_year = campaign_rate_total(cfg.promotions)
+    except (AttributeError, TypeError, ValueError):
+        promo_per_year = None
+    return {
+        "dates": {"start": str(cfg.defaults.dates.start), "end": str(cfg.defaults.dates.end)},
+        "sales": {
+            "file_format": sales.file_format,
+            "total_rows": sales.total_rows,
+            "chunk_size": sales.chunk_size,
+            "row_group_size": sales.row_group_size,
+            "compression": sales.compression,
+            "workers": sales.workers,
+            "sales_output": sales.sales_output,
+        },
+        "output": {"final_output": str(cfg.defaults.final_output)},
+        "dimensions": {
+            "customers": cfg.customers.total_customers,
+            "stores": cfg.stores.num_stores,
+            "products": cfg.products.num_products,
+        },
+        "promotions_per_year": promo_per_year,
+    }
 
 
-defaults_start = g("defaults.dates.start")
-defaults_end = g("defaults.dates.end")
-sales_start_ov = g("sales.override.dates.start")
-sales_end_ov = g("sales.override.dates.end")
+def main(argv: list[str]) -> int:
+    if len(argv) < 2:
+        print("Usage: python helper_print_config_summary.py <config.yaml>", file=sys.stderr)
+        return 1
+    try:
+        from src.engine.config.config import load_config
+        from src.exceptions import ConfigError
+    except ImportError:
+        return 2
+    # The loader may print warnings (e.g. retired keys); keep stdout pure JSON.
+    with contextlib.redirect_stdout(sys.stderr):
+        try:
+            cfg = load_config(argv[1])
+        except (ConfigError, OSError, ValueError) as exc:
+            print(f"Config summary unavailable: {exc}", file=sys.stderr)
+            return 1
+    print(json.dumps(summarize(cfg), default=str))
+    return 0
 
-eff_start = sales_start_ov or defaults_start
-eff_end = sales_end_ov or defaults_end
 
-# Campaign promotions per year: promotions.annual_rates minus the full-year
-# programmes (mirrors src.utils.promotion_rates.campaign_rate_total). None when
-# the YAML leaves annual_rates to the schema defaults.
-_rates = g("promotions.annual_rates") or {}
-_programmes = set(g("promotions.programmes", ["volume", "new_customer"]) or [])
-_promo_per_year = (
-    round(sum(float(v or 0) for k, v in _rates.items() if k not in _programmes), 2)
-    if isinstance(_rates, dict) and _rates else None
-)
-
-summary = {
-    "dates": {"start": eff_start, "end": eff_end},
-    "sales": {
-        "file_format": g("sales.file_format"),
-        "total_rows": g("sales.total_rows"),
-        "chunk_size": g("sales.chunk_size"),
-        "row_group_size": g("sales.row_group_size"),
-        "compression": g("sales.compression"),
-        "out_folder": g("sales.out_folder"),
-        "parquet_folder": g("sales.parquet_folder"),
-        "delta_output_folder": g("sales.delta_output_folder"),
-    },
-    "dimensions": {
-        "customers": g("customers.total_customers"),
-        "stores": g("stores.num_stores"),
-        "products": g("products.num_products"),
-    },
-    "promotions_per_year": _promo_per_year,
-}
-
-print(json.dumps(summary))
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

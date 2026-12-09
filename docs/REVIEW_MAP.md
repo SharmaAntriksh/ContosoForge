@@ -26,7 +26,7 @@ against the part that owns them instead of following them.
 | ✅ | 11 | [Packaging, Power BI and quality report](#part-11-packaging-power-bi-and-quality-report) | Output | 4,700 |
 | ✅ | 12 | [SQL scripts and database import](#part-12-sql-scripts-and-database-import) | Output | 6,500 |
 | ✅ | 13 | [Web interface](#part-13-web-interface) | Interface | 3,300 |
-| | 14 | [Maintenance, realism and release scripts](#part-14-maintenance-realism-and-release-scripts) | Tooling | 6,500 |
+| ✅ | 14 | [Maintenance, realism and release scripts](#part-14-maintenance-realism-and-release-scripts) | Tooling | 6,500 |
 
 ✅ means the part was reviewed and the agreed fixes are in. Lines are approximate
 and count Python only.
@@ -37,6 +37,8 @@ Found during those reviews and not fixed or checked yet:
 
 - [ ] **Part 3:** with customer history on, a customer can get new versions after `CustomerEndDate`, for example a move a year after leaving. Facts dated by the customer's life now stop at the end date, so these versions are never used.
 - [ ] **Part 12:** run a SQL Server import into a container, where the server sees the files under another path (`-ServerDataPath`). Imports into a local SQL Server work.
+- [ ] **Part 14:** `verify_benchmark_release.py` looks for `release_manifests/current.json` by default, and that file does not exist yet; pass the registry path until one is published.
+- [ ] **Part 14:** the workflow that copies issue labels to a pull request runs on `pull_request`, where a pull request from a fork has a read-only token, so adding the labels fails there.
 
 ## Suggested order
 
@@ -234,7 +236,7 @@ Tools run separately from the generator. A normal generation run does not call t
 - **Hands on:** reports, optimized files and release checks.
 - **Split further:** file optimization; realism experiments; verifiers; benchmarks and release.
 - **Review for:** tools that overwrite data unexpectedly, verifiers that repeat the generator's own assumptions.
-- **Tests:** `test_realism_tools.py`, `test_reference_expectations.py`, `test_verify_employee_store_sales.py`, `test_optimize_parquet_dict.py`, `test_benchmark_release.py`, `test_release_manifest.py`, `test_release_validator.py`
+- **Tests:** `test_realism_tools.py`, `test_reference_expectations.py`, `test_verify_employee_store_sales.py`, `test_maintenance_tools.py`, `test_optimize_parquet_dict.py`, `test_benchmark_release.py`, `test_release_manifest.py`, `test_release_validator.py`
 - **Read first:** [realism results](realism/README.md)
 
 ---

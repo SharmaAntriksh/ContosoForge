@@ -59,7 +59,7 @@ function Get-PythonRunner {
         Search order: venv python > py launcher (targeted, then generic) > bare python.
     #>
     param(
-        [version]$MinVersion = "3.11",
+        [version]$MinVersion = "3.13",
         [string]$VenvPath
     )
 

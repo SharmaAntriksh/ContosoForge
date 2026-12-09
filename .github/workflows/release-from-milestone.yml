@@ -20,31 +20,33 @@ jobs:
           fetch-depth: 0
           fetch-tags: true
 
-      - name: Set tag from milestone title
+      # The milestone title is user-controlled: it reaches the shell only through
+      # an environment variable, and every later step runs only when it is a
+      # release tag (vX.Y.Z), so a milestone with any other name publishes nothing.
+      - name: Set tag from milestone title (vX.Y.Z only)
         id: vars
         shell: bash
+        env:
+          MILESTONE_TITLE: ${{ github.event.milestone.title }}
         run: |
           set -euo pipefail
-          TAG="${{ github.event.milestone.title }}"
-          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
-
-      - name: Validate tag format (vX.Y.Z)
-        shell: bash
-        run: |
-          set -euo pipefail
-          TAG="${{ steps.vars.outputs.tag }}"
-          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "Milestone title '$TAG' doesn't look like a release tag (vX.Y.Z). Skipping."
-            exit 0
+          if [[ "$MILESTONE_TITLE" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "tag=$MILESTONE_TITLE" >> "$GITHUB_OUTPUT"
+            echo "release=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Milestone title doesn't look like a release tag (vX.Y.Z). Skipping the release."
+            echo "release=false" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Compute previous tag (best-effort)
         id: prev
+        if: steps.vars.outputs.release == 'true'
         shell: bash
+        env:
+          TAG: ${{ steps.vars.outputs.tag }}
         run: |
           set -euo pipefail
           git fetch --tags --force
-          TAG="${{ steps.vars.outputs.tag }}"
 
           PREV_TAG=$(git tag --list 'v*' --sort=-v:refname \
             | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' \
@@ -54,12 +56,13 @@ jobs:
           echo "prev_tag=$PREV_TAG" >> "$GITHUB_OUTPUT"
 
       - name: Build milestone sections (issues + merged PRs)
+        if: steps.vars.outputs.release == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.vars.outputs.tag }}
         shell: bash
         run: |
           set -euo pipefail
-          TAG="${{ steps.vars.outputs.tag }}"
 
           cat > MILESTONE.md <<EOF
           ## Milestone (${TAG})
@@ -87,29 +90,31 @@ jobs:
             >> MILESTONE.md || true
 
       - name: Generate PR-based release notes (respects .github/release.yml)
+        if: steps.vars.outputs.release == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.vars.outputs.tag }}
+          PREV: ${{ steps.prev.outputs.prev_tag }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          REPO: ${{ github.repository }}
         shell: bash
         run: |
           set -euo pipefail
-          TAG="${{ steps.vars.outputs.tag }}"
-          PREV="${{ steps.prev.outputs.prev_tag }}"
-          DEFAULT_BRANCH="${{ github.event.repository.default_branch }}"
-
           if [ -n "$PREV" ]; then
-            gh api "repos/${{ github.repository }}/releases/generate-notes" \
+            gh api "repos/${REPO}/releases/generate-notes" \
               -f tag_name="$TAG" \
               -f previous_tag_name="$PREV" \
               -f target_commitish="$DEFAULT_BRANCH" \
               --jq .body > GENERATED_NOTES.md
           else
-            gh api "repos/${{ github.repository }}/releases/generate-notes" \
+            gh api "repos/${REPO}/releases/generate-notes" \
               -f tag_name="$TAG" \
               -f target_commitish="$DEFAULT_BRANCH" \
               --jq .body > GENERATED_NOTES.md
           fi
 
       - name: Combine notes
+        if: steps.vars.outputs.release == 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -118,13 +123,14 @@ jobs:
           cat GENERATED_NOTES.md >> RELEASE.md
 
       - name: Create or update GitHub Release (tag = milestone title)
+        if: steps.vars.outputs.release == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.vars.outputs.tag }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         shell: bash
         run: |
           set -euo pipefail
-          TAG="${{ steps.vars.outputs.tag }}"
-          DEFAULT_BRANCH="${{ github.event.repository.default_branch }}"
 
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release edit "$TAG" \
