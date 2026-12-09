@@ -33,9 +33,7 @@ and count Python only.
 
 ## Still open
 
-Found during those reviews and not fixed or checked yet:
-
-- [ ] **Part 12:** run a SQL Server import into a container. The `SQL Server for Linux import` workflow now does this on GitHub (container folder through `--server-data-path`, ODBC Driver 18 with `--trust-server-certificate`, rows and checks compared afterwards); tick this off once it has passed there. Locally, `-ServerDataPath`, the certificate option and the check script were tested with the local SQL Server and Driver 18.
+Nothing at the moment. The last item, a SQL Server import into a container, is done: the `SQL Server for Linux import` workflow imports into SQL Server 2025 for Linux through the container's folder and passes. It showed that SQL Server 2017, 2019 and 2022 for Linux load accents and symbols garbled, so the importer now asks for SQL Server 2025 there.
 
 ## Suggested order
 
