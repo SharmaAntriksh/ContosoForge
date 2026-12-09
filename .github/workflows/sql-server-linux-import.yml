@@ -1,0 +1,132 @@
+name: SQL Server for Linux import
+
+# Imports a small generated dataset into SQL Server for Linux running in a
+# container, the way a Mac or Linux user would. SQL Server reads the files
+# through the container's own folder (/data/...), given with --server-data-path,
+# and the connection uses ODBC Driver 18 with --trust-server-certificate.
+# Runs when the import code changes, or by hand from the Actions tab.
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "scripts/sql/**"
+      - "scripts/run_sql_server_import.ps1"
+      - "src/tools/sql/**"
+      - "src/engine/packaging/**"
+      - ".github/workflows/sql-server-linux-import.yml"
+  pull_request:
+    paths:
+      - "scripts/sql/**"
+      - "scripts/run_sql_server_import.ps1"
+      - "src/tools/sql/**"
+      - "src/engine/packaging/**"
+      - ".github/workflows/sql-server-linux-import.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sql-server-linux-import-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  import:
+    name: Import into SQL Server for Linux
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      ODBC_DRIVER: "ODBC Driver 18 for SQL Server"
+      DATABASE: ContosoForgeCI
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.13
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: uv.lock
+
+      - name: Install locked package
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install uv
+          uv sync --locked
+
+      - name: Install ODBC Driver 18 for SQL Server
+        run: |
+          if odbcinst -q -d -n "$ODBC_DRIVER" >/dev/null 2>&1; then
+            echo "$ODBC_DRIVER is already installed."
+            exit 0
+          fi
+          if ! ls /etc/apt/sources.list.d | grep -qi microsoft; then
+            version="$(. /etc/os-release && echo "$VERSION_ID")"
+            curl -fsSL -o "$RUNNER_TEMP/packages-microsoft-prod.deb" \
+              "https://packages.microsoft.com/config/ubuntu/${version}/packages-microsoft-prod.deb"
+            sudo dpkg -i "$RUNNER_TEMP/packages-microsoft-prod.deb"
+          fi
+          sudo apt-get update
+          sudo ACCEPT_EULA=Y apt-get install -y msodbcsql18
+
+      - name: Generate a small CSV dataset
+        run: |
+          uv run --locked python main.py --format csv --customers 1000 --sales-rows 20000
+          run_dir="$(find generated_datasets -mindepth 1 -maxdepth 1 -type d)"
+          if [ "$(printf '%s\n' "$run_dir" | wc -l)" -ne 1 ] || [ -z "$run_dir" ]; then
+            echo "Expected one dataset folder, found: $run_dir"
+            exit 1
+          fi
+          echo "RUN_DIR=$run_dir" >> "$GITHUB_ENV"
+          echo "RUN_NAME=$(basename "$run_dir")" >> "$GITHUB_ENV"
+
+      - name: Start SQL Server for Linux
+        run: |
+          password="Cf1#$(openssl rand -hex 16)"
+          echo "::add-mask::$password"
+          echo "SA_PASSWORD=$password" >> "$GITHUB_ENV"
+          export MSSQL_SA_PASSWORD="$password"
+          docker run -d --name mssql \
+            -e ACCEPT_EULA=Y -e MSSQL_PID=Developer -e MSSQL_SA_PASSWORD \
+            -p 1433:1433 \
+            -v "$GITHUB_WORKSPACE/generated_datasets:/data:ro" \
+            mcr.microsoft.com/mssql/server:2022-latest
+
+      - name: Wait until SQL Server accepts connections
+        run: |
+          uv run --locked python - <<'PY'
+          import os, sys, time
+          import pyodbc
+          conn = (
+              f"DRIVER={{{os.environ['ODBC_DRIVER']}}};SERVER=localhost,1433;"
+              f"UID=sa;PWD={{{os.environ['SA_PASSWORD']}}};TrustServerCertificate=yes;"
+          )
+          for attempt in range(60):
+              try:
+                  pyodbc.connect(conn, timeout=5).close()
+                  print("SQL Server is ready.")
+                  sys.exit(0)
+              except pyodbc.Error:
+                  time.sleep(3)
+          sys.exit("SQL Server did not start in time.")
+          PY
+
+      - name: Import through the container's folder
+        run: |
+          SYNDATA_DB_PASSWORD="$SA_PASSWORD" uv run --locked python scripts/sql/run_sql_server_import.py \
+            --server "localhost,1433" --database "$DATABASE" \
+            --run-path "$RUN_DIR" --server-data-path "/data/$RUN_NAME" \
+            --user sa --password-env \
+            --odbc-driver "$ODBC_DRIVER" --trust-server-certificate \
+            --verify
+
+      - name: Check rows and verification results
+        run: |
+          SYNDATA_DB_PASSWORD="$SA_PASSWORD" uv run --locked python scripts/sql/check_sql_server_import.py \
+            --server "localhost,1433" --database "$DATABASE" --run-path "$RUN_DIR" \
+            --user sa --password-env \
+            --odbc-driver "$ODBC_DRIVER" --trust-server-certificate
+
+      - name: Show the SQL Server log
+        if: failure()
+        run: docker logs mssql 2>&1 | tail -n 100

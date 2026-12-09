@@ -144,6 +144,8 @@ On spinning disks, parallel workers cause seek thrashing. Use 2 workers max.
 | `-RestorePKAfterLoad $true` | Restore PKs and FKs from `[admin].[_PK_Backup]` after load (and after CCI apply). Requires `-DropPKBeforeLoad $true`. Cannot be combined with `-DropPK $true`. |
 | `-DropPK $true` | Drop PKs and FKs **after** load (analytics-only end state, smallest DB). Keeps constraints active during the load. |
 | `-ServerDataPath` | The `-RunPath` folder as SQL Server sees it, when it runs in a container or on another machine. See [Which files are loaded](#which-files-are-loaded). |
+| `-OdbcDriver` | ODBC driver to connect with (default `ODBC Driver 17 for SQL Server`), e.g. `ODBC Driver 18 for SQL Server`. |
+| `-TrustServerCertificate` | Accept the server's certificate without checking it. Needed for a SQL Server container with ODBC Driver 18, which encrypts the connection and refuses the container's self-signed certificate. Use it only for a server you trust, such as one on your own computer. In the web wizard: **Trust the server certificate**. |
 | `-LoadWorkers <N>` | Parallel `BULK INSERT` worker count for multi-chunk fact tables (default `4`). Each worker holds its own pyodbc connection. |
 | `-Verify` | Run post-import data integrity checks (executes `verify.RunAll`) |
 | `-IdentifierCase` | `pascal` (default) or `snake`. `pascal` runs the PascalCase scripts packaged with the run. `snake` re-renders the DDL/constraints/views/indexes/load in `lower_snake_case` from the run's config before importing (cosmetic on case-insensitive SQL Server; the CSV data files are never touched). `snake` skips the PascalCase-only verification diagnostics, so it pairs with `-Verify` as a no-op. Runs generated before `config/sql_generation.json` existed re-render from the packaged `config.yaml` and warn if the run used CLI overrides (e.g. `--sales-rows`) at generation. |
@@ -198,12 +200,13 @@ SQL Server opens the files itself. If it runs in a container or on another machi
   -ServerDataPath "/data/<your-run-folder>" `
   -Server "localhost,1433" `
   -Database Sales `
-  -User sa -Password $pwd
+  -User sa -Password $pwd `
+  -OdbcDriver "ODBC Driver 18 for SQL Server" -TrustServerCertificate
 ```
 
-This example fits a container started with `-v "<repo>\generated_datasets:/data"`. Paths you edited in the load scripts are not used; this option replaces them.
+This example fits a container started with `-v "<repo>\generated_datasets:/data"`. `-TrustServerCertificate` is needed with ODBC Driver 18, because the container's certificate is self-signed; Driver 17 does not check it by default. Paths you edited in the load scripts are not used; this option replaces them.
 
-The importer still checks the files under `-RunPath`, while SQL Server loads the ones under `-ServerDataPath`, so both must hold the same files. Copy them unchanged: the CSV files end their lines with a line feed only, and a copy that turns that into Windows line endings cannot be loaded (see Troubleshooting). This was tested with a local SQL Server given a different folder through `-ServerDataPath`; a SQL Server in a container has not been tested yet.
+The importer still checks the files under `-RunPath`, while SQL Server loads the ones under `-ServerDataPath`, so both must hold the same files. Copy them unchanged: the CSV files end their lines with a line feed only, and a copy that turns that into Windows line endings cannot be loaded (see Troubleshooting). The `SQL Server for Linux import` workflow (`.github/workflows/sql-server-linux-import.yml`) tests this on GitHub: it generates a small dataset, starts SQL Server for Linux in a container with the datasets mounted at `/data`, imports with ODBC Driver 18 and `--trust-server-certificate`, and then runs `scripts/sql/check_sql_server_import.py`, which compares every table's rows with its CSV files and fails on any failed verification check. It runs when the import code changes, or by hand from the Actions tab.
 
 If you run the packaged `sql/sqlserver/load` scripts by hand instead, they still hold the original folder's absolute paths.
 

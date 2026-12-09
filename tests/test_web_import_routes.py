@@ -96,8 +96,25 @@ def test_existing_sql_server_request_contract_remains_default(tmp_path: Path) ->
     assert "--server-data-path=/data/my run" in command
     assert "--verify" in command
     assert "--password-env" in command
+    assert "--trust-server-certificate" not in command
     assert "do-not-log-me" not in rendered
     assert env["SYNDATA_DB_PASSWORD"] == "do-not-log-me"
+
+
+def test_trust_server_certificate_is_forwarded(tmp_path: Path) -> None:
+    request = routes.ImportRequest(
+        server="localhost,1433",
+        database="Contoso",
+        dataset="run",
+        trusted=False,
+        user="sa",
+        password="x",
+        trust_server_certificate=True,
+    )
+
+    command, _env = routes._build_import_command(request, tmp_path)
+
+    assert "--trust-server-certificate" in command
 
 
 def test_import_status_exposes_current_activity() -> None:

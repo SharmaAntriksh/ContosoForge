@@ -40,6 +40,7 @@ function SqlImport({ onBack }) {
   const [verify, setVerify] = useState(false);
   const [odbcDriver, setOdbcDriver] = useState("");
   const [serverDataPath, setServerDataPath] = useState("");
+  const [trustServerCertificate, setTrustServerCertificate] = useState(false);
 
   /* PostgreSQL connection settings */
   const [pgHost, setPgHost] = useState("localhost");
@@ -347,6 +348,7 @@ function SqlImport({ onBack }) {
         verify: isPostgres ? pgVerify : verify,
         odbc_driver: isPostgres ? null : (odbcDriver || null),
         server_data_path: isPostgres ? null : (serverDataPath.trim() || null),
+        trust_server_certificate: !isPostgres && trustServerCertificate,
         identifier_case: isPostgres ? pgIdentifierCase : "pascal",
         load_workers: isPostgres ? Number(pgLoadWorkers) : 1,
       }),
@@ -603,6 +605,7 @@ function SqlImport({ onBack }) {
             <input id="sql-server-data-path" value={serverDataPath} onChange={event => setServerDataPath(event.target.value)} placeholder="/data/my-dataset" className="import-input" disabled={isRunning} />
             <small>Only for SQL Server in a container or on another machine. Enter this dataset's folder as the server sees it.</small>
           </div>
+          <ImportCheck id="sql-trust-certificate" checked={trustServerCertificate} onChange={event => setTrustServerCertificate(event.target.checked)} title="Trust the server certificate" help="Needed for a SQL Server container with ODBC Driver 18. Only for a server you trust, such as one on this computer." disabled={isRunning} />
           <ImportCheck id="sql-apply-cci" checked={applyCci} onChange={event => setApplyCci(event.target.checked)} title="Apply columnstore indexes" help="Optimizes large analytical scans; adds roughly 30–60 seconds." disabled={isRunning} />
           <ImportCheck id="sql-drop-pk" checked={dropPk} onChange={event => setDropPk(event.target.checked)} title="Drop primary and foreign keys" help="Reduces storage, but removes relational integrity after loading." disabled={isRunning} />
           <ImportCheck id="sql-verify" describedBy="sql-verify-help" checked={verify} onChange={event => setVerify(event.target.checked)} title="Run the verification scorecard" help="Reports PASS or FAIL for each post-import check." disabled={isRunning} />
@@ -720,6 +723,7 @@ function SqlImport({ onBack }) {
       dropPk ? "Keys removed after load" : "Keys retained",
       verify ? "Verification scorecard" : "Verification skipped",
       ...(serverDataPath.trim() ? [`Server folder: ${serverDataPath.trim()}`] : []),
+      ...(trustServerCertificate ? ["Server certificate trusted"] : []),
     ];
 
   const renderJobOutput = () => (

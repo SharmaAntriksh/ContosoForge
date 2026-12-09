@@ -35,7 +35,7 @@ and count Python only.
 
 Found during those reviews and not fixed or checked yet:
 
-- [ ] **Part 12:** run a SQL Server import into a container. Loading from a different folder given with `-ServerDataPath` works with a local SQL Server (all checks passed, and the rows came from that folder); a SQL Server for Linux in a container has not been tried, because Docker is not installed here.
+- [ ] **Part 12:** run a SQL Server import into a container. The `SQL Server for Linux import` workflow now does this on GitHub (container folder through `--server-data-path`, ODBC Driver 18 with `--trust-server-certificate`, rows and checks compared afterwards); tick this off once it has passed there. Locally, `-ServerDataPath`, the certificate option and the check script were tested with the local SQL Server and Driver 18.
 
 ## Suggested order
 

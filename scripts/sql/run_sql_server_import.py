@@ -28,11 +28,19 @@ def build_connection_string(args) -> str:
     if ";" in driver or "{" in driver or "}" in driver:
         raise ValueError(f"Invalid ODBC driver name (contains illegal characters): {driver}")
 
+    # Driver 18 encrypts by default and rejects a self-signed certificate,
+    # which is what a SQL Server container presents. Trusting it is opt-in.
+    trust = (
+        "TrustServerCertificate=yes;"
+        if getattr(args, "trust_server_certificate", False) else ""
+    )
+
     if args.trusted:
         return (
             f"DRIVER={{{driver}}};"
             f"SERVER={_odbc_brace(args.server)};"
             "Trusted_Connection=yes;"
+            f"{trust}"
         )
 
     if not args.user or not args.user.strip():
@@ -47,6 +55,7 @@ def build_connection_string(args) -> str:
         f"DRIVER={{{driver}}};"
         f"SERVER={_odbc_brace(args.server)};"
         f"UID={_odbc_brace(args.user)};PWD={_odbc_brace(password)};"
+        f"{trust}"
     )
 
 
@@ -92,7 +101,7 @@ def _resolve_run_dir(run_path: str) -> Path:
     return run_dir
 
 
-def main() -> int:
+def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Create SQL Server database and import generated SQL scripts"
     )
@@ -207,6 +216,17 @@ def main() -> int:
     )
 
     parser.add_argument(
+        "--trust-server-certificate",
+        action="store_true",
+        help=(
+            "Accept the server's certificate without checking it. Needed for a "
+            "SQL Server container with ODBC Driver 18, which encrypts by default "
+            "and rejects the container's self-signed certificate. Use only for a "
+            "server you trust, such as one on your own machine."
+        ),
+    )
+
+    parser.add_argument(
         "--load-workers",
         type=int,
         default=4,
@@ -253,7 +273,11 @@ def main() -> int:
             "Used as both the SQL login and the per-DB user."
         ),
     )
+    return parser
 
+
+def main() -> int:
+    parser = build_arg_parser()
     args = parser.parse_args()
     make_output_safe()
 

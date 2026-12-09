@@ -136,6 +136,7 @@ class ImportRequest(BaseModel):
     verify: bool = False
     manage_recovery: bool = True
     odbc_driver: Optional[str] = None
+    trust_server_certificate: bool = False  # for a container's self-signed certificate
     server_data_path: Optional[str] = None  # dataset folder as SQL Server sees it
     provision_tabular_user: bool = False
     tabular_login: Optional[str] = None
@@ -338,6 +339,8 @@ def _build_import_command(
             cmd.extend(["--tabular-login", req.tabular_login])
     if req.odbc_driver:
         cmd.extend(["--odbc-driver", req.odbc_driver])
+    if req.trust_server_certificate:
+        cmd.append("--trust-server-certificate")
     if req.server_data_path:
         cmd.append(f"--server-data-path={req.server_data_path}")
 

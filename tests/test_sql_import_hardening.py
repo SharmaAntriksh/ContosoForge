@@ -102,6 +102,22 @@ class TestBuildConnectionString:
         assert "UID={u;x};" in cs
         assert "PWD={p;y};" in cs
 
+    def test_server_certificate_is_checked_unless_asked(self, cli_module):
+        for trusted in (True, False):
+            cs = cli_module.build_connection_string(_args(trusted=trusted))
+            assert "TrustServerCertificate" not in cs
+            cs = cli_module.build_connection_string(
+                _args(trusted=trusted, trust_server_certificate=True)
+            )
+            assert cs.endswith("TrustServerCertificate=yes;")
+
+    def test_trust_server_certificate_flag_parses(self, cli_module):
+        parser = cli_module.build_arg_parser()
+        base = ["--server", "s", "--database", "d", "--run-path", "r", "--trusted"]
+        assert parser.parse_args(base).trust_server_certificate is False
+        args = parser.parse_args(base + ["--trust-server-certificate"])
+        assert args.trust_server_certificate is True
+
     def test_driver_with_separator_rejected(self, cli_module):
         with pytest.raises(ValueError):
             cli_module.build_connection_string(_args(odbc_driver="Bad;Driver"))
