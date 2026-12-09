@@ -217,12 +217,16 @@ WAREHOUSE_ONLINE_SQFT_RANGE: Tuple[float, float] = (200_000.0, 450_000.0)
 # Warehouse operating targets live at the same grain as InventorySnapshot.
 # Target turnover controls initial stock coverage in the inventory engine;
 # audit score feeds the shrinkage target, which in turn drives emitted shrinkage.
+# Unit turnover a general-merchandise chain reaches with a long tail of slow
+# items. Within a range, warehouses that serve more stores aim higher: they
+# sell more of each item.
 WAREHOUSE_TURNOVER_TARGET_RANGES: Dict[str, Tuple[float, float]] = {
-    "Distribution Center": (5.0, 8.0),
-    "Regional Hub": (6.0, 10.0),
-    "Fulfillment Center": (8.0, 14.0),
+    "Distribution Center": (4.5, 7.5),
+    "Regional Hub": (3.5, 6.0),
+    "Fulfillment Center": (3.5, 6.5),
 }
-WAREHOUSE_TURNOVER_TARGET_DEFAULT: Tuple[float, float] = (5.0, 10.0)
+WAREHOUSE_TURNOVER_TARGET_DEFAULT: Tuple[float, float] = (3.5, 7.0)
+WAREHOUSE_TURNOVER_SIZE_WEIGHT: float = 0.6
 WAREHOUSE_SHRINKAGE_BASE_PCT: Dict[str, float] = {
     "Distribution Center": 0.70,
     "Regional Hub": 0.90,
@@ -1388,6 +1392,49 @@ PRODUCT_PARALLEL_THRESHOLD = 50_000
 # Below this estimated row count, wishlists stay single-process
 WISHLIST_PARALLEL_THRESHOLD = 100_000
 
+# Budget. The first budget year has no earlier actuals; it misses its sales by
+# the miss of the next year's budget (actual / budget), held within this range.
+# Without two whole years to compare, it misses by up to this scale times the
+# +-2% budget jitter, so up to 10%.
+BUDGET_FIRST_YEAR_MISS_RANGE: Tuple[float, float] = (0.6, 1.6)
+BUDGET_ONE_YEAR_MISS_SCALE: float = 5.0
+
+# Complaints. Severity (Low, Medium, High, Critical) and resolution (Replacement,
+# Refund, Discount, Apology, Store Credit) depend on what the complaint is about:
+# a defect or damage is serious and replaced, a billing error refunded, and a
+# late delivery or poor service mostly answered with an apology or a voucher.
+COMPLAINT_SEVERITY_LEVELS = ("Low", "Medium", "High", "Critical")
+COMPLAINT_SEVERITY_BY_TYPE: dict[str, tuple[float, ...]] = {
+    "Product Defect":     (0.15, 0.40, 0.33, 0.12),
+    "Wrong Item":         (0.25, 0.45, 0.25, 0.05),
+    "Late Delivery":      (0.30, 0.45, 0.20, 0.05),
+    "Damaged In Transit": (0.15, 0.40, 0.33, 0.12),
+    "Billing Error":      (0.20, 0.40, 0.28, 0.12),
+    "Missing Parts":      (0.35, 0.45, 0.17, 0.03),
+    "Service":            (0.35, 0.40, 0.20, 0.05),
+}
+COMPLAINT_RESOLUTION_TYPES = ("Replacement", "Refund", "Discount", "Apology", "Store Credit")
+COMPLAINT_RESOLUTION_BY_TYPE: dict[str, tuple[float, ...]] = {
+    "Product Defect":     (0.45, 0.30, 0.05, 0.05, 0.15),
+    "Wrong Item":         (0.55, 0.25, 0.05, 0.05, 0.10),
+    "Late Delivery":      (0.00, 0.15, 0.30, 0.35, 0.20),
+    "Damaged In Transit": (0.50, 0.30, 0.05, 0.03, 0.12),
+    "Billing Error":      (0.00, 0.70, 0.05, 0.15, 0.10),
+    "Missing Parts":      (0.60, 0.10, 0.10, 0.05, 0.15),
+    "Service":            (0.00, 0.05, 0.20, 0.55, 0.20),
+}
+# Serious complaints are answered sooner: days to resolve relative to Medium.
+COMPLAINT_RESPONSE_SCALE_BY_SEVERITY = (1.3, 1.0, 0.8, 0.5)
+# Where people complain. Buyers in a store or kiosk often go back to the store;
+# others write or call, and rarely walk into a store about an online order.
+COMPLAINT_CHANNELS = ("Email", "Phone", "In-Store", "Website", "Chat")
+COMPLAINT_CHANNEL_PROBS_PHYSICAL = (0.20, 0.20, 0.40, 0.10, 0.10)
+COMPLAINT_CHANNEL_PROBS_REMOTE = (0.35, 0.20, 0.05, 0.20, 0.20)
+COMPLAINT_CHANNEL_PROBS_GENERAL = (0.30, 0.25, 0.15, 0.15, 0.15)
+# Complaints not resolved within the usual time take this many times
+# max_response_days at most.
+COMPLAINT_SLOW_RESOLUTION_FACTOR = 6
+
 # Parallel chunking for secondary facts (complaints, wishlists, inventory). As
 # with customer chunking above, the chunk COUNT must depend only on the data, not
 # on the host CPU / worker count, so the per-chunk RNG streams — and therefore the
@@ -1459,6 +1506,16 @@ def _validate_probability_arrays() -> None:
         "SALES_BASKET_PROBS": SALES_BASKET_PROBS,
         "SALES_HOLIDAY_BASKET_PROBS": SALES_HOLIDAY_BASKET_PROBS,
     }
+    for name, table in (
+        ("COMPLAINT_SEVERITY_BY_TYPE", COMPLAINT_SEVERITY_BY_TYPE),
+        ("COMPLAINT_RESOLUTION_BY_TYPE", COMPLAINT_RESOLUTION_BY_TYPE),
+    ):
+        for key, row in table.items():
+            _PROB_ARRAYS[f"{name}[{key!r}]"] = np.asarray(row, dtype=np.float64)
+    for name in ("PHYSICAL", "REMOTE", "GENERAL"):
+        _PROB_ARRAYS[f"COMPLAINT_CHANNEL_PROBS_{name}"] = np.asarray(
+            globals()[f"COMPLAINT_CHANNEL_PROBS_{name}"], dtype=np.float64,
+        )
     for name, arr in _PROB_ARRAYS.items():
         total = float(arr.sum())
         if abs(total - 1.0) > 1e-6:

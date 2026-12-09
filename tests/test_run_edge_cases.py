@@ -59,7 +59,8 @@ def test_tiny_run_with_every_table_finishes(generate, file_format, rows, return_
 
 
 @pytest.mark.parametrize("file_format", ["parquet", "csv", "deltaparquet"])
-def test_large_run_too_short_to_stock_anything_has_an_inventory_table(generate, monkeypatch, file_format):
+def test_run_too_short_to_stock_anything_has_an_inventory_table(generate, monkeypatch, file_format):
+    # The parallel path, with every chunk returning no rows.
     monkeypatch.setattr(inventory_runner, "_PARALLEL_THRESHOLD", 1)
     monkeypatch.setattr(inventory_runner, "cpu_count", lambda: 4)
 
@@ -67,9 +68,14 @@ def test_large_run_too_short_to_stock_anything_has_an_inventory_table(generate, 
         cfg["sales"]["file_format"] = file_format
         cfg["sales"]["advanced"]["workers"] = 2
         cfg["inventory"]["enabled"] = True
+        # Stock points open only after sales in 12 of 12 months. In the first
+        # two months at most two are observed, and the ten or eleven months
+        # before the data count as certain sales only when a stock point
+        # expects about 20 units a month or more, far above this small run.
+        cfg["inventory"].setdefault("stocking", {})["activation_demand_months"] = 12
         cfg["defaults"]["dates"] = {"start": "2023-01-01", "end": "2023-02-28"}
 
-    facts = generate(change, total_rows=2_000, customers=200) / "facts"
+    facts = generate(change, total_rows=200, customers=50) / "facts"
     found = [p for p in facts.rglob("*") if p.stem.startswith("inventory_snapshot")]
     assert found
     if file_format == "parquet":
@@ -119,3 +125,44 @@ def test_loyalty_promotions_need_a_tier_on_the_order_date(generate):
     sales = sales[sales["PromotionKey"].isin(loyalty)].merge(customers[["CustomerKey", "LoyaltyTierKey"]])
     assert len(sales) > 100
     assert (sales["LoyaltyTierKey"] > 0).all()
+
+
+def test_parallel_wishlists_use_the_customer_version_of_their_date(generate, monkeypatch):
+    from src.facts.wishlists import runner as wishlist_runner
+
+    monkeypatch.setattr(wishlist_runner, "WISHLIST_PARALLEL_THRESHOLD", 1)
+    monkeypatch.setattr(wishlist_runner, "cpu_count", lambda: 4)
+    calls = []
+    run_parallel = wishlist_runner._run_parallel
+
+    def spy(**kwargs):
+        calls.append(1)
+        return run_parallel(**kwargs)
+
+    monkeypatch.setattr(wishlist_runner, "_run_parallel", spy)
+
+    def change(cfg):
+        cfg["sales"]["advanced"]["workers"] = 2
+        cfg["wishlists"]["enabled"] = True
+        cfg["customers"]["scd2"]["enabled"] = True
+
+    folder = generate(change, total_rows=4_000, customers=300)
+    dims = {p.stem.lower(): p for p in (folder / "dimensions").rglob("*.parquet")}
+    customers = pd.read_parquet(dims["customers"])
+    assert customers["CustomerID"].duplicated().any(), "no customer history to test"
+    wishlists = next(p for p in (folder / "facts").rglob("*.parquet") if "wishlist" in p.stem.lower())
+    rows = pd.read_parquet(wishlists).merge(
+        customers[["CustomerKey", "CustomerID", "EffectiveStartDate", "EffectiveEndDate"]],
+        on="CustomerKey", how="left",
+    )
+    assert rows["CustomerID"].notna().all()
+    added = pd.to_datetime(rows["AddedDate"])
+    assert calls, "the parallel path did not run"
+    # Each row carries the version valid on its date (the first one before it).
+    later = added > pd.to_datetime(rows["EffectiveEndDate"])
+    first_start = customers.groupby("CustomerID")["EffectiveStartDate"].min()
+    first = rows["EffectiveStartDate"].eq(rows["CustomerID"].map(first_start))
+    earlier = (added < pd.to_datetime(rows["EffectiveStartDate"])) & ~first
+    assert not later.any(), rows[later].head()
+    assert not earlier.any(), rows[earlier].head()
+    assert (~first).any(), "no row uses a later customer version"

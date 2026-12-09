@@ -8,7 +8,6 @@ Memory footprint: ~few hundred KB (dense arrays sized to max key).
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Optional
 
 import numpy as np
 import pandas as pd
@@ -26,17 +25,10 @@ def build_budget_lookups(parquet_dims: Path) -> dict:
         budget_channel_keys:      int16[] (distinct ChannelKey values)
     """
     # ---- Store -> Geography -> Country ----
-    import pyarrow.parquet as pq
-    _store_cols = ["StoreKey", "GeographyKey"]
-    try:
-        _store_schema = set(pq.read_schema(str(parquet_dims / "stores.parquet")).names)
-    except (OSError, ValueError):
-        _store_schema = set(pd.read_parquet(parquet_dims / "stores.parquet", columns=[]).columns)
-    if "IsCurrent" in _store_schema:
-        _store_cols.append("IsCurrent")
-    stores = pd.read_parquet(parquet_dims / "stores.parquet", columns=_store_cols)
-    if "IsCurrent" in stores.columns:
-        stores = stores[stores["IsCurrent"] == 1].drop(columns=["IsCurrent"])
+    # Every version of a store and product: sales use the version valid on
+    # the order date, and an old version must count under its own country
+    # and category, not the first one.
+    stores = pd.read_parquet(parquet_dims / "stores.parquet", columns=["StoreKey", "GeographyKey"])
 
     geo = pd.read_parquet(parquet_dims / "geography.parquet",
                           columns=["GeographyKey", "Country", "ISOCode"])
@@ -56,17 +48,7 @@ def build_budget_lookups(parquet_dims: Path) -> dict:
     store_to_country[_sg_sk] = _sg_cid
 
     # ---- Product -> Subcategory -> Category ----
-    _prod_cols = ["ProductKey", "SubcategoryKey"]
-    try:
-        import pyarrow.parquet as pq
-        _prod_schema = set(pq.read_schema(str(parquet_dims / "products.parquet")).names)
-    except (OSError, ValueError):
-        _prod_schema = set()
-    if "IsCurrent" in _prod_schema:
-        _prod_cols.append("IsCurrent")
-    products = pd.read_parquet(parquet_dims / "products.parquet", columns=_prod_cols)
-    if "IsCurrent" in products.columns:
-        products = products[products["IsCurrent"] == 1].drop(columns=["IsCurrent"])
+    products = pd.read_parquet(parquet_dims / "products.parquet", columns=["ProductKey", "SubcategoryKey"])
     subcat = pd.read_parquet(parquet_dims / "product_subcategory.parquet",
                              columns=["SubcategoryKey", "CategoryKey"])
     cat = pd.read_parquet(parquet_dims / "product_category.parquet",

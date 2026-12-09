@@ -483,7 +483,7 @@ class InventoryOrderOutcomesConfig(_Base):
 class InventoryStockingConfig(_Base):
     # Pairs whose trailing 12-month demand averages under this many units a
     # month are stocked at one hub per product and pool. 0 disables pooling.
-    pool_below_units_per_month: float = Field(1.0, ge=0.0)
+    pool_below_units_per_month: float = Field(3.0, ge=0.0)
     pool_scope: Literal["continent", "country", "product"] = "continent"
     # A stock point opens once it has had demand in this many of the trailing 12 months.
     activation_demand_months: int = Field(3, ge=1, le=12)

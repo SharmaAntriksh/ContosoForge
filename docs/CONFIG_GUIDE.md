@@ -204,7 +204,7 @@ Customer wishlist fact table. Generates product wishlists linked to customers.
 | `wishlists.participation_rate` | Fraction of customers who have wishlists. Participants are sampled independently of future purchases. | `0.35` |
 | `wishlists.avg_items` | Mean wishlist items per participating customer (Poisson lambda). Actual counts vary randomly, and customers from before the data have fewer items, because only those added during the data are listed. | `3.5` |
 | `wishlists.max_items` | Hard cap on wishlist items per customer. | `20` |
-| `wishlists.pre_browse_days` | How many days before a customer's start date they can begin wishlisting products. Simulates browsing before first purchase. Wishlists never start before the data. | `90` |
+| `wishlists.pre_browse_days` | The most days an item that the customer later bought can sit on the wishlist before the purchase. Wishlists start no earlier than the customer's start date and the first day of the data. | `90` |
 | `wishlists.affinity_strength` | Probability that the next wishlist item comes from the same subcategory as a previous item. Higher values create more focused wishlists. | `0.6` |
 | `wishlists.conversion_rate` | Target fraction of wishlist rows with a same-customer/product purchase on or after `AddedDate`. Converted rows are anchored to a stable purchase date. | `0.50` |
 | `wishlists.seed` | Random seed for wishlist generation. | `500` |
@@ -221,12 +221,12 @@ Customer complaint fact table. Generates complaint/resolution records.
 | `complaints.complaint_rate` | Fraction of customers who file at least one complaint. | `0.03` |
 | `complaints.repeat_complaint_rate` | Fraction of complainers who file more than one complaint. | `0.15` |
 | `complaints.max_complaints` | Maximum complaints per customer. | `5` |
-| `complaints.resolution_rate` | Fraction of complaints that reach a resolution. Remaining complaints stay open or get escalated. | `0.85` |
-| `complaints.escalation_rate` | Fraction of unresolved complaints that get escalated to management. The rest remain in "Open" status. | `0.10` |
+| `complaints.resolution_rate` | Fraction of complaints answered within `max_response_days`. The others take up to a few times as long. A complaint is open, or escalated, only while its answer still lies after the last day of the data, so only recent complaints are open. | `0.85` |
+| `complaints.escalation_rate` | Fraction of the slow complaints that get escalated to management. Still unanswered at the end of the data, they show as "Escalated"; the other unanswered ones as "Open". | `0.10` |
 | `complaints.min_days_after_anchor` | Minimum lag after the causal event. Product/fulfillment issues use delivery date; billing issues use order date. | `0` |
 | `complaints.max_days_after_anchor` | Maximum lag after the same type-specific causal event. | `30` |
-| `complaints.avg_response_days` | Mean days to resolve a complaint (exponential distribution). | `5` |
-| `complaints.max_response_days` | Hard cap on resolution time in days. | `30` |
+| `complaints.avg_response_days` | Mean days to answer a quick Medium complaint (exponential distribution, at most `max_response_days`). Low complaints take 1.3 times as long, High 0.8 times and Critical half. | `5` |
+| `complaints.max_response_days` | Days within which the quick complaints (`resolution_rate`) are answered. | `30` |
 | `complaints.seed` | Random seed for complaint generation. | `600` |
 
 ---
@@ -384,6 +384,14 @@ Exchange rate dimension: currency pairs and rate simulation.
 ## Budget
 
 Budget fact tables: yearly and monthly budget forecasts by country and category.
+Each budget year starts from the actual sales of the year before. The first year
+of the data has none, so its budget is its own sales divided by how far the
+next year's budget missed in the same country and category: it misses its
+actuals about as much as a later budget does. When the first or second year
+of the data is not a whole year, or the data has only one year, the sales of
+part of a year cannot be compared with a budget for all of it; the first
+budget then misses its actuals by up to 10%. Sales of every product version
+count under that version's own category.
 
 | Key | Description | Example |
 |-----|-------------|---------|
@@ -415,7 +423,7 @@ Inventory snapshot fact table: periodic stock levels by product and store.
 | Key | Description | Example |
 |-----|-------------|---------|
 | `inventory.shrinkage.enabled` | Enable inventory shrinkage (theft, damage, spoilage). Reduces on-hand quantities by a small percentage each period. | `true` |
-| `inventory.shrinkage.rate` | Annual shrinkage rate as a fraction of on-hand stock, spread evenly over the months. Each warehouse's own `TargetShrinkageRatePct` takes precedence; this rate applies only where a warehouse has none. Fragile products shrink 2.5 times as fast. | `0.02` |
+| `inventory.shrinkage.rate` | Annual shrinkage rate as a fraction of on-hand stock, spread evenly over the months. Each warehouse's own `TargetShrinkageRatePct` takes precedence; this rate applies only where a warehouse has none. Fragile products shrink 2.5 times as fast. A fraction of a unit is lost as a whole unit with that chance, so small stock points lose their share too. | `0.02` |
 
 ### Replenishment
 
@@ -432,9 +440,9 @@ Each month a stock point forecasts demand from the months it has already seen, o
 | `inventory.lead_time` | `fractional` uses `LeadTimeDays` exactly (an order can arrive one month or the next); `whole_months` rounds it. | `fractional` |
 | `inventory.order_outcomes` | Share of orders arriving on time and one month late; the rest are missed. `on_time + late` must not exceed 1. | `{ on_time: 0.90, late: 0.08 }` |
 | `inventory.seasonality` | `shared` plans with the same seasonality table Sales uses; `none` ignores seasonality. | `shared` |
-| `inventory.stocking.pool_below_units_per_month` | Product-warehouse pairs selling less than this (trailing 12 months, reviewed every January) are stocked at one hub warehouse per product and pool instead of locally. `0` stocks every pair locally. | `1.0` |
+| `inventory.stocking.pool_below_units_per_month` | Product-warehouse pairs selling less than this (trailing 12 months, reviewed every January) are stocked at one hub warehouse per product and pool instead of locally. `0` stocks every pair locally. | `3.0` |
 | `inventory.stocking.pool_scope` | Pool for slow pairs: `continent` (hub = the continent's largest warehouse), `country`, or `product` (one hub across all physical warehouses). The online warehouse is always its own pool. | `continent` |
-| `inventory.stocking.activation_demand_months` | A stock point opens once it has demand in this many of the last 12 months. | `3` |
+| `inventory.stocking.activation_demand_months` | A stock point opens once it has demand in this many of the last 12 months. In the first year, the months before the data count with the sales the settings lead to expect, so stock points of products that sell open in the first month. | `3` |
 | `inventory.publish_policy_columns` | Add `QuantityOrdered`, `ShortageQuantity`, `ReorderPointQuantity` and `OrderUpToQuantity` to InventorySnapshot (and to the SQL scripts and Power BI project). | `true` |
 
 

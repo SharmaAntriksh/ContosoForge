@@ -254,7 +254,10 @@ previous `QuantityOnHand` + `QuantityReceived` − `ShrinkageQuantity` −
 `QuantitySold` + `ShortageQuantity` = `QuantityOnHand`
 
 with a previous balance of 0 in the activation month. Shrinkage keeps the legacy
-rule (warehouse rate, fragile items × 2.5); the prototype omitted it.
+rule (warehouse rate, fragile items × 2.5); the prototype omitted it. The
+fraction of a unit left over each month is lost as a whole unit with that
+chance (a hashed draw per stock point and month), so small stock points shrink
+at the rate too.
 
 ### 12. Quarterly grain
 
@@ -313,7 +316,7 @@ inventory:
     lead_time: fractional                                            # fractional | whole_months
     order_outcomes: { on_time: 0.90, late: 0.08 }                    # remainder missed
     seasonality: shared                                              # shared | none
-    stocking: { pool_below_units_per_month: 1.0, pool_scope: continent, activation_demand_months: 3 }
+    stocking: { pool_below_units_per_month: 3.0, pool_scope: continent, activation_demand_months: 3 }
     publish_policy_columns: true
 ```
 

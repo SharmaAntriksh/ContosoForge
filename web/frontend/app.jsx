@@ -867,7 +867,7 @@ function App() {
                 <F label="Max items"><N value={cfg.wlMaxItems} onChange={v => s("wlMaxItems", v)} min={1} step={1} /></F>
               </R3>
               <R3>
-                <F label="Pre-browse days" help="Days before purchase a product can be wishlisted."><N value={cfg.wlPreBrowseDays} onChange={v => s("wlPreBrowseDays", v)} min={1} step={10} /></F>
+                <F label="Pre-browse days" help="Most days an item that is later bought sits on the wishlist before the purchase. Lists start no earlier than the customer."><N value={cfg.wlPreBrowseDays} onChange={v => s("wlPreBrowseDays", v)} min={1} step={10} /></F>
                 <F label="Affinity strength" help="How strongly wishlists follow purchase history."><N value={cfg.wlAffinityStrength} onChange={v => s("wlAffinityStrength", v)} min={0} max={1} step={0.05} /></F>
                 <F label="Conversion rate" help="Fraction of wishlist items eventually purchased."><N value={cfg.wlConversionRate} onChange={v => s("wlConversionRate", v)} min={0} max={1} step={0.05} /></F>
               </R3>
@@ -885,13 +885,13 @@ function App() {
                 <F label="Max complaints"><N value={cfg.ccMaxComplaints} onChange={v => s("ccMaxComplaints", v)} min={1} step={1} /></F>
               </R3>
               <R3>
-                <F label="Resolution rate" help="Fraction of complaints that get resolved."><N value={cfg.ccResolutionRate} onChange={v => s("ccResolutionRate", v)} min={0} max={1} step={0.05} /></F>
-                <F label="Escalation rate" help="Fraction of complaints that get escalated."><N value={cfg.ccEscalationRate} onChange={v => s("ccEscalationRate", v)} min={0} max={1} step={0.05} /></F>
+                <F label="Resolution rate" help="Fraction of complaints answered within the max response days; the others take a few times as long. Only recent complaints are still open at the end of the data."><N value={cfg.ccResolutionRate} onChange={v => s("ccResolutionRate", v)} min={0} max={1} step={0.05} /></F>
+                <F label="Escalation rate" help="Fraction of the slow complaints that get escalated. Still unanswered at the end of the data, they show as Escalated."><N value={cfg.ccEscalationRate} onChange={v => s("ccEscalationRate", v)} min={0} max={1} step={0.05} /></F>
                 <F label="Seed"><N value={cfg.ccSeed} onChange={v => s("ccSeed", v)} min={0} step={1} /></F>
               </R3>
               <R3>
-                <F label="Avg response days"><N value={cfg.ccAvgResponseDays} onChange={v => s("ccAvgResponseDays", v)} min={1} step={1} /></F>
-                <F label="Max response days"><N value={cfg.ccMaxResponseDays} onChange={v => s("ccMaxResponseDays", v)} min={1} step={1} /></F>
+                <F label="Avg response days" help="Average days to answer a Medium complaint answered quickly; serious ones are answered sooner."><N value={cfg.ccAvgResponseDays} onChange={v => s("ccAvgResponseDays", v)} min={1} step={1} /></F>
+                <F label="Max response days" help="Days within which the quick complaints are answered."><N value={cfg.ccMaxResponseDays} onChange={v => s("ccMaxResponseDays", v)} min={1} step={1} /></F>
                 <F label=" " />
               </R3>
             </>}

@@ -266,15 +266,14 @@ def generate_wishlist_items(
 
             # --- Conversion: pick from actual purchases ---
             if has_purch and _conv_rolls[pos] < conversion_rate:
-                # Added this long before the purchase. Purchases whose item would
-                # have been added before the window are left out, not squeezed
-                # into its first days.
-                lead_ns = int(_date_rands[pos] * (int(pre_browse_days) + 1)) * NS_PER_DAY
+                # Added up to pre_browse_days before the purchase, but never
+                # before the window opens: a purchase soon after the account
+                # opened gets a shorter lead, spread over the days available.
                 avail = [
                     (product_idx, purchase_ns)
                     for product_idx, purchase_ns in purch_list
                     if product_idx not in chosen_set
-                    and purchase_ns - lead_ns >= int(earliest_ns[i])
+                    and purchase_ns >= int(earliest_ns[i])
                 ]
                 if avail:
                     r = float(_misc[_mi])
@@ -282,6 +281,11 @@ def generate_wishlist_items(
                     product_idx, purchase_ns = avail[
                         min(int(r * len(avail)), len(avail) - 1)
                     ]
+                    room_days = min(
+                        int(pre_browse_days),
+                        (purchase_ns - int(earliest_ns[i])) // NS_PER_DAY,
+                    )
+                    lead_ns = int(_date_rands[pos] * (room_days + 1)) * NS_PER_DAY
                     out_date_ns[pos] = min(int(latest_ns[i]), purchase_ns - lead_ns)
                     out_prod_idx[pos] = product_idx
                     chosen_set.add(product_idx)

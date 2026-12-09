@@ -29,6 +29,16 @@ is then independent per product, so the parallel path partitions by product and
 reproduces the single-process output exactly. Random draws are
 ``hash_u01(salt, stock point, absolute month)``.
 
+Product versions (product SCD2): stock is held per product family, so it
+carries over when a new version starts. Each row carries the ProductKey of the
+version valid on its SnapshotDate.
+
+Opening stock: during the first year of the data, months without history count
+with the demand the settings lead to expect, so stock points open in the first
+month instead of after ``activation_demand_months`` months of sales. This
+counts only products that have already sold somewhere. Which product-warehouse
+pairs exist is, as for the first routing, taken from the whole horizon.
+
 Causality: every decision for month t uses demand up to t only. Opening stock
 at activation arrives as a receipt, so each row satisfies
 previous QuantityOnHand + QuantityReceived - ShrinkageQuantity - QuantitySold
@@ -67,6 +77,8 @@ REVIEW_WINDOW = 12          # trailing months for activation, ABC ranking and po
 ABC_SHARES = (0.20, 0.50)   # cumulative family shares: top 20% A, next 30% B, rest C
 SALT_OUTCOME = 0x1A7E
 SALT_ARRIVAL = 0x2B8F
+SALT_SHRINK = 0x3C90
+VERSION_STRIDE = 100_000    # composite key: family * stride + absolute month
 
 BASE_COLUMNS: Tuple[str, ...] = (
     "ProductKey", "WarehouseKey", "SnapshotDate",
@@ -277,6 +289,76 @@ def _range_factor(cfg: Any, parquet_dims: Path, shopping: Any) -> np.ndarray:
     return np.where(planned, 1.0, factor)
 
 
+def _warehouse_share(cfg: Any, parquet_dims: Path, shopping: Any) -> pd.DataFrame:
+    """Share of the chain's sales of each subcategory [warehouse, subcategory
+    position] that each warehouse can expect from the settings.
+
+    Where the customers live and how sales chooses a store for them (nearby and
+    larger stores, the online stores everywhere) decide it, and what each store
+    carries: for a replacement such as a television people go to a store that
+    has it, other shopping stays in the usual store, which spreads its sales
+    over its range. Falls back to the share of stores.
+    """
+    from src.facts.sales.prep.dimension_loaders import store_weights
+    from src.facts.sales.prep.shopping import build_store_choice, build_store_ranges
+
+    n_sub = int(np.asarray(shopping.subcat_keys).size)
+
+    stores = _read(
+        parquet_dims / "stores.parquet",
+        ["StoreKey", "StoreType", "RevenueClass", "GeographyKey", "WarehouseKey"],
+    )
+    if stores.empty or "WarehouseKey" not in stores.columns:
+        return pd.DataFrame(dtype=np.float64)
+    by_store = stores.groupby("WarehouseKey").size() / len(stores)
+    by_store = pd.DataFrame(np.repeat(by_store.to_numpy()[:, None], n_sub, axis=1), index=by_store.index)
+    geography = _read(parquet_dims / "geography.parquet", ["GeographyKey", "Country", "Latitude", "Longitude"])
+    customers = _read(parquet_dims / "customers.parquet", ["GeographyKey", "IsCurrent"])
+    if geography.empty or customers.empty or "GeographyKey" not in stores.columns:
+        return by_store
+    if "IsCurrent" in customers.columns:
+        customers = customers[customers["IsCurrent"].fillna(1).astype(np.int64) == 1]
+    keys = stores["StoreKey"].to_numpy(np.int64)
+    weight_cfg = getattr(getattr(cfg, "sales", None), "store_demand_weight", None)
+    choice = build_store_choice(
+        geography, keys,
+        dict(zip(keys.tolist(), stores["GeographyKey"].astype(np.int64).tolist())),
+        dict(zip(keys.tolist(), stores["StoreType"].astype(str).tolist()))
+        if "StoreType" in stores.columns else None,
+        store_weights(stores, weight_cfg) if weight_cfg else None,
+    )
+    home = choice["store_home_weight"]
+    geo = customers["GeographyKey"].dropna().astype(np.int64).to_numpy()
+    geo = geo[(geo >= 0) & (geo < home.shape[0])]
+    people = np.bincount(geo, minlength=home.shape[0]).astype(np.float64)
+    lives = people > 0
+    home, people = home[lives], people[lives]
+    home_share = home / np.maximum(home.sum(axis=1, keepdims=True), 1e-300)
+    visits = people @ home_share                               # [store]
+    if visits.sum() <= 0:
+        return by_store
+
+    carries = np.ones((keys.size, n_sub), dtype=bool)
+    assortment = getattr(getattr(cfg, "stores", None), "assortment", None)
+    if assortment is not None and assortment.enabled and "StoreType" in stores.columns:
+        carries = build_store_ranges(
+            keys, stores["StoreType"].astype(str).to_numpy(), shopping,
+            assortment.coverage, assortment.seed,
+        )[keys]
+    c = carries.astype(np.float64)
+    demand = np.bincount(shopping.product_subcat_pos, weights=shopping.product_base_weight, minlength=n_sub)
+    planned = np.asarray(shopping.subcat_cycle_months) > 0
+    usual = np.where(planned, 0.0, demand)
+    served = np.maximum(c @ usual, 1e-12)
+    store_sub = (visits / served)[:, None] * c                 # ordinary shopping
+    # Replacements: people go to the stores near them that carry the item.
+    reach = home[:, :, None] * c[None, :, :]                   # [city, store, subcategory]
+    reach = reach / np.maximum(reach.sum(axis=1, keepdims=True), 1e-300)
+    store_sub[:, planned] = np.einsum("g,gsj->sj", people, reach[:, :, planned])
+    store_sub = store_sub / np.maximum(store_sub.sum(axis=0, keepdims=True), 1e-300)
+    return pd.DataFrame(store_sub, index=stores["WarehouseKey"].to_numpy()).groupby(level=0).sum()
+
+
 def _expected_units(
     cfg: Any, parquet_dims: Path, prof: pd.DataFrame, fam_of_pk: pd.Series, n_months: int,
 ) -> pd.Series:
@@ -284,6 +366,14 @@ def _expected_units(
 
     Sales draws from one version per product, so each family counts once.
     """
+    return _family_demand(cfg, parquet_dims, prof, fam_of_pk, n_months)[0]
+
+
+def _family_demand(
+    cfg: Any, parquet_dims: Path, prof: pd.DataFrame, fam_of_pk: pd.Series, n_months: int,
+) -> Tuple[pd.Series, pd.Series, Any]:
+    """Expected units per month of each family, the subcategory position of
+    each family, and the product shopping tables."""
     from src.facts.sales.prep.shopping import build_product_shopping
     from src.facts.sales.sales_logic.globals import State
     from src.facts.sales.sales_models.quantity_model import expected_units
@@ -328,7 +418,11 @@ def _expected_units(
         *_companies(getattr(State, "models_cfg", None), parquet_dims),
     )
     lines = float(rows) * weight / max(float(weight.sum()), 1e-12)
-    return pd.Series(lines * per_line / max(n_months, 1), index=family)
+    return (
+        pd.Series(lines * per_line / max(n_months, 1), index=family),
+        pd.Series(np.asarray(shopping.product_subcat_pos, dtype=np.int64), index=family),
+        shopping,
+    )
 
 
 def _warehouse_pools(wh: pd.DataFrame, geo: pd.DataFrame, scope: str) -> Tuple[Dict[int, int], Dict[int, int]]:
@@ -370,6 +464,13 @@ def build_inputs(demand: pd.DataFrame, parquet_dims: Path, cfg: Any, params: Dem
     causal: the value at month t uses demand up to t.
     """
     parquet_dims = Path(parquet_dims)
+    versions = _product_versions(parquet_dims)
+    if versions is not None:
+        # Stock is held per family, under the key of its current version.
+        rep = pd.Series(versions["family_rep"], index=versions["key"])
+        demand = demand.assign(
+            ProductKey=demand["ProductKey"].map(rep).fillna(demand["ProductKey"]).astype(np.int64),
+        )
     ym = demand["Year"].astype(np.int64) * 12 + demand["Month"].astype(np.int64) - 1
     m0, m1 = int(ym.min()), int(ym.max())
     abs_month = np.arange(m0, m1 + 1, dtype=np.int64)
@@ -410,16 +511,16 @@ def build_inputs(demand: pd.DataFrame, parquet_dims: Path, cfg: Any, params: Dem
     pair_fam = pd.Series(pk).map(fam_of_pk).fillna(pd.Series(pk)).astype(np.int64).to_numpy()
 
     # Popularity prior: expected units of the family x warehouse share.
-    fam_units = _expected_units(cfg, parquet_dims, prof, fam_of_pk, T)  # units/month, chain-wide
+    fam_units, fam_subcat, shopping = _family_demand(cfg, parquet_dims, prof, fam_of_pk, T)
     all_fams = np.union1d(fam_units.index.to_numpy(np.int64), np.unique(pair_fam))
     fam_prior = fam_units.reindex(all_fams).fillna(0.0).to_numpy(np.float64)
 
-    stores = _read(parquet_dims / "stores.parquet", ["StoreKey", "WarehouseKey"])
-    if not stores.empty and "WarehouseKey" in stores.columns:
-        wh_share = stores.groupby("WarehouseKey").size() / len(stores)
-    else:
-        wh_share = pd.Series(dtype=np.float64)
-    pair_wh_share = pd.Series(wk).map(wh_share).fillna(0.0).to_numpy(np.float64)
+    wh_share = _warehouse_share(cfg, parquet_dims, shopping)
+    pair_sub = pd.Series(pair_fam).map(fam_subcat[~fam_subcat.index.duplicated()]).fillna(-1).to_numpy(np.int64)
+    wh_row = wh_share.index.get_indexer(wk)
+    ok = (wh_row >= 0) & (pair_sub >= 0) & (pair_sub < wh_share.shape[1])
+    pair_wh_share = np.zeros(wk.size, dtype=np.float64)
+    pair_wh_share[ok] = wh_share.to_numpy()[wh_row[ok], pair_sub[ok]]
     fam_index = pd.Index(all_fams)
     pair_fam_idx = fam_index.get_indexer(pair_fam)
     prior = fam_prior[pair_fam_idx] * pair_wh_share
@@ -509,7 +610,59 @@ def build_inputs(demand: pd.DataFrame, parquet_dims: Path, cfg: Any, params: Dem
         "pool": pair_pool, "abc": abc, "route": route,
         "pooled_disp": pooled_disp, "season": season,
         "shrink_rate_wk": shrink_rate_wk,
+        "versions": versions,
     }
+
+
+def _product_versions(parquet_dims: Path) -> Optional[Dict[str, np.ndarray]]:
+    """Versions of each product family, or None when every family has one.
+
+    ``family_rep`` is the key stock is held under: the current version, or the
+    latest one. ``comp`` (sorted) is family_rep * VERSION_STRIDE + the first
+    absolute month whose first day the version covers; ``comp_key`` its key.
+    """
+    products = _read(
+        parquet_dims / "products.parquet",
+        ["ProductKey", "ProductID", "EffectiveStartDate", "IsCurrent"],
+    )
+    if products.empty or not {"ProductID", "EffectiveStartDate"} <= set(products.columns):
+        return None
+    products = products.drop_duplicates("ProductKey")
+    if not products["ProductID"].duplicated().any():
+        return None
+    key = products["ProductKey"].to_numpy(np.int64)
+    family = pd.to_numeric(products["ProductID"], errors="coerce").fillna(-1).to_numpy(np.int64)
+    start = pd.to_datetime(products["EffectiveStartDate"], errors="coerce")
+    first_month = (start.dt.year * 12 + start.dt.month - 1 + (start.dt.day > 1)).fillna(0)
+    first_month = first_month.to_numpy(np.int64)
+    current = (
+        products["IsCurrent"].fillna(0).astype(np.int64).to_numpy() == 1
+        if "IsCurrent" in products.columns else np.zeros(key.size, dtype=bool)
+    )
+    # Representative: the current version, else the one that starts last.
+    order = np.lexsort((key, first_month, current, family))
+    last = np.append(family[order][1:] != family[order][:-1], True)
+    rep_of_family = pd.Series(key[order][last], index=family[order][last])
+    family_rep = rep_of_family.reindex(family).to_numpy(np.int64)
+    comp = family_rep * VERSION_STRIDE + first_month
+    by = np.lexsort((key, comp))
+    return {
+        "key": key, "family_rep": family_rep,
+        "comp": comp[by], "comp_key": key[by],
+    }
+
+
+def _version_keys(versions: Dict[str, np.ndarray], rep: np.ndarray, abs_month: np.ndarray) -> np.ndarray:
+    """Key of the version valid on the first day of each month; the family's
+    first version before it starts."""
+    comp, comp_key = versions["comp"], versions["comp_key"]
+    rep = np.asarray(rep, dtype=np.int64)
+    at = np.searchsorted(comp, rep * VERSION_STRIDE + np.asarray(abs_month, dtype=np.int64), side="right") - 1
+    first = np.searchsorted(comp, rep * VERSION_STRIDE, side="left")
+    own = (at >= 0) & (comp[np.maximum(at, 0)] // VERSION_STRIDE == rep)
+    pick = np.where(own, at, first)
+    found = (pick < comp.size) & (comp[np.minimum(pick, comp.size - 1)] // VERSION_STRIDE == rep)
+    return np.where(found, comp_key[np.minimum(pick, comp.size - 1)], rep)
 
 
 _PAIR_KEYS = ("pk", "wk", "D", "first", "prior", "lead_days", "case", "fragile",
@@ -632,7 +785,6 @@ def simulate(inputs: Dict[str, Any], params: DemandDrivenParams) -> Tuple[pd.Dat
     on_hand = np.zeros(n_sp, dtype=np.int64)
     on_order = np.zeros(n_sp, dtype=np.int64)
     arrivals = np.zeros((n_sp, T + int(base_offset.max()) + 3), dtype=np.int64)
-    carry = np.zeros(n_sp)
     active = np.zeros(n_sp, dtype=bool)
 
     out_shape = (n_sp, T)
@@ -651,6 +803,9 @@ def simulate(inputs: Dict[str, Any], params: DemandDrivenParams) -> Tuple[pd.Dat
 
     salt_out = _salt(SALT_OUTCOME, params.seed)
     salt_arr = _salt(SALT_ARRIVAL, params.seed)
+    salt_shrink = _salt(SALT_SHRINK, params.seed)
+    # First month in which the product sold anywhere.
+    family_first = pd.Series(first).groupby(pk).transform("min").to_numpy(np.int64)
     SPD = np.zeros((n_sp, T))
     window_count = np.zeros((n_sp, T), dtype=np.int64)
 
@@ -709,15 +864,23 @@ def simulate(inputs: Dict[str, Any], params: DemandDrivenParams) -> Tuple[pd.Dat
                         on_hand[i] = 0
                         on_order[i] = 0
                         arrivals[i, t:] = 0
-                        carry[i] = 0.0
                         active[i] = False
 
-        # Activation: demand in enough of the trailing 12 months (this one included).
+        # Activation: demand in enough of the trailing 12 months (this one
+        # included). In the first year, the months before the data count with
+        # the chance of a sale that the expected demand gives.
         observed = first <= t
-        newly = exists[:, r] & ~active & (window_count[:, t] >= params.activation_months)
+        early = t < REVIEW_WINDOW - 1
+        counted = observed | (early & (family_first <= t))
+        demand_months = window_count[:, t].astype(np.float64)
+        if early:
+            v = (routed >= 0) & counted
+            expected = np.bincount(routed[v], weights=prior[v], minlength=n_sp)
+            demand_months = demand_months + (REVIEW_WINDOW - 1 - t) * (1.0 - np.exp(-expected))
+        newly = exists[:, r] & ~active & (demand_months >= params.activation_months - 1e-9)
         opening = np.zeros(n_sp, dtype=np.int64)
         if newly.any():
-            mu0, disp0 = sp_aggregates(t, routed, observed)
+            mu0, disp0 = sp_aggregates(t, routed, counted)
             S0 = levels(mu0, disp0, int(cal[t]), sp_class[:, r])
             opening = np.where(newly, np.maximum(S0 - (on_hand + transfer_in + on_order), 0), 0)
             active |= newly
@@ -726,10 +889,12 @@ def simulate(inputs: Dict[str, Any], params: DemandDrivenParams) -> Tuple[pd.Dat
         on_hand += rec
         on_order = np.maximum(on_order - arrivals[:, t] * active, 0)
 
-        # Shrinkage (annual rate spread over months), then sales.
-        carry += on_hand * monthly_shrink * active
-        shrink = np.minimum(np.floor(carry).astype(np.int64), on_hand)
-        carry -= shrink
+        # Shrinkage (annual rate spread over months), rounded up or down at
+        # random so the expected units are lost also where they are fractional.
+        lost = on_hand * monthly_shrink * active
+        whole = np.floor(lost)
+        extra_unit = hash_u01(salt_shrink, sp_key, np.full(n_sp, abs_month[t])) < (lost - whole)
+        shrink = np.minimum(whole.astype(np.int64) + extra_unit, on_hand)
         on_hand -= shrink
         sold = np.rint(SPD[:, t]).astype(np.int64) * active
         short = np.maximum(sold - on_hand, 0)
@@ -775,7 +940,7 @@ def simulate(inputs: Dict[str, Any], params: DemandDrivenParams) -> Tuple[pd.Dat
         mu_pair = np.where(observed, np.maximum(w * fc + (1 - w) * prior, 0.0), prior)
 
         # Policy for the order placed at the end of month t.
-        mu_sp, disp_sp = sp_aggregates(t, routed, observed)
+        mu_sp, disp_sp = sp_aggregates(t, routed, counted)
         next_cal = int(cal[t]) % 12 + 1
         S = levels(mu_sp, disp_sp, next_cal, sp_class[:, r])
         rop = np.maximum(S - np.ceil(mu_sp * sp_season[:, next_cal]).astype(np.int64), 0)
@@ -831,6 +996,12 @@ def simulate(inputs: Dict[str, Any], params: DemandDrivenParams) -> Tuple[pd.Dat
     })
     if params.grain == "quarterly":
         df = aggregate_quarterly(df)
+    if inputs.get("versions") is not None:
+        snap = pd.to_datetime(df["SnapshotDate"])
+        df["ProductKey"] = _version_keys(
+            inputs["versions"], df["ProductKey"].to_numpy(np.int64),
+            (snap.dt.year * 12 + snap.dt.month - 1).to_numpy(np.int64),
+        ).astype(np.int32)
     df = df.sort_values(["ProductKey", "WarehouseKey", "SnapshotDate"], kind="stable").reset_index(drop=True)
     return df[list(snapshot_columns(params.publish_policy_columns))], diag
 

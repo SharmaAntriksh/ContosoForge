@@ -173,10 +173,8 @@ def test_cross_fact_temporal_contracts(temporal_contract_run):
         how="left",
         validate="many_to_one",
     )
-    browse_start = wishlist_lifecycle["CustomerStartDate"] - pd.to_timedelta(
-        cfg["wishlists"]["pre_browse_days"], unit="D",
-    )
-    assert (wishlist_lifecycle["AddedDate"] >= browse_start).all()
+    # A wishlist belongs to an account: nothing is added before it opens.
+    assert (wishlist_lifecycle["AddedDate"] >= wishlist_lifecycle["CustomerStartDate"]).all()
     assert (wishlist_lifecycle["AddedDate"] <= global_end).all()
     products = pd.read_parquet(
         _find_one(roots, "products.parquet"),

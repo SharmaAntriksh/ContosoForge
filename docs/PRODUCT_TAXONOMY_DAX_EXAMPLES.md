@@ -612,8 +612,8 @@ RETURN DIVIDE ( SUM ( Inventory[QuantitySold] ), [Average Units On Hand] ) * DIV
 ```
 
 Compare `[Unit Turnover (annualised)]` with `Warehouse[TargetInventoryTurnover]`
-per warehouse; at seed 42 the median warehouse turns 3.5 times a year against a
-target of 7.9. Financial turnover at cost:
+per warehouse; at seed 42 the median warehouse turns 4.2 times a year against a
+target of 5.3. Financial turnover at cost:
 
 ```DAX
 Inventory Value = SUMX ( Inventory, Inventory[QuantityOnHand] * RELATED ( Products[UnitCost] ) )

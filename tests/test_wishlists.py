@@ -654,7 +654,7 @@ class TestResolveSCD2Prices:
         assert resolved.tolist() == [1, 2]
 
 
-def test_wishlist_windows_do_not_open_before_the_data():
+def test_wishlist_windows_open_on_the_customer_start_date():
     from src.facts.wishlists.runner import _compute_customer_windows
     start, end = pd.Timestamp("2021-01-01"), pd.Timestamp("2022-12-31")
     customers = pd.DataFrame({
@@ -662,8 +662,8 @@ def test_wishlist_windows_do_not_open_before_the_data():
         "CustomerStartDate": pd.to_datetime(["2017-05-01", "2021-02-01", "2021-09-01"]),
         "CustomerEndDate": pd.NaT,
     })
-    _, earliest, latest, share = _compute_customer_windows(customers, start, end, 90)
-    expected = pd.to_datetime(["2021-01-01", "2021-01-01", "2021-06-03"])
+    _, earliest, latest, share = _compute_customer_windows(customers, start, end)
+    expected = pd.to_datetime(["2021-01-01", "2021-02-01", "2021-09-01"])
     assert pd.to_datetime(earliest).tolist() == expected.tolist()
     assert (pd.to_datetime(latest) == end).all()
-    assert 0.3 < share[0] < 0.4 and 0.9 < share[1] < 1.0 and share[2] == 1.0
+    assert 0.3 < share[0] < 0.4 and share[1] == 1.0 and share[2] == 1.0

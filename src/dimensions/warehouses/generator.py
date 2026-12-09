@@ -23,7 +23,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Dict, List, Tuple
+from typing import Dict, List, Optional, Tuple
 
 import numpy as np
 import pandas as pd
@@ -40,6 +40,7 @@ from src.defaults import (
     WAREHOUSE_SQFT_BASE,
     WAREHOUSE_SQFT_PER_STORE,
     WAREHOUSE_TURNOVER_TARGET_DEFAULT,
+    WAREHOUSE_TURNOVER_SIZE_WEIGHT,
     WAREHOUSE_TURNOVER_TARGET_RANGES,
     WAREHOUSE_TYPES,
     WAREHOUSE_TYPES_P,
@@ -64,10 +65,19 @@ def _rep_geo_key(geo_series: pd.Series) -> int:
 def _add_operating_targets(
     warehouses: pd.DataFrame,
     rng: np.random.Generator,
+    stores_served: Optional[np.ndarray] = None,
 ) -> pd.DataFrame:
-    """Add inventory targets at the warehouse grain where they are consumed."""
+    """Add inventory targets at the warehouse grain where they are consumed.
+
+    A warehouse that serves more stores sells more of each item and aims for a
+    higher turnover within the range of its type.
+    """
     out = warehouses.copy()
     warehouse_type = out["WarehouseType"].astype(str)
+    if stores_served is None:
+        size = np.full(len(out), 0.5)
+    else:
+        size = pd.Series(np.asarray(stores_served, dtype=np.float64)).rank(pct=True).to_numpy()
     turnover = np.zeros(len(out), dtype=np.float64)
     for value in warehouse_type.unique():
         mask = warehouse_type.eq(value).to_numpy()
@@ -75,7 +85,11 @@ def _add_operating_targets(
             value,
             WAREHOUSE_TURNOVER_TARGET_DEFAULT,
         )
-        turnover[mask] = rng.uniform(low, high, int(mask.sum()))
+        position = (
+            WAREHOUSE_TURNOVER_SIZE_WEIGHT * size[mask]
+            + (1.0 - WAREHOUSE_TURNOVER_SIZE_WEIGHT) * rng.uniform(0.0, 1.0, int(mask.sum()))
+        )
+        turnover[mask] = low + (high - low) * position
 
     # Higher audit scores imply stronger controls and therefore lower target
     # shrinkage. This target is consumed by the inventory engine rather than
@@ -453,7 +467,12 @@ def generate_warehouse_table(
         else:
             _seen_names[nm] = 1
 
-    warehouses_df = _add_operating_targets(pd.DataFrame(all_rows), rng)
+    # The online FC ships every online order: rank it in the middle.
+    served = np.array([
+        len(plan.store_keys) for plan in plans
+    ] + [np.nan], dtype=np.float64)
+    served[-1] = np.nanmedian(served[:-1]) if len(plans) else 1.0
+    warehouses_df = _add_operating_targets(pd.DataFrame(all_rows), rng, served)
     n_physical = len(warehouses_df) - 1
     info(
         f"Warehouses: {n_physical} physical + 1 online = "

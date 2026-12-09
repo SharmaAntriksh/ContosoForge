@@ -31,7 +31,7 @@ if TYPE_CHECKING:
 # (which writes + stamps the version) and the check below.
 # v6: no warehouse for a handful of stores, size follows them, country follows the
 # city, and small countries that join a warehouse do not move it.
-WAREHOUSES_SCHEMA_VERSION = 6
+WAREHOUSES_SCHEMA_VERSION = 7
 
 
 def build_warehouse_version_cfg(cfg: AppConfig, stores_df: pd.DataFrame) -> dict:

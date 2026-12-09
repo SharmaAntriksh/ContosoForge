@@ -166,6 +166,9 @@ def _wishlist_worker_task(args: Tuple) -> Dict[str, Any]:
     else:
         out_price = prod_prices[out_prod_idx]
 
+    customer_versions = product_data.get("customer_versions")
+    if customer_versions is not None:
+        out_ckey = customer_versions.version_on(out_ckey, out_date_ns)
     out_dates_dt = out_date_ns.view("datetime64[ns]").astype("datetime64[ms]")
 
     # --- Write chunk parquet ---

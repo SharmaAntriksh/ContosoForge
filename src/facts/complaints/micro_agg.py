@@ -17,7 +17,7 @@ from src.facts.shared.micro_agg_helpers import (
 def micro_aggregate_complaints(detail_table: pa.Table) -> Optional[Dict[str, np.ndarray]]:
     """Extract unique order-line identities plus their causal date anchors.
 
-    Returns a compact dict of three arrays, or None if required columns
+    Returns a compact dict of arrays, or None if required columns
     are missing.
     """
     if not validate_required_columns(
@@ -29,6 +29,7 @@ def micro_aggregate_complaints(detail_table: pa.Table) -> Optional[Dict[str, np.
     ):
         return None
 
+    names = set(detail_table.column_names)
     ck = extract_column(detail_table, "CustomerKey", np.int64)
     so = extract_column(detail_table, "OrderNumber", np.int64)
     ln = extract_column(detail_table, "OrderLineNumber", np.int64)
@@ -40,11 +41,22 @@ def micro_aggregate_complaints(detail_table: pa.Table) -> Optional[Dict[str, np.
         detail_table.column("DeliveryDate").to_numpy(zero_copy_only=False)
         .astype("datetime64[ns]").view(np.int64)
     )
+    # The promised date tells a late delivery from one on time, and the
+    # channel where people would complain.
+    due_ns = (
+        detail_table.column("DueDate").to_numpy(zero_copy_only=False)
+        .astype("datetime64[ns]").view(np.int64)
+        if "DueDate" in names else delivery_ns
+    )
+    channel = (
+        extract_column(detail_table, "ChannelKey", np.int64)
+        if "ChannelKey" in names else np.zeros(len(ck), dtype=np.int64)
+    )
 
     return deduplicate_tuples(
-        [ck, so, ln, order_ns, delivery_ns],
+        [ck, so, ln, order_ns, delivery_ns, due_ns, channel],
         [
             "customer_key", "sales_order_number", "line_number",
-            "order_date_ns", "delivery_date_ns",
+            "order_date_ns", "delivery_date_ns", "due_date_ns", "channel_key",
         ],
     )

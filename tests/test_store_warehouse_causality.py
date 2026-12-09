@@ -103,7 +103,7 @@ def test_warehouse_targets_are_explicit_and_audit_drives_shrinkage() -> None:
     })
     enriched = _add_operating_targets(warehouses, np.random.default_rng(31))
 
-    assert enriched["TargetInventoryTurnover"].between(5.0, 8.0).all()
+    assert enriched["TargetInventoryTurnover"].between(4.5, 7.5).all()
     assert enriched["LastAuditScore"].between(65, 100).all()
     assert enriched["TargetShrinkageRatePct"].ge(0).all()
     assert enriched["LastAuditScore"].rank().corr(
@@ -144,3 +144,13 @@ def test_all_active_powerbi_models_publish_store_warehouse_contract() -> None:
             assert column in text
     for path in inventory_files:
         assert "ShrinkageQuantity" in path.read_text(encoding="utf-8")
+
+
+def test_warehouses_serving_more_stores_aim_for_higher_turnover() -> None:
+    n = 400
+    warehouses = pd.DataFrame({"WarehouseType": ["Regional Hub"] * n})
+    served = np.arange(n, dtype=np.float64) % 25 + 1
+    enriched = _add_operating_targets(warehouses, np.random.default_rng(5), served)
+    turnover = enriched["TargetInventoryTurnover"]
+    assert turnover.between(3.5, 6.0).all()
+    assert turnover.corr(pd.Series(served)) > 0.5

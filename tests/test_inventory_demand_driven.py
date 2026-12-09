@@ -592,3 +592,108 @@ def test_power_bi_declares_policy_columns_only_when_published(tmp_path, file_for
             if file_format == "csv":
                 assert f'{{"{col}", Int64.Type}}' in text
         assert text.index("\tcolumn OrderUpToQuantity") < text.index("\tpartition Inventory = m")
+
+
+# ----------------------------------------------------------------------
+# Product versions, opening stock, shrinkage and warehouse shares
+# ----------------------------------------------------------------------
+
+def _versioned_dims(cells, tmp_path):
+    """A copy of the fixture dims in which product b is a new version of product a,
+    valid from 15 March 2022."""
+    dims = tmp_path / "dims"
+    shutil.copytree(cells["_dims"], dims)
+    demand = _synthetic_demand(dims)
+    a, b = (int(k) for k in demand.ProductKey.unique()[:2])
+    products = pd.read_parquet(dims / "products.parquet")
+    family = int(products.loc[products.ProductKey == a, "ProductID"].iloc[0])
+    products.loc[products.ProductKey == b, "ProductID"] = family
+    products.loc[products.ProductKey == a, ["EffectiveStartDate", "IsCurrent"]] = [pd.Timestamp("2020-01-01").date(), False]
+    products.loc[products.ProductKey == b, ["EffectiveStartDate", "IsCurrent"]] = [pd.Timestamp("2022-03-15").date(), True]
+    products.to_parquet(dims / "products.parquet", index=False)
+    prof = pd.read_parquet(dims / "product_profile.parquet")
+    prof.loc[prof.ProductKey == b, "ProductID"] = family
+    prof.to_parquet(dims / "product_profile.parquet", index=False)
+    return dims, demand, a, b
+
+
+def test_stock_carries_over_to_the_next_product_version(cells, tmp_path):
+    dims, demand, a, b = _versioned_dims(cells, tmp_path)
+    params = _params()
+    inv, _ = simulate(build_inputs(demand, dims, _CFG, params), params)
+    family = inv[inv.ProductKey.isin([a, b])]
+    assert set(family.ProductKey) == {a, b}
+    # One stock point per warehouse, published under the version valid that month.
+    assert not family.duplicated(["WarehouseKey", "SnapshotDate"]).any()
+    date = pd.to_datetime(family.SnapshotDate)
+    assert (family.ProductKey[date < "2022-04-01"] == a).all()
+    assert (family.ProductKey[date >= "2022-04-01"] == b).all()
+    # The balance runs on across the change of version.
+    prev = _with_previous_balance(family.assign(ProductKey=b), 1)
+    lhs = prev + family.QuantityReceived - family.ShrinkageQuantity - family.QuantitySold + family.ShortageQuantity
+    assert (lhs == family.QuantityOnHand).all()
+
+
+def test_stock_opens_in_the_first_month_when_sales_are_expected(cells):
+    dims = cells["_dims"]
+    demand = _synthetic_demand(dims)
+    params = _params(pool_below=0.0)
+    busy = SimpleNamespace(sales=SimpleNamespace(total_rows=40_000_000))
+    early, _ = simulate(build_inputs(demand, dims, busy, params), params)
+    unknown = SimpleNamespace(sales=SimpleNamespace(total_rows=0))
+    late, _ = simulate(build_inputs(demand, dims, unknown, params), params)
+    assert pd.to_datetime(early.SnapshotDate).min() == pd.Timestamp("2021-01-01")
+    # Without expected sales a stock point waits for months with sales.
+    assert pd.to_datetime(late.SnapshotDate).min() >= pd.Timestamp("2021-03-01")
+    # A product that first sells later gets no stock before its first sale.
+    newcomer = demand.ProductKey.unique()[0]
+    moved = demand.copy()
+    moved.loc[moved.ProductKey == newcomer, "Year"] += 1
+    moved = moved[moved.Year <= 2023]
+    later, _ = simulate(build_inputs(moved, dims, busy, params), params)
+    first = pd.to_datetime(later.loc[later.ProductKey == newcomer, "SnapshotDate"]).min()
+    assert first >= pd.Timestamp("2022-01-01")
+
+
+def test_shrinkage_loses_the_expected_units(cells, tmp_path):
+    """Small stock points lose fractions of a unit a month; the total still matches the rate."""
+    dims = tmp_path / "dims"
+    shutil.copytree(cells["_dims"], dims)
+    wh = pd.read_parquet(dims / "warehouses.parquet")
+    wh["TargetShrinkageRatePct"] = 3.0
+    wh.to_parquet(dims / "warehouses.parquet", index=False)
+    prof = pd.read_parquet(dims / "product_profile.parquet")
+    prof["IsFragile"] = 0
+    prof.to_parquet(dims / "product_profile.parquet", index=False)
+    params = _params()
+    inv, _ = simulate(build_inputs(_synthetic_demand(dims), dims, _CFG, params), params)
+    before = _with_previous_balance(inv, 1) + inv.QuantityReceived
+    expected = before.sum() * 0.03 / 12.0
+    assert inv.ShrinkageQuantity.sum() == pytest.approx(expected, rel=0.1)
+    # Most stock points hold too little to lose a whole unit every month.
+    assert (before * 0.03 / 12.0 < 1.0).mean() > 0.5
+
+
+def test_online_warehouse_expects_its_customers(tmp_path):
+    """Expected sales follow where people shop, not the number of stores."""
+    from src.defaults import ONLINE_WAREHOUSE_KEY
+    from src.facts.inventory.demand_driven import _warehouse_share
+
+    pd.DataFrame({
+        "StoreKey": [1, 2, 3, 4], "StoreType": ["Supermarket", "Supermarket", "Supermarket", "Online"],
+        "RevenueClass": "B", "GeographyKey": [1, 1, 2, 1], "WarehouseKey": [1, 1, 2, ONLINE_WAREHOUSE_KEY],
+    }).to_parquet(tmp_path / "stores.parquet")
+    pd.DataFrame({
+        "GeographyKey": [1, 2, 3], "Country": ["France", "France", "Peru"],
+        "Latitude": [48.9, 43.3, -12.0], "Longitude": [2.3, 5.4, -77.0],
+    }).to_parquet(tmp_path / "geography.parquet")
+    # Most customers live in city 2, some in a country without stores.
+    pd.DataFrame({"GeographyKey": [1] * 10 + [2] * 30 + [3] * 10}).to_parquet(tmp_path / "customers.parquet")
+    shopping = SimpleNamespace(
+        subcat_keys=np.array([1]), product_subcat_pos=np.array([0]),
+        product_base_weight=np.ones(1), subcat_cycle_months=np.array([0]))
+    cfg = SimpleNamespace(sales=SimpleNamespace(store_demand_weight=None), stores=None)
+    share = _warehouse_share(cfg, tmp_path, shopping)[0]
+    assert share.sum() == pytest.approx(1.0)
+    assert share[2] > share[1]                                # more customers, fewer stores
+    assert share[ONLINE_WAREHOUSE_KEY] > 0.2                   # Peru can only shop online

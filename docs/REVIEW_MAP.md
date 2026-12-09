@@ -22,7 +22,7 @@ against the part that owns them instead of following them.
 | ✅ | 7 | [Sales: planning](#part-7-sales-planning) | Facts | 4,600 |
 | ✅ | 8 | [Sales: building the rows](#part-8-sales-building-the-rows) | Facts | 7,600 |
 | | 9 | [Sales: workers, returns and writing](#part-9-sales-workers-returns-and-writing) | Facts | 5,400 |
-| | 10 | [Budget, inventory, wishlists and complaints](#part-10-budget-inventory-wishlists-and-complaints) | Facts | 6,000 |
+| ✅ | 10 | [Budget, inventory, wishlists and complaints](#part-10-budget-inventory-wishlists-and-complaints) | Facts | 6,000 |
 | ✅ | 11 | [Packaging, Power BI and quality report](#part-11-packaging-power-bi-and-quality-report) | Output | 4,700 |
 | ✅ | 12 | [SQL scripts and database import](#part-12-sql-scripts-and-database-import) | Output | 6,500 |
 | | 13 | [Web interface](#part-13-web-interface) | Interface | 3,300 |
@@ -35,9 +35,7 @@ and count Python only.
 
 Found during those reviews and not fixed or checked yet:
 
-- [ ] **Part 10:** stock turns over much more slowly than the target in Warehouses. With the default settings warehouses reach about half of `TargetInventoryTurnover` (median 0.51), just enough to pass. With customer and product history on they reach 0.42, so the quality report fails its turnover check.
-- [ ] **Part 10:** with customer history on, some complaints are dated after the customer left (77 of 2,282 in a default run). `src/facts/complaints/runner.py` reads the end dates of current customer versions only.
-- [ ] **Part 10:** complaints about late delivery can be about lines that arrived on time. They only leave out lines handed over in the store or downloaded.
+- [ ] **Part 3:** with customer history on, a customer can get new versions after `CustomerEndDate`, for example a move a year after leaving. Facts dated by the customer's life now stop at the end date, so these versions are never used.
 - [ ] **Part 12:** run a SQL Server import into a container, where the server sees the files under another path (`-ServerDataPath`). Imports into a local SQL Server work.
 
 ## Suggested order

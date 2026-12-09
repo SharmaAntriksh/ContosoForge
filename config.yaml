@@ -132,7 +132,7 @@ wishlists:
   participation_rate: 0.35        # fraction of customers who wishlist
   avg_items: 3.5                  # mean items per participant (Poisson λ)
   max_items: 20                   # cap per customer
-  pre_browse_days: 90             # days before CustomerStartDate wishlisting can begin
+  pre_browse_days: 90             # most days a bought item can sit on the list before the purchase
   affinity_strength: 0.6          # probability of picking from same subcategory as a prior item
   conversion_rate: 0.50            # fraction of wishlist items drawn from actual purchases
   seed: 500
@@ -145,12 +145,12 @@ complaints:
   complaint_rate: 0.03              # fraction of customers who file a complaint
   repeat_complaint_rate: 0.15       # fraction of complainers who file more than one
   max_complaints: 5                 # max complaints per customer
-  resolution_rate: 0.85             # fraction of complaints that get resolved
-  escalation_rate: 0.10             # fraction of unresolved that get escalated (rest stay open)
+  resolution_rate: 0.85             # fraction answered within max_response_days; the rest take longer
+  escalation_rate: 0.10             # fraction of the slow ones that get escalated
   min_days_after_anchor: 0           # after DeliveryDate for product/delivery issues; otherwise OrderDate
   max_days_after_anchor: 30
-  avg_response_days: 5              # mean days to resolve
-  max_response_days: 30             # cap on resolution time
+  avg_response_days: 5              # mean days to answer a quick Medium complaint
+  max_response_days: 30             # the quick ones are answered within this many days
   seed: 600
 
 # ------------------------------------------------------------------
@@ -306,7 +306,7 @@ inventory:
   lead_time: fractional                                            # fractional | whole_months
   order_outcomes: { on_time: 0.90, late: 0.08 }                    # remainder missed
   seasonality: shared                                              # shared (same table as Sales) | none
-  stocking: { pool_below_units_per_month: 1.0, pool_scope: continent, activation_demand_months: 3 }
+  stocking: { pool_below_units_per_month: 3.0, pool_scope: continent, activation_demand_months: 3 }
   publish_policy_columns: true         # QuantityOrdered, ShortageQuantity, ReorderPointQuantity, OrderUpToQuantity
 
   write_chunk_rows: 3_000_000           # rows per CSV chunk (inventory compresses well, use larger chunks)

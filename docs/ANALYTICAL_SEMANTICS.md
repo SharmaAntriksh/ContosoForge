@@ -231,8 +231,11 @@ The calendar is planned per year ([design](PROMOTION_MODEL_DESIGN.md)):
   customer/product pair on or after `AddedDate`.
 - Converted wishlist rows are anchored to a stable purchase date; the configured
   `conversion_rate` targets this dated definition, not lifetime pair overlap.
-- `pre_browse_days` permits browsing before acquisition within the documented
-  lookback window, but never before the first day of the data.
+- Items are added no earlier than the customer's start date and the first day
+  of the data, and no later than the customer's end date. A converted item is
+  added at most `pre_browse_days` before the purchase.
+- With customer history on, `CustomerKey` is the version of the customer valid
+  on `AddedDate`.
 
 ## Complaints
 
@@ -243,7 +246,18 @@ The calendar is planned per year ([design](PROMOTION_MODEL_DESIGN.md)):
   assigned an impossible order-line link.
 
 - Complaints about late delivery or damage in transit are never about lines that
-  were handed over in the store or downloaded.
+  were handed over in the store or downloaded. Late Delivery complaints are
+  only about lines that arrived after the promised date.
+- Complaints are dated between the customer's start and end dates. With
+  customer history on, `CustomerKey` is the version valid on the complaint date.
+- Severity, resolution type and the channel of the complaint depend on the
+  complaint type: a damaged item is more often severe and replaced, a billing
+  error refunded. Complaints about an order come in through a channel that fits
+  how it was placed, the store counter for store purchases.
+- `Status` is the state on the last day of the data: most complaints are
+  answered within `max_response_days`, so only recent ones are still Open or
+  Escalated. A customer who leaves has every complaint settled by their last
+  day, so no open complaint belongs to a customer who has left.
 
 ## Subscriptions
 
@@ -277,10 +291,12 @@ the stored values are in [realism results](realism/README.md).
   `inventory.stocking.pool_below_units_per_month` over the trailing 12 months
   is served from its continent's hub (the largest warehouse), so the hub's
   `QuantitySold` includes the slow pairs' demand. A stock point opens once it
-  has demand in `stocking.activation_demand_months` (3) of the last 12 months,
+  has demand in `stocking.activation_demand_months` (3) of the last 12 months;
+  in the first year, months before the data count with the expected sales, so
+  stock points of products that sell from the start open in the first month,
   and products leave when they fall outside `inventory.abc_filter` (A and B by
   default) at a review. ABC classes are ranked each review from demand observed
-  so far. At the reference: 763,344 rows over 19,055 stock points.
+  so far. At the reference: 730,937 rows over 16,089 stock points.
 - `SnapshotDate` is the **first day of the snapshot period** (the month, or the
   quarter at quarterly grain). It labels the period; it is not an as-of date.
 - **Balances** are at the period end: `QuantityOnHand`, `QuantityOnOrder`,
@@ -307,6 +323,12 @@ the stored values are in [realism results](realism/README.md).
   Single-process and parallel output are identical.
 - **Shrinkage.** `inventory.shrinkage.rate` is an annual rate spread over the
   months; a warehouse's `TargetShrinkageRatePct` takes precedence where set.
+  A fraction of a unit is lost as a whole unit with that chance, so total
+  shrinkage follows the rate also where stock points are small.
+- **Product versions.** With product history on, stock belongs to the product
+  family (`ProductID`) and carries over when a new version starts. Each row
+  carries the `ProductKey` of the version valid on the first day of the
+  period, so old versions hold no stock after a new one takes over.
 
 | Column at quarterly grain | Aggregation from the monthly simulation |
 |---|---|
@@ -316,8 +338,8 @@ the stored values are in [realism results](realism/README.md).
 | `ReorderFlag`, `StockoutFlag` | True if any month is true |
 
 Because a quarter is flagged if any month is, flag rates are not comparable
-across grains: at the reference the stockout rate is 9.1% of rows at quarterly
-grain against 3.4% at monthly grain, and `ReorderFlag` 66% against 33%.
+across grains: at the reference the stockout rate is 8.8% of rows at quarterly
+grain against 3.3% at monthly grain, and `ReorderFlag` 65% against 31%.
 
 ### Flags and policy columns
 
@@ -350,13 +372,16 @@ then.
 
 | Measure | Definition | Reference, median warehouse |
 |---|---|---|
-| Unit turnover | Annualized units sold ÷ average units on hand | 3.5 |
-| Financial turnover | Annualized cost of goods sold ÷ average inventory at cost | 2.7 (at `Products.UnitCost`) |
-| `Warehouses.TargetInventoryTurnover` | Target **unit** turnover | 7.9 |
+| Unit turnover | Annualized units sold ÷ average units on hand | 4.2 |
+| Financial turnover | Annualized cost of goods sold ÷ average inventory at cost | 3.3 (at `Products.UnitCost`) |
+| `Warehouses.TargetInventoryTurnover` | Target **unit** turnover | 5.3 |
 
 `TargetInventoryTurnover` is a published warehouse policy; the inventory model
 does not read it (stock levels come from the demand forecast and service
-level). Compare it with unit turnover: 7.9 turns is about 46 days of units.
+level). Compare it with unit turnover: 5.3 turns is about 70 days of units.
+Targets follow the warehouse type, and within it warehouses that serve more
+stores aim higher. The median warehouse reaches about 80% of its target: a
+long tail of slow items holds a fifth of the stock.
 Inventory carries no cost, so financial turnover needs a cost per unit joined
 from the product (`Products.UnitCost`, or the month's posted `Sales.UnitCost`
 when cost history matters). The two measures differ whenever the stocked mix
@@ -478,7 +503,7 @@ seeds 1–12 in `docs/realism/results/sensitivity_matrix.jsonl`.
 | Lines over the discount cap, highest category | 6.8% (Food & Beverage) | |
 | Subcategories over the return threshold, full period (per sale year) | 18 of 85 (17–21) | |
 | Subcategories meeting the assortment target | 38 of 85 | |
-| Stocked subcategories over the coverage target, December 2021 → 2025 | 43/70, 52/79, 42/73, 44/80, 39/76 | |
+| Stocked subcategories over the coverage target, December 2021 → 2025 | 48/71, 49/79, 42/73, 44/80, 39/76 | |
 | Sold products past their clearance threshold at 2025-12-31 | 32% | 32% (32–33%) |
 
 Margin attainment is measured on nominal amounts summed across currencies (see
@@ -497,7 +522,7 @@ over target in an average month. The share falls as demand grows, from 74% in
 2022 to 51% in 2025. Electronics, appliances, clothing and sports goods are over
 target most of the time, and food never is: it turns over quickly, so the total
 stock covers only about three months. The warehouse
-unit-turnover target of about 46 days is shorter than any subcategory target.
+unit-turnover target of about 70 days is shorter than any subcategory target.
 
 Attainment depends on the run. More sales per product (more rows or a smaller
 catalog) means products sell more often, so fewer reach the clearance threshold
