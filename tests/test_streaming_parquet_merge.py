@@ -178,3 +178,83 @@ def test_abort_skips_chunks_still_queued(tmp_path, monkeypatch):
     assert len(added) <= 1
     out = tmp_path / "out"
     assert not out.exists() or not os.listdir(out)
+
+
+class _CloseFails:
+    """A writer that closes its file, then raises as a writer broken by a failed write can."""
+
+    def __init__(self, writer):
+        self._writer = writer
+
+    def __getattr__(self, name):
+        return getattr(self._writer, name)
+
+    def close(self):
+        self._writer.close()
+        raise pa.ArrowInvalid("writer left unusable by a failed write")
+
+
+def test_merger_abort_never_raises_and_drops_the_partial_file(tmp_path):
+    from src.facts.sales.sales_writer.parquet_merge import ParquetChunkMerger
+
+    chunks = _chunks(tmp_path, TABLE, 2)
+    merger = ParquetChunkMerger(tmp_path / "out" / "widgets.parquet", canonical_schema=SCHEMA)
+    merger.add(chunks[0])
+    merger._writer = _CloseFails(merger._writer)
+    merger.abort()
+    assert not os.listdir(tmp_path / "out")
+
+
+def _failing_add(monkeypatch, error, on_call):
+    from src.facts.sales.sales_writer import parquet_merge as pm
+
+    real_add, calls = pm.ParquetChunkMerger.add, []
+
+    def add(self, path):
+        calls.append(path)
+        if len(calls) == on_call:
+            raise error
+        real_add(self, path)
+
+    monkeypatch.setattr(pm.ParquetChunkMerger, "add", add)
+
+
+@pytest.mark.parametrize("error", [
+    pa.ArrowCapacityError("array too large"),
+    pa.ArrowMemoryError("out of memory"),
+    pa.ArrowCancelled("cancelled"),
+])
+def test_any_arrow_error_is_recorded_and_left_to_the_normal_merge(tmp_path, monkeypatch, error):
+    # Capacity and cancel errors are not ValueErrors; they must not end the
+    # thread unrecorded.
+    chunks = _chunks(tmp_path, TABLE, 3)
+    _failing_add(monkeypatch, error, on_call=2)
+    merge = _stream(tmp_path, [TABLE], 3)
+    stream = merge.streams[TABLE]
+    for idx, path in enumerate(chunks):
+        merge.record(ChunkResult(chunk_idx=idx, outputs={TABLE: path}))
+    assert not merge.take(TABLE, chunks, delete_after=True)
+    assert stream.error is error
+    assert not os.listdir(tmp_path / "out")
+    assert all(os.path.exists(c) for c in chunks)
+
+
+def test_take_falls_back_when_the_broken_writer_cannot_close(tmp_path, monkeypatch):
+    from src.facts.sales.sales_writer import parquet_merge as pm
+
+    chunks = _chunks(tmp_path, TABLE, 3)
+    real_add = pm.ParquetChunkMerger.add
+
+    def add(self, path):
+        if path.endswith("0001.parquet"):
+            self._writer = _CloseFails(self._writer)
+            raise pa.ArrowInvalid("write failed")
+        real_add(self, path)
+
+    monkeypatch.setattr(pm.ParquetChunkMerger, "add", add)
+    merge = _stream(tmp_path, [TABLE], 3)
+    for idx, path in enumerate(chunks):
+        merge.record(ChunkResult(chunk_idx=idx, outputs={TABLE: path}))
+    assert not merge.take(TABLE, chunks, delete_after=True)
+    assert not os.listdir(tmp_path / "out")
+    assert all(os.path.exists(c) for c in chunks)

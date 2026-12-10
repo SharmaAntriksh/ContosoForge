@@ -50,7 +50,10 @@ def _person_versions(customers: pd.DataFrame, profile: pd.DataFrame,
     version is effective, and before the customer churns. Versions of a customer
     do not overlap, so at most one of them qualifies for any referee.
     """
-    rows = (customers.loc[customers["CustomerType"] != "Organization"]
+    # Only the columns used below: selecting rows from the whole frame copies all of it.
+    needed = ["CustomerID", "CustomerStartDate", "EffectiveStartDate", "EffectiveEndDate",
+              "CustomerEndDate", "HouseholdKey", "CustomerBaseWeight", "GeographyKey"]
+    rows = (customers.loc[customers["CustomerType"] != "Organization", needed]
             .sort_values(["CustomerID", "EffectiveStartDate"], kind="stable"))
 
     def dates(column: str) -> np.ndarray:
@@ -125,10 +128,14 @@ def _country_links(rng: np.random.Generator, referees: pd.DataFrame,
                    versions: pd.DataFrame) -> pd.Series:
     """Weighted draw of an earlier, still-active customer in the same country."""
     links = []
-    for country in sorted(referees["Country"].unique()):
-        pool = versions.loc[versions["Country"] == country].sort_values(
+    # Row positions per country, found once instead of comparing every row for
+    # each country. Positions keep the frame order, as a boolean filter does.
+    pool_rows = versions.groupby("Country", sort=False).indices
+    referee_rows = referees.groupby("Country", sort=False).indices
+    for country in sorted(referee_rows):
+        pool = versions.iloc[pool_rows[country]].sort_values(
             ["Since", "CustomerID"], kind="stable")
-        sub = referees.loc[referees["Country"] == country]
+        sub = referees.iloc[referee_rows[country]]
         since = pool["Since"].to_numpy()
         until = pool["Until"].to_numpy()
         weight = pool["Weight"].to_numpy()

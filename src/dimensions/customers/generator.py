@@ -6,11 +6,14 @@ from __future__ import annotations
 
 import math
 from collections.abc import Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Dict
 
 import numpy as np
 import pandas as pd
+import pyarrow as pa
+import pyarrow.compute as pc
 
 from src.exceptions import DimensionError
 from src.utils import info, skip, stage
@@ -186,6 +189,18 @@ def _email_user(first, last) -> str:
     return f"{first}.{last}".lower().replace(" ", "").replace("'", "")
 
 
+def _text_objects(values: pd.Series) -> np.ndarray:
+    """``values.to_numpy(dtype=object)``, with one string object per distinct value.
+
+    Text columns are stored compactly; taken out as objects they hold one Python
+    string per row, several times the size. Names and categories repeat, so
+    sharing one object per value keeps the copy near the size of its pointers.
+    Missing values come out as ``to_numpy`` gives them.
+    """
+    codes, uniques = pd.factorize(values, use_na_sentinel=False)
+    return np.asarray(uniques, dtype=object)[codes]
+
+
 def _rename_people(changed, *, keys, first, last, full_name, email) -> None:
     """Refresh FullName and EmailAddress, in place, after a last name changed."""
     for i in np.flatnonzero(changed):
@@ -193,7 +208,41 @@ def _rename_people(changed, *, keys, first, last, full_name, email) -> None:
         email[i] = f"{_email_user(first[i], last[i])}{keys[i]}@{email[i].split('@')[1]}"
 
 
-def build_email_addresses(rng, *, safe_first, safe_last, org_name, keys, is_org):
+def _personal_emails(first, last, keys, domain) -> np.ndarray:
+    """``_email_user(first, last) + key + "@" + domain`` for each row, as objects.
+
+    Plain-ASCII names are joined and lowercased in Arrow. Other names, and
+    values Arrow cannot take as text, go through ``_email_user`` so the result
+    stays exactly Python's ``str.lower()``.
+    """
+    suffix = keys.astype(str)
+    try:
+        first_text = pa.array(first, type=pa.large_string())
+        last_text = pa.array(last, type=pa.large_string())
+    except (pa.ArrowInvalid, pa.ArrowTypeError):
+        first_text = last_text = None
+    if first_text is None or first_text.null_count or last_text.null_count:
+        user = np.array([_email_user(a, b) for a, b in zip(first, last)], dtype=object)
+        return user + suffix + "@" + domain
+    dot, at, empty = (pa.scalar(v, type=pa.large_string()) for v in (".", "@", ""))
+    joined = pc.binary_join_element_wise(first_text, last_text, dot)
+    non_ascii = np.flatnonzero(~pc.string_is_ascii(joined).to_numpy(zero_copy_only=False))
+    user = pc.replace_substring(pc.replace_substring(pc.ascii_lower(joined), " ", ""), "'", "")
+    out = pc.binary_join_element_wise(
+        user, pa.array(suffix, type=pa.large_string()), at,
+        pa.array(domain, type=pa.large_string()), empty,
+    ).to_numpy(zero_copy_only=False)
+    # Arrow's allocator keeps freed memory for reuse; hand the intermediates'
+    # back so they do not add to the process peak later in the run.
+    del first_text, last_text, joined, user
+    pa.default_memory_pool().release_unused()
+    for i in non_ascii:
+        out[i] = f"{_email_user(first[i], last[i])}{suffix[i]}@{domain[i]}"
+    return out
+
+
+def build_email_addresses(rng, *, safe_first, safe_last, org_name, keys, is_org,
+                          draws_only: bool = False):
     """Vectorized EmailAddress for all rows.
 
     The numeric suffix is ``CustomerKey``, so emails are unique only when the
@@ -201,25 +250,30 @@ def build_email_addresses(rng, *, safe_first, safe_last, org_name, keys, is_org)
     with chunk-LOCAL keys, so ``name+localkey`` collides across chunks (millions
     of customers ended up sharing an address at scale); the orchestrator rebuilds
     this against the post-merge global key (CUST-AN-9).
+
+    ``draws_only`` makes the same draws from ``rng`` and returns None without
+    building the strings: chunk workers use it, since the orchestrator replaces
+    their emails, and the draws keep the rest of the chunk unchanged.
     """
     N = len(keys)
     is_org = np.asarray(is_org)
     keys = np.asarray(keys)
-    email = np.empty(N, dtype=object)
 
     personal_mask = ~is_org
     n_personal = int(personal_mask.sum())
-    if n_personal:
-        domain = rng.choice(PERSONAL_EMAIL_DOMAINS, size=n_personal, replace=True)
-        user = np.array(
-            [_email_user(first, last) for first, last in zip(np.asarray(safe_first)[personal_mask],
-                                                             np.asarray(safe_last)[personal_mask])],
-            dtype=object,
-        )
-        suffix = keys[personal_mask].astype(str)
-        email[personal_mask] = user + suffix + "@" + domain
-
     n_org = int(is_org.sum())
+    domain = rng.choice(PERSONAL_EMAIL_DOMAINS, size=n_personal, replace=True) if n_personal else None
+    org_prefix = rng.choice(ORG_EMAIL_PREFIXES, size=n_org, replace=True) if n_org else None
+    if draws_only:
+        return None
+
+    email = np.empty(N, dtype=object)
+    if n_personal:
+        email[personal_mask] = _personal_emails(
+            np.asarray(safe_first)[personal_mask], np.asarray(safe_last)[personal_mask],
+            keys[personal_mask], domain,
+        )
+
     if n_org:
         org_slugs = np.array(
             [org_domain_label(x) for x in np.asarray(org_name)[is_org].astype(str)],
@@ -227,7 +281,6 @@ def build_email_addresses(rng, *, safe_first, safe_last, org_name, keys, is_org)
         )
         org_key_suffix = keys[is_org].astype(str)
         org_domain = org_slugs + org_key_suffix + np.full(n_org, ".com", dtype=object)
-        org_prefix = rng.choice(ORG_EMAIL_PREFIXES, size=n_org, replace=True)
         email[is_org] = org_prefix.astype(str) + "@" + org_domain
 
     return email
@@ -881,12 +934,16 @@ def generate_synthetic_customers(cfg: Dict, parquet_dims_folder: Path,
     # -----------------------------------------------------
     # Email (suffixed with CustomerKey for uniqueness). In the parallel path the
     # chunk-local key collides across chunks, so the orchestrator rebuilds this
-    # against the global key after merge (CUST-AN-9 / build_email_addresses).
+    # against the global key after merge (CUST-AN-9 / build_email_addresses),
+    # so a chunk only makes the draws and leaves the column empty.
     # -----------------------------------------------------
     Email = build_email_addresses(
         rng, safe_first=safe_first, safe_last=safe_last,
         org_name=OrgName, keys=CustomerKey, is_org=IsOrg,
+        draws_only=_skip_post_phases,
     )
+    if Email is None:
+        Email = np.full(N, "", dtype=object)
 
     # -----------------------------------------------------
     # FullName (display name; org name for organizations)
@@ -1522,8 +1579,8 @@ def _generate_parallel(cfg, parquet_dims_folder: Path, n_workers: int):
         email_rng = np.random.default_rng(
             np.random.SeedSequence(seed).spawn(n_chunks + 3)[n_chunks + 2]
         )
-        _ef = customers_df["FirstName"].to_numpy(dtype=object)
-        _el = customers_df["LastName"].to_numpy(dtype=object)
+        _ef = _text_objects(customers_df["FirstName"])
+        _el = _text_objects(customers_df["LastName"])
         customers_df["EmailAddress"] = build_email_addresses(
             email_rng,
             safe_first=np.where(pd.isna(_ef), "", _ef),
@@ -1532,6 +1589,10 @@ def _generate_parallel(cfg, parquet_dims_folder: Path, n_workers: int):
             keys=customers_df["CustomerKey"].to_numpy(),
             is_org=(customers_df["CustomerType"] == "Organization").to_numpy(),
         )
+        # Locals of this function live until it returns. The text columns taken
+        # out as Python strings cost several times their size in the frame, so
+        # each copy below is dropped as soon as the frame has its result.
+        del _ef, _el, person_keys
 
         # Run household assignment on merged data (serial — shared state)
         household_pct_cfg = getattr(cust_cfg, "household_pct", None)
@@ -1574,6 +1635,7 @@ def _generate_parallel(cfg, parquet_dims_folder: Path, n_workers: int):
         _title = customers_df["Title"].to_numpy(dtype=object)
         _reconcile_titles_with_marital(_title, MaritalStatus)
         customers_df["Title"] = _title
+        del _title, MaritalStatus
 
         # Recover real per-customer Region and ChurnBias emitted by chunk workers
         # (transient columns prefixed with `_`). Stripped from customers_df below
@@ -1587,45 +1649,56 @@ def _generate_parallel(cfg, parquet_dims_folder: Path, n_workers: int):
         N_full = len(customers_df)
         if moved.any():
             Region[moved] = Region[head_of]
+            # Copy by row index on the stored arrays, so text columns stay Arrow
+            # instead of passing through Python strings and back.
+            take_full = np.arange(N_full)
+            take_full[moved] = head_of
             for col in ("HomeAddress", "PostalCode", "Latitude", "Longitude"):
-                vals = customers_df[col].to_numpy().copy()
-                vals[moved] = vals[head_of]
-                customers_df[col] = vals
+                customers_df[col] = customers_df[col].array.take(take_full)
             # CurrentCity and the region/geography-derived profile columns live in
-            # profile_df (person-only). Rebuild each in full-N space, copy head ->
-            # member, then re-extract persons so moved members no longer keep a
-            # stale pre-move timezone/language/distance.
+            # profile_df (person-only). Copy head -> member in person-row space
+            # so moved members no longer keep a stale pre-move
+            # timezone/language/distance. Person-row space holds only people, so
+            # a mover or head that is an organization would copy the wrong row.
             person_mask_p = (customers_df["CustomerType"] != "Organization").to_numpy()
-            full_city = geo_lookup["City"].reindex(
-                customers_df["GeographyKey"]
-            ).to_numpy(dtype=object)
-            full_city[moved] = full_city[head_of]
-            profile_df["CurrentCity"] = full_city[person_mask_p]
+            if not (person_mask_p[moved].all() and person_mask_p[head_of].all()):
+                raise DimensionError(
+                    "Household members and heads must be individuals, not organizations")
+            person_row = np.cumsum(person_mask_p) - 1
+            full_city = geo_lookup["City"].reindex(customers_df["GeographyKey"]).array
+            profile_df["CurrentCity"] = full_city.take(take_full[person_mask_p])
+            take_person = np.arange(int(person_mask_p.sum()))
+            take_person[person_row[moved]] = person_row[head_of]
             for col in ("UrbanRural", "TimeZone", "PreferredLanguage",
                         "EstimatedStoreAccessDistanceKm"):
-                src = profile_df[col].to_numpy()
-                full = np.empty(N_full, dtype=src.dtype)
-                full[person_mask_p] = src
-                full[moved] = full[head_of]
-                profile_df[col] = full[person_mask_p]
+                profile_df[col] = profile_df[col].array.take(take_person)
+            del take_full, person_mask_p, person_row, full_city, take_person
 
-        Country = geo_lookup["Country"].reindex(GeographyKey).to_numpy(dtype=object)
-        last_name, home_ownership, full_name, email = (
-            customers_df[col].to_numpy(dtype=object).copy()
-            for col in ("LastName", "HomeOwnership", "FullName", "EmailAddress"))
+        Country = _text_objects(geo_lookup["Country"].reindex(GeographyKey))
+        # share_family_details reads and writes these anywhere in the population.
+        last_name = _text_objects(customers_df["LastName"])
+        home_ownership = _text_objects(customers_df["HomeOwnership"])
         renamed = share_family_details(
             hh_rng, HouseholdKey, HouseholdRole, Gender, Country,
             last_name, children_raw, home_ownership, ages_years,
         )
-        _rename_people(renamed, keys=customers_df["CustomerKey"].to_numpy(),
-                       first=customers_df["FirstName"].to_numpy(dtype=object), last=last_name,
-                       full_name=full_name, email=email)
         customers_df["LastName"] = last_name
         customers_df["HomeOwnership"] = home_ownership
-        customers_df["FullName"] = full_name
-        customers_df["EmailAddress"] = email
+        # Only the renamed people get a new full name and email: take out and
+        # write back just their rows.
+        renamed_at = np.flatnonzero(renamed)
+        full_name = customers_df["FullName"].iloc[renamed_at].to_numpy(dtype=object)
+        email = customers_df["EmailAddress"].iloc[renamed_at].to_numpy(dtype=object)
+        _rename_people(np.ones(renamed_at.size, dtype=bool),
+                       keys=customers_df["CustomerKey"].to_numpy()[renamed_at],
+                       first=customers_df["FirstName"].iloc[renamed_at].to_numpy(dtype=object),
+                       last=last_name[renamed_at], full_name=full_name, email=email)
+        for col, values in (("FullName", full_name), ("EmailAddress", email)):
+            customers_df.iloc[renamed_at, customers_df.columns.get_loc(col)] = values
         customers_df["NumberOfChildren"] = pd.array(
             np.where(IsOrg, pd.NA, children_raw), dtype="Int32")
+        del last_name, home_ownership, full_name, email, renamed, renamed_at
+        del Gender, ages_years, children_raw, GeographyKey
 
         # Dependents are students / early-career; cap their income and refresh
         # IncomeGroup (same as the serial path).
@@ -1636,6 +1709,7 @@ def _generate_parallel(cfg, parquet_dims_folder: Path, n_workers: int):
         )
         customers_df["YearlyIncome"] = yi_new
         customers_df["IncomeGroup"] = ig_new
+        del yi_new, ig_new, HouseholdRole
 
         _hh_counts = np.bincount(HouseholdKey)
         n_multi = int((_hh_counts[HouseholdKey[~IsOrg]] > 1).sum())
@@ -1669,6 +1743,8 @@ def _generate_parallel(cfg, parquet_dims_folder: Path, n_workers: int):
             churn_ref=lognormal_p95_ref(_churn_bias_sigma(cust_cfg)),
             seed=int(seed),
         )
+        del OrgName, Region, Country, CustomerStartDate, CustomerKey, CustomerChurnBias
+        del people_pools
 
         # Drop chunk-time transient columns; downstream SCD2 + final write
         # should never see them.
@@ -1753,6 +1829,8 @@ def _generate_parallel(cfg, parquet_dims_folder: Path, n_workers: int):
                             path.unlink()
 
                     expanded_df = pd.concat([unchanged_df] + scd2_expanded, ignore_index=True)
+                    # The tasks hold every changed row as Python lists.
+                    del scd2_tasks, scd2_expanded, chunk_records
                 else:
                     # Serial SCD2 for small change sets
                     expanded_rows = expand_changed_customers(
@@ -1767,9 +1845,13 @@ def _generate_parallel(cfg, parquet_dims_folder: Path, n_workers: int):
                         data_start=start_date,
                     )
                     expanded_df = pd.concat([unchanged_df, expanded_rows], ignore_index=True)
+                    del expanded_rows
+                # Both halves are copies of the rows they hold.
+                del unchanged_df, changed_df, _change_mask
 
                 expanded_df["CustomerKey"] = np.arange(1, len(expanded_df) + 1, dtype="int64")
                 customers_df = expanded_df
+                del expanded_df
 
                 n_versions = len(customers_df) - N
                 info(f"SCD2: {n_change} customers expanded, {n_versions} version rows added ({len(customers_df)} total)")
@@ -1784,6 +1866,7 @@ def _generate_parallel(cfg, parquet_dims_folder: Path, n_workers: int):
     _titles = customers_df["Title"].to_numpy(dtype=object).copy()
     _reconcile_titles_with_marital(_titles, customers_df["MaritalStatus"].to_numpy())
     customers_df["Title"] = _titles
+    del _titles
     profile_df, org_profile_df = snapshot_profiles(
         customers_df, profile_df, org_profile_df, geography, end_date)
     customers_df = add_referral_links(customers_df, profile_df, geography, seed)
@@ -1857,15 +1940,24 @@ def run_customers(cfg: Dict, parquet_folder: Path):
             customers_df, profile_df, org_profile_df, _active = generate_synthetic_customers(
                 cfg, parquet_folder,
             )
-        write_parquet_with_date32(customers_df, out_path, cast_all_datetime=True)
-        write_parquet_with_date32(profile_df, profile_out_path, cast_all_datetime=True)
+        # The three files are independent and pyarrow encodes them without
+        # holding the GIL, so writing them side by side takes about as long as
+        # the largest one. Each file's bytes are the same as written alone.
+        # Holding the three Arrow tables at once costs about 2% more memory than
+        # writing them in turn, below the peak of earlier steps; writing the
+        # largest alone and the others together saves almost no time.
+        outputs = ((customers_df, out_path), (profile_df, profile_out_path),
+                   (org_profile_df, org_profile_out_path))
+        with ThreadPoolExecutor(max_workers=len(outputs)) as pool:
+            writes = [pool.submit(write_parquet_with_date32, frame, path, cast_all_datetime=True)
+                      for frame, path in outputs]
+            for write in writes:
+                write.result()
 
         n_ind = int((customers_df["CustomerType"] == "Individual").sum())
         n_org = int((customers_df["CustomerType"] == "Organization").sum())
         info(f"Customers: {len(customers_df):,} rows ({n_ind:,} individual, {n_org:,} org)")
         info(f"Customer Profile: {len(profile_df):,} rows")
-
-        write_parquet_with_date32(org_profile_df, org_profile_out_path, cast_all_datetime=True)
         info(f"Organization Profile: {len(org_profile_df):,} rows")
 
     save_version("customers", version_cfg, out_path)

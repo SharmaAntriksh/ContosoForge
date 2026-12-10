@@ -176,6 +176,72 @@ def test_numpy_code_is_used_when_numba_fails_to_load(tmp_path):
     assert out == "None"
 
 
+def _fake_numba(folder):
+    """A numba that imports but, like one with no folder to cache in, fails at ``njit``."""
+    package = folder / "numba"
+    (package / "core").mkdir(parents=True)
+    (package / "__init__.py").write_text(
+        "def njit(*args, **kwargs):\n"
+        "    raise RuntimeError('cannot cache function: no locator available')\n")
+    (package / "core" / "__init__.py").write_text("")
+    (package / "core" / "errors.py").write_text("class NumbaError(Exception):\n    pass\n")
+    return folder
+
+
+def test_numpy_code_is_used_when_kernels_cannot_be_cached(tmp_path):
+    out = _run_python(
+        "from src.facts.sales.sales_logic.core import product_choice as pc\n"
+        "print(pc._kernels(), pc._USE_KERNELS)",
+        extra_path=_fake_numba(tmp_path),
+    )
+    *logged, last = out.splitlines()
+    assert last == "None False"
+    assert any("using NumPy" in line and "no locator" in line for line in logged)
+
+
+@pytest.mark.parametrize("name", ["taste_into", "demand_into", "due_matrix", "scale_rows_where_false",
+                                  "scale_not_carried", "pick_rows", "pick_in_groups"])
+def test_kernel_that_does_not_compile_falls_back_to_numpy(monkeypatch, name):
+    from numba.core.errors import TypingError
+
+    def broken(*args):
+        raise TypingError("cannot compile")
+
+    customer = _customers(np.random.default_rng(2))
+    monkeypatch.setattr(pc, "_USE_KERNELS", False)
+    expected = pc.replacement_due(customer, _CYCLE, 600)
+    warned = []
+    monkeypatch.setattr(pc, "warn", warned.append)
+    monkeypatch.setattr(kernels, name, broken)
+    monkeypatch.setattr(pc, "_USE_KERNELS", None)
+    assert np.array_equal(pc.replacement_due(customer, _CYCLE, 600), expected)
+    assert pc._USE_KERNELS is False and len(warned) == 1
+
+
+def test_test_call_compiles_what_workers_pass(monkeypatch):
+    # Workers read the store assortment from shared memory, read-only, which
+    # Numba compiles as its own type: the first chunk must find it compiled.
+    monkeypatch.setattr(pc, "_USE_KERNELS", None)
+    pc._kernels()
+    compiled = len(kernels.scale_not_carried.signatures)
+    carries = np.ones((4, 3), dtype=bool)
+    carries.flags.writeable = False
+    weight = np.ones((2, 3))
+    store = pc._valid_rows(np.array([1, 3]), carries.shape[0], "StoreKey")
+    kernels.scale_not_carried(weight, np.asarray(carries), store, pc._NOT_CARRIED)
+    kernels.scale_not_carried(weight, carries.copy(), store, pc._NOT_CARRIED)
+    assert len(kernels.scale_not_carried.signatures) == compiled
+
+
+def test_kernels_that_compile_are_used_and_data_errors_still_raise(monkeypatch):
+    monkeypatch.setattr(pc, "_USE_KERNELS", None)
+    assert pc._kernels() is kernels and pc._USE_KERNELS is True
+    with pytest.raises(pc.SalesError):
+        pc._pick_rows(np.zeros((1, 3)), np.array([0.5]))
+    with pytest.raises(pc.SalesError, match="outside"):
+        pc._pick_rows(np.ones((1, 3)), np.array([0.5]), rows=np.array([1]))
+
+
 @pytest.mark.parametrize("seed", range(4))
 def test_pick_in_groups_matches_numpy(seed):
     rng = np.random.default_rng(seed)

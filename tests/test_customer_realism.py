@@ -5,6 +5,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from src.defaults import CUSTOMER_ORG_EMAIL_PREFIXES as ORG_EMAIL_PREFIXES
 from src.defaults import NAME_LANGUAGES_BY_COUNTRY, NAME_LEGAL_FORMS_BY_COUNTRY
 from src.dimensions.customers.generator import _generate_parallel, generate_synthetic_customers
 from src.dimensions.customers.households import assign_households, share_family_details
@@ -12,7 +13,7 @@ from src.dimensions.customers.org_profile import generate_org_profile
 from src.dimensions.customers.profile_contract import reconcile_household_history
 from src.dimensions.customers.scd2 import _apply_life_event, _available_events
 from src.engine.config.config_schema import AppConfig
-from src.utils.name_pools import load_names_by_language, load_people_pools
+from src.utils.name_pools import load_names_by_language, load_people_pools, org_domain_label
 from src.utils.trend_presets import get_trend_defaults
 
 START, END = pd.Timestamp("2016-01-01"), pd.Timestamp("2025-12-31")
@@ -395,6 +396,31 @@ def test_company_details_agree(data):
         assert here.str.endswith(tuple(" " + form for form in forms)).all()
     contacts = companies.loc[companies.Country == "Japan", "PrimaryContactName"].str.split(" ").str[-1]
     assert contacts.isin(load_names_by_language(NAMES)["Japanese"].male_last).all()
+
+
+def test_companies_keep_their_name_and_company_email(data):
+    customers = data[0]
+    companies = customers.loc[customers.CustomerType == "Organization"]
+    assert len(companies) > 100
+    assert (companies.FullName == companies.CompanyName).all()
+    user, domain = companies.EmailAddress.str.split("@").str[0], companies.EmailAddress.str.split("@").str[1]
+    assert user.isin(ORG_EMAIL_PREFIXES).all()
+    assert (domain == companies.CompanyName.map(org_domain_label)
+            + companies.CustomerID.astype(str) + ".com").all()
+
+
+def test_only_family_members_count_as_renamed():
+    # Row 3 is an organization: its missing last name, NaN after a parquet round
+    # trip, never equals itself and must not count as a rename.
+    key = np.array([1, 1, 2, 0])
+    role = np.array(["Head", "Spouse", "Head", None], dtype=object)
+    last = np.array(["Smith", "Jones", "Brown", np.nan], dtype=object)
+    renamed = share_family_details(
+        np.random.default_rng(1), key, role, np.array(["Male", "Female", "Male", None], dtype=object),
+        np.full(4, "Japan", dtype=object), last, np.zeros(4, dtype=np.int64),
+        np.array(["Own", "Rent", "Rent", None], dtype=object), np.array([40, 38, 50, 0]))
+    assert renamed.tolist() == [False, last[1] != "Jones", False, False]
+    assert last[0] == "Smith" and last[2] == "Brown"
 
 
 def test_company_ratings_point_the_right_way():

@@ -8,8 +8,9 @@ element is hashed in one pass, without the temporary arrays NumPy makes for
 each step.
 
 ``AVAILABLE`` is False when Numba cannot be loaded; ``product_choice`` then
-keeps its NumPy code. The kernels do not check bounds: ``product_choice``
-checks every index it passes. Numba needs NumPy below 2.6 (numba 0.68).
+keeps its NumPy code, as it does when a first test call raises
+``COMPILE_ERRORS``. The kernels do not check bounds: ``product_choice`` checks
+every index it passes. Numba needs NumPy below 2.6 (numba 0.68).
 """
 from __future__ import annotations
 
@@ -19,10 +20,14 @@ from src.utils.hashing import GOLDEN, MIX_A, MIX_B, TWO_POW_53
 
 try:
     from numba import njit
+    from numba.core.errors import NumbaError
 except (ImportError, OSError):  # not installed, or its compiler library fails to load
-    njit = None
+    njit = NumbaError = None
 
 AVAILABLE = njit is not None
+# What a kernel that Numba cannot compile or cache raises: Numba's own errors,
+# LLVM's and a missing cache folder's (RuntimeError), and the cache files' (OSError).
+COMPILE_ERRORS = (NumbaError, RuntimeError, OSError) if AVAILABLE else ()
 
 if AVAILABLE:
     _GOLDEN = np.uint64(GOLDEN)

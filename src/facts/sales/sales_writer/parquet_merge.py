@@ -403,9 +403,16 @@ class ParquetChunkMerger:
                 pass
 
     def abort(self) -> None:
-        """Drop the partial merged file; the chunks stay."""
+        """Drop the partial merged file; the chunks stay. Never raises.
+
+        Abort runs while another error is handled, or before the end-of-run merge
+        takes over, so a writer that a failed write left unable to close must
+        not replace that error or stop that merge.
+        """
         try:
             self._close_writer()
+        except (OSError, ValueError, self._pa.ArrowException) as ex:
+            warn(f"[merge] Could not close partial {os.path.basename(self.tmp_path)}: {ex}")
         finally:
             self._remove_tmp()
 

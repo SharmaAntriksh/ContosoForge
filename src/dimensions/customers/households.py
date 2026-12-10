@@ -5,7 +5,7 @@ numpy operations, without a Python loop over people, so it scales past 1M.
 """
 from __future__ import annotations
 
-from typing import Tuple
+from typing import Optional, Tuple
 
 import numpy as np
 
@@ -23,6 +23,7 @@ from src.defaults import (
     CUSTOMER_SHARED_LAST_NAME_RATE_BY_COUNTRY as _SHARED_LAST_NAME_RATE_BY_COUNTRY,
 )
 from src.dimensions.customers.scd2 import children_that_fit
+from src.utils.logging_utils import warn
 from src.utils.name_pools import fit_last_name
 
 # Integer keys combine group, age and a running number: room for ages of -50 to
@@ -30,6 +31,49 @@ from src.utils.name_pools import fit_last_name
 _AGE_OFFSET = 50
 _AGE_SPAN = 256
 _KEY_SPAN = 1 << 32
+
+# Compiled pairing of ``_household_kernels`` when Numba is installed; it gives
+# exactly the NumPy pairs. Used only from this many seekers plus pool members,
+# where it saves more than loading Numba costs. None until first needed; tests
+# set it to True or False.
+_KERNEL_MIN_ROWS = 100_000
+_USE_KERNELS: Optional[bool] = None
+
+
+def _kernels():
+    """The compiled kernels module, or None to use the NumPy code."""
+    global _USE_KERNELS
+    if _USE_KERNELS is None:
+        _USE_KERNELS = _load_kernels()
+    if not _USE_KERNELS:
+        return None
+    from src.dimensions.customers import _household_kernels
+    return _household_kernels
+
+
+def _load_kernels() -> bool:
+    """Whether the compiled kernel works here, checked once per process.
+
+    Numba compiles at the first call, so a kernel that loads can still fail then
+    (a broken compiler library, or no folder to cache in). It is called here once
+    on one seeker, with the argument types of the real calls; if that fails, the
+    NumPy code is used. Only this test call is guarded.
+    """
+    try:
+        from src.dimensions.customers import _household_kernels
+    except RuntimeError as exc:   # Numba loaded but found no folder to cache kernels in
+        warn(f"Compiled household matching unavailable, using NumPy: {exc}")
+        return False
+    if not _household_kernels.AVAILABLE:
+        return False
+    one = np.zeros(1, dtype=np.int64)
+    try:
+        _match_by_age_compiled(_household_kernels, one, one, one, one, [0],
+                               lambda seeker, member: np.ones(len(seeker), dtype=bool))
+    except _household_kernels.COMPILE_ERRORS as exc:
+        warn(f"Compiled household matching unavailable, using NumPy: {exc}")
+        return False
+    return True
 
 
 def _pair_equal(left: np.ndarray, right: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
@@ -58,6 +102,14 @@ def _match_by_age(seekers, wanted_age, seeker_group, pool, pool_age, pool_group,
     are paired first. ``allowed(seeker, member)`` can refuse pairs; both stay
     available for the next step. Returns matched seeker and pool positions.
     """
+    keys = (seeker_group, wanted_age, pool_group, pool_age)
+    # Only int64 keys: the NumPy code below adds them up in their own type, which
+    # can overflow (or raise) in a narrower one, where the kernel's int64 would not.
+    if (len(seekers) + len(pool) >= _KERNEL_MIN_ROWS
+            and all(np.asarray(k).dtype == np.int64 for k in keys)):
+        kernels = _kernels()
+        if kernels is not None:
+            return _match_by_age_compiled(kernels, *keys, steps, allowed)
     seeker_at = np.arange(len(seekers))
     pool_at = np.arange(len(pool))
     out_seeker, out_pool = [], []
@@ -74,6 +126,51 @@ def _match_by_age(seekers, wanted_age, seeker_group, pool, pool_age, pool_group,
         out_pool.append(pool_at[right])
         seeker_at = np.delete(seeker_at, left)
         pool_at = np.delete(pool_at, right)
+    if not out_seeker:
+        return np.zeros(0, dtype=np.intp), np.zeros(0, dtype=np.intp)
+    return np.concatenate(out_seeker), np.concatenate(out_pool)
+
+
+def _match_by_age_compiled(kernels, seeker_group, wanted_age, pool_group, pool_age, steps,
+                           allowed):
+    """``_match_by_age`` with each step's pairing done by the compiled kernel.
+
+    The pool is sorted by key once. The kernel pairs in seeker order; a stable
+    sort by key then gives the order ``_pair_equal`` returns (key, then position).
+    """
+    seeker_key = (np.asarray(seeker_group, dtype=np.int64) * _AGE_SPAN
+                  + np.asarray(wanted_age, dtype=np.int64) + _AGE_OFFSET)
+    pool_key = (np.asarray(pool_group, dtype=np.int64) * _AGE_SPAN
+                + np.asarray(pool_age, dtype=np.int64) + _AGE_OFFSET)
+    pool_sorted = np.argsort(pool_key, kind="stable").astype(np.intp)
+    bucket_key, bucket_start, bucket_size = np.unique(
+        pool_key[pool_sorted], return_index=True, return_counts=True)
+    bucket_start = bucket_start.astype(np.int64)
+    bucket_end = bucket_start + bucket_size
+    head = bucket_start.copy()
+    cursor = np.empty(len(bucket_key), dtype=np.int64)
+    seeker_open = np.ones(len(seeker_key), dtype=bool)
+    pool_open = np.ones(len(pool_key), dtype=bool)
+    pair_seeker = np.empty(len(seeker_key), dtype=np.intp)
+    pair_pool = np.empty(len(seeker_key), dtype=np.intp)
+    n_seekers, n_pool = len(seeker_key), len(pool_key)
+    out_seeker, out_pool = [], []
+    for step in steps:
+        if not n_seekers or not n_pool:
+            break
+        n = kernels.pair_step(seeker_key, np.int64(step), seeker_open, bucket_key, bucket_start,
+                              bucket_end, pool_sorted, pool_open, head, cursor,
+                              pair_seeker, pair_pool)
+        by_key = np.argsort(seeker_key[pair_seeker[:n]], kind="stable")
+        left, right = pair_seeker[:n][by_key], pair_pool[:n][by_key]
+        ok = allowed(left, right)
+        left, right = left[ok], right[ok]
+        out_seeker.append(left)
+        out_pool.append(right)
+        seeker_open[left] = False
+        pool_open[right] = False
+        n_seekers -= len(left)
+        n_pool -= len(right)
     if not out_seeker:
         return np.zeros(0, dtype=np.intp), np.zeros(0, dtype=np.intp)
     return np.concatenate(out_seeker), np.concatenate(out_pool)
@@ -242,20 +339,27 @@ def assign_households(
     counts = np.bincount(household_key, minlength=n_heads + 1)
     candidates = rng.permutation(np.flatnonzero(counts[1:] > 1) + 1)
     keep = np.zeros(N, dtype=bool)
-    remaining = target_members
-    # Group positions once; repeated full-population scans would be quadratic.
-    order = np.argsort(household_key, kind="stable")
-    starts = np.cumsum(np.r_[0, counts[:-1]])
-    for hh in candidates:
-        if remaining < 2:
-            break
-        positions = order[starts[hh]:starts[hh] + counts[hh]]
-        ranks = np.where(household_role[positions] == "Head", 0,
-                         np.where(household_role[positions] == "Spouse", 1, 2))
-        positions = positions[np.argsort(ranks, kind="stable")]
-        chosen = positions[:remaining]
-        keep[chosen] = True
-        remaining -= len(chosen)
+    # Families are taken whole in candidate order, members in the order head,
+    # spouse, dependents (then by position). One sort lines every member up in
+    # that order, so the budget is a prefix of it.
+    cand_order = np.full(n_heads + 1, -1, dtype=np.int64)
+    cand_order[candidates] = np.arange(len(candidates))
+    members = np.flatnonzero(cand_order[household_key] >= 0)
+    member_role = household_role[members]
+    member_rank = np.where(member_role == "Head", 0, np.where(member_role == "Spouse", 1, 2))
+    lined_up = members[np.lexsort((members, member_rank, cand_order[household_key[members]]))]
+    sizes = counts[candidates]
+    family_start = np.cumsum(sizes) - sizes
+    # The first family that does not fit is trimmed to the places left, unless
+    # fewer than two remain: then it and everything after it are left out.
+    over = np.flatnonzero(family_start + sizes > target_members)
+    if over.size == 0:
+        n_kept = len(lined_up)
+    elif target_members - family_start[over[0]] >= 2:
+        n_kept = target_members
+    else:
+        n_kept = int(family_start[over[0]])
+    keep[lined_up[:n_kept]] = True
     household_key[~keep] = 0
     household_role[~keep] = None
     geography_key[~keep] = original_geography[~keep]
@@ -281,11 +385,15 @@ def share_family_details(rng, household_key, household_role, gender, country,
     younger one (but at least the grown children at home), everyone lives in the head's
     owned or rented home, most partners share a last name (by country custom),
     and children carry their father's name, or the head's when he is no customer.
-    Returns a mask of the people whose last name changed.
+    Returns a mask of the people whose last name changed, which only members
+    (spouses and dependents) can.
     """
-    before = last_name.copy()
     moved, head_of = head_indices_for_members(household_key, household_role)
     members = np.flatnonzero(moved)
+    # Compare members only: a missing name (an organization's, read back from
+    # parquet as NaN) never equals itself, so a full-population compare would
+    # mark every organization as renamed.
+    before = last_name[members]
     home_ownership[members] = home_ownership[head_of]
 
     is_spouse = household_role[members] == "Spouse"
@@ -304,7 +412,9 @@ def share_family_details(rng, household_key, household_role, gender, country,
     father_of = dict(zip(heads[gender[spouses] == "Male"], spouses[gender[spouses] == "Male"]))
     for child, head in zip(members[~is_spouse], head_of[~is_spouse]):
         last_name[child] = fit_last_name(last_name[father_of.get(head, head)], gender[child])
-    return last_name != before
+    renamed = np.zeros(len(last_name), dtype=bool)
+    renamed[members] = last_name[members] != before
+    return renamed
 
 
 def head_indices_for_members(

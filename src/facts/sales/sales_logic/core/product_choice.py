@@ -29,6 +29,7 @@ import numpy as np
 from src.defaults import GENDER_PREFERENCE, SEASONALITY_MONTH_FACTORS, SEASONS_BY_HEMISPHERE
 from src.exceptions import SalesError
 from src.utils.hashing import GOLDEN, hash_i64, hash_u01, splitmix64
+from src.utils.logging_utils import warn
 
 from ..weights import normal_ppf
 
@@ -41,12 +42,58 @@ _USE_KERNELS: Optional[bool] = None
 def _kernels():
     """The compiled kernels module, or None to use the NumPy code."""
     global _USE_KERNELS
-    if _USE_KERNELS is False:
+    if _USE_KERNELS is None:
+        _USE_KERNELS = _load_kernels()
+    if not _USE_KERNELS:
         return None
     from . import _product_kernels
-    if _USE_KERNELS is None:
-        _USE_KERNELS = _product_kernels.AVAILABLE
-    return _product_kernels if _USE_KERNELS else None
+    return _product_kernels
+
+
+def _load_kernels() -> bool:
+    """Whether the compiled kernels work here, checked once per process.
+
+    Numba compiles a kernel at its first call, so one that loads can still fail
+    then (a broken compiler library, or no folder to cache in). Each kernel is
+    called here once on one row, with the argument types used below; if that
+    fails, the NumPy code is used. Only this test call is guarded: errors on
+    real data still raise.
+    """
+    try:
+        from . import _product_kernels
+    except RuntimeError as exc:   # Numba loaded but found no folder to cache kernels in
+        warn(f"Compiled product picking unavailable, using NumPy: {exc}")
+        return False
+    if not _product_kernels.AVAILABLE:
+        return False
+    try:
+        _compile_kernels(_product_kernels)
+    except _product_kernels.COMPILE_ERRORS as exc:
+        warn(f"Compiled product picking unavailable, using NumPy: {exc}")
+        return False
+    return True
+
+
+def _compile_kernels(kernels) -> None:
+    """Call every kernel once on one row, with the argument types the code below passes."""
+    weight = np.ones((1, 1))
+    key = np.zeros(1, dtype=np.int64)
+    flags = np.ones((1, 1), dtype=bool)
+    draw = np.zeros(1)
+    out = np.empty(1, dtype=np.int64)
+    kernels.taste_into(weight, key, _TASTE_SALT, _TASTE_FACTORS)
+    kernels.demand_into(weight, np.ones((1, 1)), key, key, _TASTE_SALT, _TASTE_FACTORS)
+    kernels.due_matrix(key, np.ones(1, dtype=np.int64), 0, *_cycle_salts(1))
+    kernels.scale_rows_where_false(weight, key, flags, _TOO_SOON)
+    kernels.scale_not_carried(weight, flags, key, _NOT_CARRIED)
+    # Workers get the store assortment as a read-only shared array, which Numba
+    # compiles as a type of its own.
+    shared_flags = flags.copy()
+    shared_flags.flags.writeable = False
+    kernels.scale_not_carried(weight, shared_flags, key, _NOT_CARRIED)
+    kernels.pick_rows(weight, key, draw, out)
+    kernels.pick_in_groups(np.array([[0.0, 1.0]]), np.array([0, 1], dtype=np.int64),
+                           key, key, key, draw, out)
 
 
 def _valid_rows(index: np.ndarray, size: int, what: str) -> np.ndarray:

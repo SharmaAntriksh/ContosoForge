@@ -208,6 +208,7 @@ class _TableStream:
     def _run(self) -> None:
         # Anything else ends the thread; take() then sees missing chunks and
         # leaves the table to the end-of-run merge.
+        from pyarrow import ArrowException
         while True:
             path = self._queue.get()
             if path is None:
@@ -221,11 +222,11 @@ class _TableStream:
                         **table_merge_settings(self.table, self.schema),
                     )
                 self.merger.add(path)
-            # Reading or writing errors, Arrow's included (ArrowInvalid is a
-            # ValueError, and so on). The end-of-run merge reads the same
-            # chunks and reports the error.
+            # Reading or writing errors: every Arrow error (capacity, memory and
+            # cancel errors are not ValueErrors), and running out of memory. The
+            # end-of-run merge reads the same chunks and reports the error.
             except (OSError, ValueError, TypeError, KeyError, IndexError,
-                    NotImplementedError, SalesError) as exc:
+                    NotImplementedError, MemoryError, ArrowException, SalesError) as exc:
                 self.error = exc
 
     def stop(self) -> None:
