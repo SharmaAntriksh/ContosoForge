@@ -23,6 +23,7 @@ those files for Claude discovery; update both copies when changing a skill.
 - **Language:** Python 3.13+ (`requires-python = ">=3.13"` in `pyproject.toml`)
 - **Web UI:** FastAPI backend (`web/api.py` + `web/routes/`) + React SPA (`web/frontend/`)
 - **Data:** pandas, numpy, pyarrow, deltalake
+- **Speed:** numba compiles a few hot sales loops (`sales_logic/core/_product_kernels.py`); each kernel must give exactly the NumPy values, and the NumPy code stays as the fallback when Numba is missing
 - **Config:** PyYAML, pydantic
 - **Other:** yfinance (FX rates), multiprocessing (parallel sales)
 

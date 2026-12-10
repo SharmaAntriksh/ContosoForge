@@ -1026,7 +1026,8 @@ def _make_budget_arrow_table(n: int = 100) -> pa.Table:
             np.array(["2023-03-15"] * n, dtype="datetime64[D]"), type=pa.date32()
         ),
         "Quantity": pa.array(rng.integers(1, 10, size=n, dtype=np.int32), type=pa.int32()),
-        "NetPrice": pa.array(rng.uniform(5.0, 50.0, size=n), type=pa.float64()),
+        # Sales prices are rounded to cents.
+        "NetPrice": pa.array(np.round(rng.uniform(5.0, 50.0, size=n), 2), type=pa.float64()),
     })
 
 
@@ -1041,11 +1042,11 @@ class TestBudgetMicroAgg:
             store_to_country=store_to_country,
             product_to_cat=product_to_cat,
         )
-        assert "sales_amount" in result
+        assert "sales_cents" in result
         assert "sales_qty" in result
         assert "country_id" in result
         assert "category_id" in result
-        assert result["sales_amount"].sum() > 0
+        assert result["sales_cents"].sum() > 0
 
     def test_total_amount_preserved(self):
         table = _make_budget_arrow_table(50)
@@ -1054,14 +1055,16 @@ class TestBudgetMicroAgg:
 
         qty = table.column("Quantity").to_numpy(zero_copy_only=False).astype(np.float64)
         price = table.column("NetPrice").to_numpy(zero_copy_only=False).astype(np.float64)
-        expected_total = (qty * price).sum()
+        expected_cents = int(np.rint(qty * price * 100).sum())
 
         result = micro_aggregate_sales(
             table,
             store_to_country=store_to_country,
             product_to_cat=product_to_cat,
         )
-        assert abs(result["sales_amount"].sum() - expected_total) < 1e-6
+        # Whole cents, summed exactly.
+        assert result["sales_cents"].sum() == expected_cents
+        assert np.all(result["sales_cents"] == np.rint(result["sales_cents"]))
 
     def test_total_qty_preserved(self):
         table = _make_budget_arrow_table(50)
@@ -1191,7 +1194,7 @@ class TestBudgetAccumulator:
             "year": np.array([2023, 2023], dtype=np.int16),
             "month": np.array([1, 2], dtype=np.int8),
             "channel_key": np.array([1, 1], dtype=np.int16),
-            "sales_amount": np.array([1000.0, 2000.0], dtype=np.float64),
+            "sales_cents": np.array([100_000.0, 200_000.0], dtype=np.float64),
             "sales_qty": np.array([10.0, 20.0], dtype=np.float64),
         }
         acc.add_sales(micro)
@@ -1201,6 +1204,7 @@ class TestBudgetAccumulator:
         assert len(df) == 2
         assert df["Country"].iloc[0] == "US"
         assert df["Country"].iloc[1] == "UK"
+        assert df["SalesAmount"].tolist() == [1000.0, 2000.0]
 
     def test_add_none_ignored(self):
         acc = BudgetAccumulator(
@@ -1210,12 +1214,12 @@ class TestBudgetAccumulator:
         acc.add_sales(None)
         assert acc.has_data is False
 
-    def test_add_empty_sales_amount_ignored(self):
+    def test_add_empty_sales_ignored(self):
         acc = BudgetAccumulator(
             country_labels=np.array(["US"]),
             category_labels=np.array(["Electronics"]),
         )
-        acc.add_sales({"sales_amount": []})
+        acc.add_sales({"sales_cents": []})
         assert acc.has_data is False
 
     def test_multiple_parts_merged(self):
@@ -1230,7 +1234,7 @@ class TestBudgetAccumulator:
                 "year": np.array([2023], dtype=np.int16),
                 "month": np.array([1], dtype=np.int8),
                 "channel_key": np.array([1], dtype=np.int16),
-                "sales_amount": np.array([100.0], dtype=np.float64),
+                "sales_cents": np.array([10_000.0], dtype=np.float64),
                 "sales_qty": np.array([10.0], dtype=np.float64),
             }
             acc.add_sales(micro)

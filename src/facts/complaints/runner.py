@@ -164,10 +164,9 @@ _PARALLEL_THRESHOLD = 50_000
 # customers with the lowest draws. The choice is then the same whatever order
 # the sales chunks arrive in, and is known before sales run, so the sales
 # accumulator keeps only the order lines of customers who could be chosen:
-# those whose draw is below a threshold with a wide margin over the rate.
+# the buyers seen so far with the lowest draws, as many as there can be
+# complainers.
 _COMPLAINER_SALT = 0x434F4D50          # "COMP"
-_CANDIDATE_MARGIN = 3.0                 # threshold = margin * rate + floor / persons
-_CANDIDATE_FLOOR = 200
 
 # Pre-flattened (type, detail) pairs — computed once at import time so neither
 # the serial path nor the worker rebuild them on every call.
@@ -817,11 +816,9 @@ def _complainer_draw(person_keys: np.ndarray, seed: int) -> np.ndarray:
     )
 
 
-def _candidate_threshold(rate: float, n_persons: int) -> float:
-    """Draw below which a person's order lines are kept during sales."""
-    if n_persons <= 0:
-        return 1.0
-    return float(min(1.0, _CANDIDATE_MARGIN * float(rate) + _CANDIDATE_FLOOR / n_persons))
+def _complainer_count(n_persons: int, rate: float) -> int:
+    """How many of *n_persons* buyers complain: round(persons * rate), at least one."""
+    return max(1, int(round(n_persons * rate)))
 
 
 def _choose_complainers(customer_keys: np.ndarray, c: _ComplaintsCfg) -> np.ndarray:
@@ -833,7 +830,7 @@ def _choose_complainers(customer_keys: np.ndarray, c: _ComplaintsCfg) -> np.ndar
     persons = np.unique(np.asarray(customer_keys, dtype=np.int64))
     if len(persons) == 0:
         return persons
-    n_complainers = max(1, int(round(len(persons) * c.complaint_rate)))
+    n_complainers = _complainer_count(len(persons), c.complaint_rate)
     draws = _complainer_draw(persons, c.seed)
     order = np.lexsort((persons, draws))
     return np.sort(persons[order[:n_complainers]])
@@ -841,14 +838,14 @@ def _choose_complainers(customer_keys: np.ndarray, c: _ComplaintsCfg) -> np.ndar
 
 def complainer_keep(
     parquet_dims: Path, cfg: Any,
-) -> Optional[Tuple[np.ndarray, np.ndarray]]:
-    """Return which CustomerKeys' order lines complaints may need, before sales.
+) -> Optional[Tuple[np.ndarray, int]]:
+    """Return what complaints need to keep only usable order lines, before sales.
 
-    Two arrays indexed by CustomerKey, for ``ComplaintsAccumulator``: a mask
-    that covers every version of each person whose draw is below the
-    candidate threshold, and each key's draw (inf where there is no
-    customer), so the lowest-draw buyers are kept too. None when complaints
-    are off, the customers are missing, or every line has to be kept anyway.
+    For ``ComplaintsAccumulator``: each CustomerKey's draw, in an array
+    indexed by CustomerKey (inf where there is no customer), and the most
+    complainers there can be, the count for every customer buying. None when
+    complaints are off, the customers are missing, or every customer could
+    complain.
     """
     c = _read_cfg(cfg)
     if not c.enabled:
@@ -865,18 +862,13 @@ def complainer_keep(
         return None
     versions = load_customer_versions(parquet_dims)
     persons = versions.to_person(version_keys) if versions is not None else version_keys
-    threshold = _candidate_threshold(c.complaint_rate, len(np.unique(persons)))
-    if threshold >= 1.0:
+    n_persons = len(np.unique(persons))
+    most = _complainer_count(n_persons, c.complaint_rate)
+    if most >= n_persons:
         return None
     draws = np.full(int(version_keys.max()) + 1, np.inf, dtype=np.float64)
     draws[version_keys] = _complainer_draw(persons, c.seed)
-    return draws < threshold, draws
-
-
-def complainer_keep_mask(parquet_dims: Path, cfg: Any) -> Optional[np.ndarray]:
-    """The candidate mask of ``complainer_keep`` alone."""
-    keep = complainer_keep(parquet_dims, cfg)
-    return None if keep is None else keep[0]
+    return draws, most
 
 
 # ---------------------------------------------------------------------------

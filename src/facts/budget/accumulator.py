@@ -1,9 +1,12 @@
 """Budget accumulator (main-process side).
 
-Collects micro-aggregate dicts as they arrive from workers via IPC,
-then produces the final consolidated actuals DataFrame for the budget engine.
+Adds the micro-aggregate dicts arriving from workers into one running total
+per country, category, month and channel, then produces the consolidated
+actuals DataFrame for the budget engine.
 
-Memory: holds ~50K-200K summary rows in memory (a few MB even at 100M sales).
+Totals are held as whole cents and whole quantities, so they are exact and the
+same whatever order the chunks arrive in, and what is held does not grow with
+the number of sales rows.
 """
 from __future__ import annotations
 
@@ -27,6 +30,10 @@ class BudgetAccumulator:
         actuals = acc.finalize_sales()
     """
 
+    _KEY_COLS = ("country_id", "category_id", "year", "month", "channel_key")
+    # Add the pending parts into the totals once this many rows are pending.
+    _MERGE_ROWS_AT = 500_000
+
     def __init__(
         self,
         country_labels: np.ndarray,
@@ -35,11 +42,44 @@ class BudgetAccumulator:
         self._country_labels = country_labels
         self._category_labels = category_labels
         self._sales_parts: List[Dict[str, np.ndarray]] = []
+        self._pending_rows = 0
 
     def add_sales(self, micro: Optional[Dict[str, np.ndarray]]) -> None:
-        """Append a micro-aggregate from one worker chunk."""
-        if micro is not None and len(micro.get("sales_amount", [])) > 0:
-            self._sales_parts.append(micro)
+        """Take a micro-aggregate from one worker chunk."""
+        if micro is None or len(micro.get("sales_cents", [])) == 0:
+            return
+        part = {name: np.asarray(micro[name]) for name in self._KEY_COLS}
+        for name in ("sales_cents", "sales_qty"):
+            part[name] = np.rint(np.asarray(micro[name], dtype=np.float64)).astype(np.int64)
+        self._sales_parts.append(part)
+        self._pending_rows += len(part["sales_cents"])
+        held = len(self._sales_parts[0]["sales_cents"]) if len(self._sales_parts) > 1 else 0
+        if self._pending_rows >= max(self._MERGE_ROWS_AT, held):
+            self._merge()
+
+    def _merge(self) -> Dict[str, np.ndarray]:
+        """Add every held part into one total per key, sorted by key."""
+        parts = self._sales_parts
+        if len(parts) > 1 or self._pending_rows:
+            cols = {
+                name: np.concatenate([p[name] for p in parts])
+                for name in (*self._KEY_COLS, "sales_cents", "sales_qty")
+            }
+            keys = [cols[name] for name in self._KEY_COLS]
+            order = np.lexsort(keys[::-1])
+            keys = [k[order] for k in keys]
+            new_key = np.zeros(len(order), dtype=bool)
+            if len(order):
+                new_key[0] = True
+            for k in keys:
+                new_key[1:] |= k[1:] != k[:-1]
+            starts = np.flatnonzero(new_key)
+            merged = {name: k[starts] for name, k in zip(self._KEY_COLS, keys)}
+            for name in ("sales_cents", "sales_qty"):
+                merged[name] = np.add.reduceat(cols[name][order], starts) if len(order) else cols[name]
+            self._sales_parts = [merged]
+            self._pending_rows = 0
+        return self._sales_parts[0]
 
     # ------------------------------------------------------------------
     # Public finalize methods
@@ -56,22 +96,12 @@ class BudgetAccumulator:
         if not parts:
             return pd.DataFrame(columns=self._SALES_OUTPUT_COLS)
 
-        df = pd.DataFrame({
-            "country_id": np.concatenate([p["country_id"] for p in parts]),
-            "category_id": np.concatenate([p["category_id"] for p in parts]),
-            "year": np.concatenate([p["year"] for p in parts]),
-            "month": np.concatenate([p["month"] for p in parts]),
-            "channel_key": np.concatenate([p["channel_key"] for p in parts]),
-            "sales_amount": np.concatenate([p["sales_amount"] for p in parts]),
-            "sales_qty": np.concatenate([p["sales_qty"] for p in parts]),
+        totals = self._merge()
+        monthly = pd.DataFrame({
+            name: totals[name] for name in self._KEY_COLS
         })
-
-        # Re-aggregate (workers may produce overlapping month groups in rare edge
-        # cases if chunk boundaries split a month — this final groupby is the safety net)
-        monthly = df.groupby(
-            ["country_id", "category_id", "year", "month", "channel_key"],
-            as_index=False,
-        ).agg({"sales_amount": "sum", "sales_qty": "sum"})
+        monthly["sales_amount"] = totals["sales_cents"] / 100.0
+        monthly["sales_qty"] = totals["sales_qty"].astype(np.float64)
 
         # Map ids back to labels (with bounds check)
         country_ids = monthly["country_id"].to_numpy()
@@ -103,3 +133,4 @@ class BudgetAccumulator:
     def release(self) -> None:
         """Drop the held parts once finalize_sales() has been used."""
         self._sales_parts = []
+        self._pending_rows = 0

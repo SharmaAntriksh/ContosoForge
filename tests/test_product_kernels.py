@@ -1,0 +1,176 @@
+"""The Numba kernels of product choice give exactly the NumPy values."""
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from src.facts.sales.sales_logic.core import _product_kernels as kernels
+from src.facts.sales.sales_logic.core import product_choice as pc
+
+pytestmark = pytest.mark.skipif(not kernels.AVAILABLE, reason="Numba is not installed")
+
+_CYCLE = np.array([0, 12, 0, 24, 36, 1, 2, 48, 0, 96, 60, 7], dtype=np.int64)
+
+
+def _customers(rng, n=3000):
+    """Ordinary keys plus large and negative ones and the edges."""
+    keys = np.concatenate([
+        rng.integers(1, 2_000_000, n),
+        rng.integers(0, 2**62, 500),
+        rng.integers(-(2**62), 0, 100),
+        [0, 1, -1, 2**31 - 1, 2**31, -(2**31), 2**63 - 1, -(2**63)],
+    ])
+    return keys.astype(np.int64)
+
+
+def test_taste_matches_numpy():
+    rng = np.random.default_rng(7)
+    customer = _customers(rng)
+    k = 85
+    weight = rng.random((customer.size, k))
+    expected = weight * pc._taste(customer, k)
+    got = weight.copy()
+    kernels.taste_into(got, customer, pc._TASTE_SALT, pc._TASTE_FACTORS)
+    assert np.array_equal(got.view(np.uint64), expected.view(np.uint64))
+
+
+@pytest.mark.parametrize("month", [-601, -13, -1, 0, 1, 11, 600, 659, 1000])
+def test_due_matches_numpy(monkeypatch, month):
+    customer = _customers(np.random.default_rng(abs(month)))
+    monkeypatch.setattr(pc, "_USE_KERNELS", False)
+    expected = pc.replacement_due(customer, _CYCLE, month)
+    monkeypatch.setattr(pc, "_USE_KERNELS", True)
+    got = pc.replacement_due(customer, _CYCLE, month)
+    assert got.dtype == np.bool_
+    assert np.array_equal(got, expected)
+
+
+def test_apply_taste_matches_numpy(monkeypatch):
+    rng = np.random.default_rng(3)
+    customer = rng.integers(1, 1_000_000, 3000).astype(np.int32)  # CustomerKey is int32
+    weight = rng.random((customer.size, 20))
+    monkeypatch.setattr(pc, "_USE_KERNELS", False)
+    expected = weight.copy()
+    pc._apply_taste(expected, customer)
+    monkeypatch.setattr(pc, "_USE_KERNELS", True)
+    got = weight.copy()
+    pc._apply_taste(got, customer)
+    assert np.array_equal(got.view(np.uint64), expected.view(np.uint64))
+
+
+def test_no_subcategory_has_a_cycle(monkeypatch):
+    customer = np.arange(10, dtype=np.int64)
+    cycle = np.zeros(4, dtype=np.int64)
+    got = pc.replacement_due(customer, cycle, 600)
+    assert got.shape == (10, 4) and got.all()
+
+
+def _weights(rng, n=4000, k=85):
+    """Weights with zeros, tiny and huge values, as the scaled demand has."""
+    w = rng.random((n, k)) * rng.choice([1.0, 1e-6, 1e-12, 1e6], size=(n, k))
+    w[rng.random((n, k)) < 0.2] = 0.0
+    w[np.arange(n), rng.integers(0, k, n)] += 1e-3   # every row has some weight
+    return w
+
+
+@pytest.mark.parametrize("use_rows", [False, True])
+def test_pick_rows_matches_numpy(monkeypatch, use_rows):
+    rng = np.random.default_rng(11)
+    weight = _weights(rng)
+    rows = rng.choice(weight.shape[0], 2500, replace=False) if use_rows else None
+    u = rng.random(2500 if use_rows else weight.shape[0])
+    u[:5] = [0.0, 1.0, 1.0 - 1e-9, 1.0 - 1e-12, 0.5]
+    monkeypatch.setattr(pc, "_USE_KERNELS", False)
+    expected = pc._pick_rows(weight, u, rows=rows)
+    monkeypatch.setattr(pc, "_USE_KERNELS", True)
+    assert np.array_equal(pc._pick_rows(weight, u, rows=rows), expected)
+
+
+@pytest.mark.parametrize("use_kernels", [False, True])
+def test_pick_rows_needs_weight(monkeypatch, use_kernels):
+    monkeypatch.setattr(pc, "_USE_KERNELS", use_kernels)
+    weight = np.ones((3, 4))
+    weight[1] = 0.0
+    with pytest.raises(pc.SalesError):
+        pc._pick_rows(weight, np.full(3, 0.5))
+    weight[1, 0] = np.nan
+    with pytest.raises(pc.SalesError):
+        pc._pick_rows(weight, np.full(3, 0.5))
+
+
+def test_scaling_matches_numpy():
+    rng = np.random.default_rng(5)
+    weight = _weights(rng, n=3000, k=40)
+    rows = np.sort(rng.choice(3000, 1800, replace=False))
+    keep = rng.random((rows.size, 40)) < 0.7
+    expected = weight.copy()
+    expected[rows] *= np.where(keep, 1.0, 1e-6)
+    got = weight.copy()
+    kernels.scale_rows_where_false(got, rows, keep, 1e-6)
+    assert np.array_equal(got.view(np.uint64), expected.view(np.uint64))
+
+    carries = rng.random((50, 40)) < 0.8
+    store = rng.integers(0, 50, 3000)
+    expected = weight * np.where(carries[store], 1.0, 1e-12)
+    got = weight.copy()
+    kernels.scale_not_carried(got, carries, store, 1e-12)
+    assert np.array_equal(got.view(np.uint64), expected.view(np.uint64))
+
+
+def test_demand_matches_numpy():
+    rng = np.random.default_rng(9)
+    n, k = 3000, 85
+    mass = rng.random((6, k))
+    row_of = rng.integers(0, 6, n)
+    customer = _customers(rng, n)[:n]
+    expected = mass[row_of] * pc._taste(customer, k)
+    got = np.empty((n, k))
+    kernels.demand_into(got, mass, row_of, customer, pc._TASTE_SALT, pc._TASTE_FACTORS)
+    assert np.array_equal(got.view(np.uint64), expected.view(np.uint64))
+
+
+def test_rows_are_checked_before_the_kernels(monkeypatch):
+    monkeypatch.setattr(pc, "_USE_KERNELS", True)
+    weight = np.ones((4, 3))
+    with pytest.raises(pc.SalesError):
+        pc._pick_rows(weight, np.full(2, 0.5), rows=np.array([0, 4]))
+    with pytest.raises(pc.SalesError):
+        pc._pick_rows(weight, np.full(3, 0.5), rows=np.array([0, 1]))
+    assert np.array_equal(pc._valid_rows(np.array([-1, 0, -4]), 4, "row"), [3, 0, 0])
+    with pytest.raises(pc.SalesError):
+        pc._valid_rows(np.array([-5]), 4, "row")
+    assert pc._valid_rows(np.empty(0, dtype=np.int64), 0, "row").size == 0
+
+
+def _run_python(code, extra_path=None):
+    env = dict(os.environ)
+    if extra_path is not None:
+        env["PYTHONPATH"] = str(extra_path)
+    root = Path(__file__).resolve().parents[1]
+    return subprocess.run(
+        [sys.executable, "-c", code], cwd=root, env=env, capture_output=True, text=True, check=True,
+    ).stdout.strip()
+
+
+def test_numba_loads_only_when_products_are_picked():
+    out = _run_python(
+        "import sys\n"
+        "from src.facts.sales.sales_logic.core import product_choice as pc\n"
+        "before = 'numba' in sys.modules\n"
+        "pc._kernels()\n"
+        "print(before, 'numba' in sys.modules)"
+    )
+    assert out == "False True"
+
+
+def test_numpy_code_is_used_when_numba_fails_to_load(tmp_path):
+    (tmp_path / "numba.py").write_text("raise OSError('compiler library missing')\n")
+    out = _run_python(
+        "from src.facts.sales.sales_logic.core import product_choice as pc\n"
+        "print(pc._kernels())",
+        extra_path=tmp_path,
+    )
+    assert out == "None"

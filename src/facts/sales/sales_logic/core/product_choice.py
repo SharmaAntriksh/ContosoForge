@@ -32,6 +32,42 @@ from src.utils.hashing import GOLDEN, hash_i64, hash_u01, splitmix64
 
 from ..weights import normal_ppf
 
+# Compiled loops of ``_product_kernels`` when Numba is installed; they give
+# exactly the NumPy values. None until first needed, so only the processes that
+# pick products pay for importing Numba. Tests set it to True or False.
+_USE_KERNELS: Optional[bool] = None
+
+
+def _kernels():
+    """The compiled kernels module, or None to use the NumPy code."""
+    global _USE_KERNELS
+    if _USE_KERNELS is False:
+        return None
+    from . import _product_kernels
+    if _USE_KERNELS is None:
+        _USE_KERNELS = _product_kernels.AVAILABLE
+    return _product_kernels if _USE_KERNELS else None
+
+
+def _valid_rows(index: np.ndarray, size: int, what: str) -> np.ndarray:
+    """``index`` as int64 rows in ``[0, size)``, wrapping negatives as NumPy does.
+
+    The compiled kernels do not check bounds, so an index NumPy would refuse
+    must fail here instead of reading other memory.
+    """
+    index = np.asarray(index, dtype=np.int64)
+    if index.size == 0:
+        return index
+    low, high = int(index.min()), int(index.max())
+    if low < -size or high >= size:
+        raise SalesError(f"{what} is outside the {size} rows it indexes")
+    return np.where(index < 0, index + size, index) if low < 0 else index
+
+
+def _same_shape(got: tuple, expected: tuple, what: str) -> None:
+    if tuple(got) != tuple(expected):
+        raise SalesError(f"{what} has shape {tuple(got)}, expected {tuple(expected)}")
+
 _SUBCATEGORY_SALT = np.uint64(0x9D0D000100000000)
 _PRODUCT_SALT = np.uint64(0x9D0D000200000000)
 _BASKET_SALT = np.uint64(0x9D0D000300000000)
@@ -182,6 +218,23 @@ def _taste(customer: np.ndarray, n_subcats: int) -> np.ndarray:
     return _TASTE_FACTORS[(mixed >> np.uint64(56)).astype(np.int64)]
 
 
+def _apply_taste(weight: np.ndarray, customer: np.ndarray) -> None:
+    """Multiply ``weight`` [order, subcategory] by each customer's taste, in place."""
+    kernels = _kernels()
+    if kernels is not None:
+        kernels.taste_into(
+            weight, np.asarray(customer, dtype=np.int64), _TASTE_SALT, _TASTE_FACTORS,
+        )
+    else:
+        weight *= _taste(customer, weight.shape[1])
+
+
+def _cycle_salts(k: int) -> tuple[np.ndarray, np.ndarray]:
+    """Salts of the two due-month draws of each subcategory."""
+    at = [_salt(_CYCLE_SALT, 2 * j) for j in range(k)]
+    return np.array(at, dtype=np.uint64), np.array([_salt(s, 1) for s in at], dtype=np.uint64)
+
+
 def replacement_due(customer: np.ndarray, cycle: np.ndarray, month: int) -> np.ndarray:
     """Bool [customer, subcategory]: whether this is a month to buy the item.
 
@@ -189,6 +242,13 @@ def replacement_due(customer: np.ndarray, cycle: np.ndarray, month: int) -> np.n
     half of the cycle, so two purchases are at least half a cycle apart.
     ``month`` counts from 1970, so another start or end date changes nothing.
     """
+    kernels = _kernels()
+    if kernels is not None:
+        salt_at, salt_due = _cycle_salts(cycle.size)
+        return kernels.due_matrix(
+            np.asarray(customer, dtype=np.int64), np.asarray(cycle, dtype=np.int64),
+            int(month), salt_at, salt_due,
+        )
     out = np.ones((customer.size, cycle.size), dtype=bool)
     for k in np.flatnonzero(cycle > 0):
         length = int(cycle[k])
@@ -241,11 +301,22 @@ def _demand(tables, buyers, income_strength, org_strength):
     n, k = buyers.customer.size, tables.n_subcats
     weight = np.empty((n, k), dtype=np.float64)
     context = buyers.channel_group * 6 + buyers.south * 3 + buyers.gender
-    for c in np.unique(context):
-        pick = tables.context(int(c) // 6, int(c) % 6 // 3, int(c) % 3)
-        weight[context == c] = pick.mass
-
-    weight *= _taste(buyers.customer, k)
+    kernels = _kernels()
+    if kernels is not None:
+        contexts, row_of = np.unique(context, return_inverse=True)
+        mass = np.stack([
+            tables.context(int(c) // 6, int(c) % 6 // 3, int(c) % 3).mass for c in contexts
+        ]) if contexts.size else np.empty((0, k), dtype=np.float64)
+        _same_shape(mass.shape[1:], (k,), "Subcategory demand")
+        kernels.demand_into(
+            weight, mass, row_of.astype(np.int64, copy=False),
+            np.asarray(buyers.customer, dtype=np.int64), _TASTE_SALT, _TASTE_FACTORS,
+        )
+    else:
+        for c in np.unique(context):
+            pick = tables.context(int(c) // 6, int(c) % 6 // 3, int(c) % 3)
+            weight[context == c] = pick.mass
+        _apply_taste(weight, buyers.customer)
 
     if income_strength > 0:
         level = np.asarray(State.subcat_price_level, dtype=np.float64)
@@ -262,8 +333,21 @@ def _demand(tables, buyers, income_strength, org_strength):
     return weight, context
 
 
-def _pick_rows(weight: np.ndarray, u: np.ndarray) -> np.ndarray:
-    """Column drawn per row of a weight matrix; every row needs some weight."""
+def _pick_rows(weight: np.ndarray, u: np.ndarray, rows: Optional[np.ndarray] = None) -> np.ndarray:
+    """Column drawn per row of a weight matrix (or per row in ``rows``); every row needs some weight."""
+    kernels = _kernels()
+    if kernels is not None:
+        if rows is None:
+            rows = np.arange(weight.shape[0], dtype=np.int64)
+        rows = _valid_rows(rows, weight.shape[0], "Order row")
+        u = np.asarray(u, dtype=np.float64)
+        _same_shape(u.shape, rows.shape, "Draws")
+        out = np.empty(rows.size, dtype=np.int64)
+        if not kernels.pick_rows(weight, rows, u, out):
+            raise SalesError("An order has no product it can contain")
+        return out
+    if rows is not None:
+        weight = weight[rows]
     cum = np.cumsum(weight, axis=1)
     total = cum[:, -1]
     if np.any(~(total > 0)):
@@ -327,12 +411,25 @@ def _choose_batch(tables, buyers, order, month_index, *, basket, income_strength
     if person.size and cycle.any():
         due = replacement_due(buyers.customer[person], cycle_months, month_index)
         due &= buyers.main[person, None] | ~cycle
-        weight[person] *= np.where(due, 1.0, _TOO_SOON)
+        kernels = _kernels()
+        if kernels is not None:
+            _same_shape(due.shape, (person.size, weight.shape[1]), "Due months")
+            kernels.scale_rows_where_false(weight, person, due, _TOO_SOON)
+        else:
+            weight[person] *= np.where(due, 1.0, _TOO_SOON)
     need = buyers.need.copy()
     if State.store_carries_subcat is not None:
-        carried = np.asarray(State.store_carries_subcat)[buyers.store]
-        weight *= np.where(carried, 1.0, _NOT_CARRIED)
-        need[~carried[np.arange(n), np.maximum(need, 0)]] = -1
+        carries = np.asarray(State.store_carries_subcat)
+        store = np.asarray(buyers.store, dtype=np.int64)
+        kernels = _kernels()
+        if kernels is not None:
+            _same_shape(carries.shape[1:], weight.shape[1:], "Store assortment")
+            kernels.scale_not_carried(
+                weight, carries, _valid_rows(store, carries.shape[0], "StoreKey"), _NOT_CARRIED,
+            )
+        else:
+            weight *= np.where(carries[store], 1.0, _NOT_CARRIED)
+        need[~carries[store, np.maximum(need, 0)]] = -1
     need[weight[np.arange(n), np.maximum(need, 0)] <= 0] = -1
     companions = np.asarray(State.subcat_companions)
     price_rank = np.asarray(State.product_price_rank, dtype=np.float64)
@@ -344,15 +441,17 @@ def _choose_batch(tables, buyers, order, month_index, *, basket, income_strength
         who = buyers.part(at)
         line = np.full(at.size, step + 1, dtype=np.int64)
         number = order[at]
-        w = weight[at]
+        u_subcat = hash_u01(_SUBCATEGORY_SALT, number, line)
+        subcat = _pick_rows(weight, u_subcat, rows=at)
         if step > 0 and basket > 0:
-            together = hash_u01(_BASKET_SALT, number, line) < basket
-            matching = w[together] * companions[first[at[together]]]
+            together = np.flatnonzero(hash_u01(_BASKET_SALT, number, line) < basket)
+            w = weight[at[together]]
+            matching = w * companions[first[at[together]]]
             # Keep to matching products only when the store has some.
-            some = matching.sum(axis=1) > w[together].sum(axis=1) * _TOO_SOON * 10
-            rows = np.flatnonzero(together)[some]
-            w[rows] = matching[some]
-        subcat = _pick_rows(w, hash_u01(_SUBCATEGORY_SALT, number, line))
+            some = matching.sum(axis=1) > w.sum(axis=1) * _TOO_SOON * 10
+            rows = together[some]
+            if rows.size:
+                subcat[rows] = _pick_rows(matching[some], u_subcat[rows])
         if step == 0:
             subcat = np.where(need >= 0, need, subcat)
         product = _usual_product(tables, who, subcat, number, line)

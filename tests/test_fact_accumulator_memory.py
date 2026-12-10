@@ -1,8 +1,8 @@
 """Streamed facts hold only what they can use, and do not depend on chunk order.
 
 Wishlists keep the purchases of their participants only, complaints keep the
-order lines of the customers who could be chosen, and stock keeps its keys as
-int32. Complainers are chosen by a fixed hash of the person, so the complaints
+order lines of the customers who could be chosen, stock keeps its keys as
+int32, and budget keeps one exact total per key. Complainers are chosen by a fixed hash of the person, so the complaints
 are the same whatever order the sales chunks arrive in.
 """
 from __future__ import annotations
@@ -15,15 +15,15 @@ import pytest
 
 from src.facts.complaints.accumulator import ComplaintsAccumulator
 from src.facts.complaints.runner import (
-    _candidate_threshold,
     _choose_complainers,
+    _complainer_count,
     _complainer_draw,
     _ComplaintsCfg,
     complainer_keep,
-    complainer_keep_mask,
 )
 from src.facts.inventory.accumulator import InventoryAccumulator
 from src.defaults import NS_PER_DAY
+from src.exceptions import SalesError
 from src.facts.budget.accumulator import BudgetAccumulator
 from src.facts.shared.base_accumulator import (
     days_to_ns,
@@ -110,22 +110,45 @@ class TestCompactTypes:
             assert days_to_ns(kept).tolist() == ns.tolist()
 
 
+_DRAWS = np.array([np.inf, 0.9, 0.1, 0.8, 0.7, 0.2, 0.6, 0.5, 0.4, 0.3])
+
+
 class TestComplaintsAccumulatorKeep:
-    def test_keeps_only_candidates_but_records_every_customer(self):
-        mask = np.zeros(10, dtype=bool)
-        mask[[2, 5]] = True
-        acc = ComplaintsAccumulator(keep_customers=mask)
+    def test_keeps_only_the_lowest_but_records_every_customer(self):
+        acc = ComplaintsAccumulator(_DRAWS, keep_lowest=2)
         acc.add(_complaint_part([1, 2, 3, 5, 5]))
         df = acc.finalize()
         assert sorted(df["CustomerKey"].tolist()) == [2, 5, 5]
         assert acc.customer_keys().tolist() == [1, 2, 3, 5]
 
-    def test_has_data_when_no_line_is_kept(self):
-        acc = ComplaintsAccumulator(keep_customers=np.zeros(10, dtype=bool))
-        acc.add(_complaint_part([1, 3]))
+    def test_has_data_when_a_chunk_keeps_no_line(self):
+        acc = ComplaintsAccumulator(_DRAWS, keep_lowest=1)
+        acc.add(_complaint_part([2]))
+        acc.add(_complaint_part([1, 3], start_order=10))
         assert acc.has_data
-        assert len(acc.finalize()) == 0
-        assert acc.customer_keys().tolist() == [1, 3]
+        assert acc.finalize()["CustomerKey"].tolist() == [2]
+        assert acc.customer_keys().tolist() == [1, 2, 3]
+
+    def test_keeps_everyone_until_enough_are_seen(self):
+        acc = ComplaintsAccumulator(_DRAWS, keep_lowest=3)
+        acc.add(_complaint_part([1, 3]))
+        assert sorted(acc.finalize()["CustomerKey"].tolist()) == [1, 3]
+
+    def test_held_lines_are_dropped_once_out_of_the_lowest(self):
+        acc = ComplaintsAccumulator(_DRAWS, keep_lowest=1)
+        acc.add(_complaint_part([1, 1]))
+        acc.add(_complaint_part([2], start_order=10))
+        held = np.concatenate([p["customer_key"] for p in acc._parts])
+        assert held.tolist() == [2]
+
+    def test_keys_outside_the_draws_are_kept(self):
+        acc = ComplaintsAccumulator(_DRAWS, keep_lowest=1)
+        acc.add(_complaint_part([2, 50]))
+        assert sorted(acc.finalize()["CustomerKey"].tolist()) == [2, 50]
+
+    def test_draws_and_count_go_together(self):
+        with pytest.raises(SalesError):
+            ComplaintsAccumulator(_DRAWS)
 
     def test_finalize_is_in_key_order_whatever_the_chunk_order(self):
         first = _complaint_part([4, 1], start_order=100)
@@ -209,37 +232,34 @@ class TestComplainerChoice:
         cutoff = np.sort(draws)[len(chosen) - 1]
         assert set(chosen.tolist()) == set(keys[draws <= cutoff].tolist())
 
-    def test_threshold(self):
-        assert _candidate_threshold(0.03, 48_000) == pytest.approx(0.09 + 200 / 48_000)
-        assert _candidate_threshold(0.03, 100) == 1.0
-        assert _candidate_threshold(0.5, 1_000_000) == 1.0
+    def test_count(self):
+        assert _complainer_count(48_000, 0.03) == 1_440
+        assert _complainer_count(10, 0.01) == 1
+        assert _complainer_count(0, 0.5) == 1
 
 
-class TestComplainerKeepMask:
+class TestComplainerKeep:
     def _cfg(self, rate=0.03, enabled=True):
         section = SimpleNamespace(enabled=enabled, complaint_rate=rate, seed=600)
         return _cfg(complaints=section)
 
-    def test_covers_every_possible_complainer(self, tmp_path):
+    def test_draws_and_most_complainers(self, tmp_path):
         _write_customers(tmp_path, 20_000)
-        cfg = self._cfg()
-        mask = complainer_keep_mask(tmp_path, cfg)
-        assert mask is not None
+        keep = complainer_keep(tmp_path, self._cfg())
+        assert keep is not None
+        draws, most = keep
+        assert most == 600
+        assert np.isinf(draws[0])  # key 0 is no customer
         keys = np.arange(1, 20_001, dtype=np.int64)
-        assert 0.05 < mask[keys].mean() < 0.15
-        c = _ComplaintsCfg(complaint_rate=0.03, seed=600)
-        # Whichever half of the customers buy, their complainers are kept.
-        for buyers in (keys, keys[::2], keys[1::2]):
-            chosen = _choose_complainers(buyers, c)
-            assert mask[chosen].all()
+        assert draws[keys].tolist() == _complainer_draw(keys, 600).tolist()
 
     def test_none_when_off_or_keeping_everything(self, tmp_path):
         _write_customers(tmp_path, 100)
-        assert complainer_keep_mask(tmp_path, self._cfg(enabled=False)) is None
-        assert complainer_keep_mask(tmp_path, self._cfg()) is None
+        assert complainer_keep(tmp_path, self._cfg(enabled=False)) is None
+        assert complainer_keep(tmp_path, self._cfg(rate=1.0)) is None
 
     def test_none_without_customers(self, tmp_path):
-        assert complainer_keep_mask(tmp_path, self._cfg()) is None
+        assert complainer_keep(tmp_path, self._cfg()) is None
 
     def _held_complainers(self, keep, buyer_chunks, c):
         acc = ComplaintsAccumulator(*keep)
@@ -253,37 +273,31 @@ class TestComplainerKeepMask:
 
     def test_few_buyers_still_keep_their_complainers(self, tmp_path):
         # 1,000 customers, 10 buy, 1% complain: the one complainer's draw is
-        # often far above the threshold, but it is among the lowest seen.
+        # often high, but it is among the lowest seen.
         _write_customers(tmp_path, 1_000)
-        cfg = self._cfg(rate=0.01)
-        keep = complainer_keep(tmp_path, cfg)
-        assert keep is not None
-        mask, draws = keep
-        assert np.isinf(draws[0]) and not mask[0]  # key 0 is no customer
+        keep = complainer_keep(tmp_path, self._cfg(rate=0.01))
         c = _ComplaintsCfg(complaint_rate=0.01, seed=600)
         rng = np.random.default_rng(1)
-        outside = 0
         for _ in range(200):
             buyers = rng.choice(np.arange(1, 1_001), size=10, replace=False)
             chosen, held = self._held_complainers(keep, [buyers[:4], buyers[4:]], c)
-            outside += int(not mask[chosen].all())
             assert set(chosen.tolist()) <= held
-        assert outside > 0  # the threshold alone would have lost some
 
-    def test_lowest_draws_kept_whatever_the_chunk_order(self, tmp_path, monkeypatch):
-        monkeypatch.setattr(ComplaintsAccumulator, "_KEEP_LOWEST", 5)
+    @pytest.mark.parametrize("rate", [0.0001, 0.03])
+    def test_complainers_kept_whatever_the_chunk_order(self, tmp_path, rate):
         _write_customers(tmp_path, 20_000)
-        cfg = self._cfg(rate=0.0001)
-        keep = complainer_keep(tmp_path, cfg)
-        c = _ComplaintsCfg(complaint_rate=0.0001, seed=600)
+        keep = complainer_keep(tmp_path, self._cfg(rate=rate))
+        c = _ComplaintsCfg(complaint_rate=rate, seed=600)
         rng = np.random.default_rng(2)
-        buyers = rng.choice(np.arange(1, 20_001), size=40_000 // 4, replace=False)
-        chunks = np.array_split(buyers, 8)
+        buyers = rng.choice(np.arange(1, 20_001), size=10_000, replace=False)
+        # Each buyer buys in two chunks, so held lines get dropped later.
+        chunks = np.array_split(np.concatenate([buyers, rng.permutation(buyers)]), 8)
         for perm in (range(8), range(7, -1, -1), rng.permutation(8)):
             chosen, held = self._held_complainers(keep, [chunks[i] for i in perm], c)
+            assert len(chosen) == round(10_000 * rate) or len(chosen) == 1
             assert set(chosen.tolist()) <= held
 
-    def test_lowest_kept_are_few(self, tmp_path):
+    def test_held_lines_are_few(self, tmp_path):
         _write_customers(tmp_path, 20_000)
         keep = complainer_keep(tmp_path, self._cfg())
         acc = ComplaintsAccumulator(*keep)
@@ -291,9 +305,9 @@ class TestComplainerKeepMask:
         for chunk in np.array_split(keys, 10):
             acc.add(_complaint_part(chunk))
         held = sum(len(p["customer_key"]) for p in acc._parts)
-        # The threshold keeps about a tenth; the lowest 1,000 seen add only
-        # the few customers that were among them before later chunks came.
-        assert held < int(keep[0][keys].sum()) + 2_000
+        # 600 can complain; lines checked against a slightly higher earlier
+        # cutoff may stay, but far fewer than a tenth of the customers.
+        assert 600 <= held < 800
 
 
 class TestWishlistKeep:
@@ -547,7 +561,7 @@ class TestRelease:
         budget.add_sales({
             "country_id": np.array([0]), "category_id": np.array([0]),
             "year": np.array([2021]), "month": np.array([1]), "channel_key": np.array([1]),
-            "sales_amount": np.array([10.0]), "sales_qty": np.array([1.0]),
+            "sales_cents": np.array([1000.0]), "sales_qty": np.array([1.0]),
         })
         for acc in (stock, wish, budget):
             assert acc.has_data
@@ -564,3 +578,56 @@ class TestRelease:
         assert df["CustomerKey"].tolist() == [1, 2]
         assert df["FirstPurchaseDate"].values.view(np.int64).tolist() == [4, 3]
         assert df["CustomerKey"].dtype == np.int64
+
+
+def _budget_part(rng, n=200):
+    return {
+        "country_id": rng.integers(0, 3, n).astype(np.int32),
+        "category_id": rng.integers(0, 4, n).astype(np.int32),
+        "year": rng.integers(2021, 2024, n).astype(np.int16),
+        "month": rng.integers(1, 13, n).astype(np.int8),
+        "channel_key": rng.integers(1, 4, n).astype(np.int32),
+        "sales_cents": rng.integers(1, 10**9, n).astype(np.float64),
+        "sales_qty": rng.integers(1, 1000, n).astype(np.float64),
+    }
+
+
+class TestBudgetTotals:
+    _LABELS = (np.array(["US", "UK", "DE"]), np.array(["A", "B", "C", "D"]))
+
+    def _run(self, parts):
+        acc = BudgetAccumulator(*self._LABELS)
+        for part in parts:
+            acc.add_sales(part)
+        return acc, acc.finalize_sales()
+
+    def test_same_totals_whatever_the_chunk_order(self, monkeypatch):
+        monkeypatch.setattr(BudgetAccumulator, "_MERGE_ROWS_AT", 300)
+        rng = np.random.default_rng(5)
+        parts = [_budget_part(rng) for _ in range(12)]
+        _, forward = self._run(parts)
+        _, backward = self._run(parts[::-1])
+        pd.testing.assert_frame_equal(forward, backward)
+        # Matches adding everything up at once, to the cent.
+        everything = pd.DataFrame({k: np.concatenate([p[k] for p in parts]) for k in parts[0]})
+        expected = everything.groupby(
+            ["country_id", "category_id", "year", "month", "channel_key"],
+        )["sales_cents"].sum()
+        assert (forward["SalesAmount"] * 100).round().astype(np.int64).tolist() == expected.astype(np.int64).tolist()
+        assert forward["SalesQuantity"].dtype == np.float64
+
+    def test_held_rows_stay_near_one_per_key(self, monkeypatch):
+        monkeypatch.setattr(BudgetAccumulator, "_MERGE_ROWS_AT", 300)
+        rng = np.random.default_rng(6)
+        acc, _ = self._run([])
+        for _ in range(50):
+            acc.add_sales(_budget_part(rng))
+        held = sum(len(p["sales_cents"]) for p in acc._sales_parts)
+        assert held <= 3 * 4 * 3 * 12 * 3 + 2 * 300
+
+    def test_sorted_by_key(self):
+        rng = np.random.default_rng(7)
+        _, df = self._run([_budget_part(rng), _budget_part(rng)])
+        keys = df[["Country", "Category", "Year", "Month", "ChannelKey"]]
+        assert not keys.duplicated().any()
+        assert df["Year"].dtype == np.int16 and df["Month"].dtype == np.int8

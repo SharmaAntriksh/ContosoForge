@@ -352,9 +352,10 @@ def _customer_mask(build, parquet_folder_p, cfg, label):
     except (FileNotFoundError, OSError, KeyError, ValueError) as exc:
         info(f"{label}: keeping every customer's sales lines ({exc})")
         return None
-    if mask is not None:
-        kept = mask[0] if isinstance(mask, tuple) else mask
-        debug(f"{label}: keeping the sales lines of {int(kept.sum()):,} customer keys")
+    if isinstance(mask, tuple):
+        debug(f"{label}: keeping the sales lines of the {mask[1]:,} lowest-draw buyers")
+    elif mask is not None:
+        debug(f"{label}: keeping the sales lines of {int(mask.sum()):,} customer keys")
     return mask
 
 

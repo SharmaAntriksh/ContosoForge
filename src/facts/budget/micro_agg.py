@@ -216,7 +216,7 @@ def micro_aggregate_sales(
 
     Output: dict of aligned arrays (each ~500-2000 rows):
         country_id, category_id, year, month, channel_key,
-        sales_amount (Quantity * NetPrice), sales_qty
+        sales_cents (Quantity * NetPrice in whole cents), sales_qty
 
     Uses np.bincount with a flat composite key — O(n) single pass,
     no sorting, no structured arrays.
@@ -230,8 +230,11 @@ def micro_aggregate_sales(
     qty = table.column("Quantity").to_numpy(zero_copy_only=False).astype(np.float64, copy=False)
     net_price = table.column("NetPrice").to_numpy(zero_copy_only=False).astype(np.float64, copy=False)
 
+    # NetPrice is rounded to cents and Quantity is whole, so each line is a
+    # whole number of cents. Summing whole numbers is exact in float64 (up to
+    # 2**53), so chunk sums can be added in any order and give the same total.
     result = _aggregate_via_bincount(dims, {
-        "sales_amount": qty * net_price,
+        "sales_cents": np.rint(qty * net_price * 100.0),
         "sales_qty": qty,
     })
     # Sales micro-agg always returns a dict (even if empty — caller checks length)
@@ -241,6 +244,6 @@ def micro_aggregate_sales(
         "year": np.empty(0, dtype=np.int16),
         "month": np.empty(0, dtype=np.int8),
         "channel_key": np.empty(0, dtype=np.int32),
-        "sales_amount": np.empty(0, dtype=np.float64),
+        "sales_cents": np.empty(0, dtype=np.float64),
         "sales_qty": np.empty(0, dtype=np.float64),
     }
