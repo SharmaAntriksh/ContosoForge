@@ -174,3 +174,73 @@ def test_numpy_code_is_used_when_numba_fails_to_load(tmp_path):
         extra_path=tmp_path,
     )
     assert out == "None"
+
+
+@pytest.mark.parametrize("seed", range(4))
+def test_pick_in_groups_matches_numpy(seed):
+    rng = np.random.default_rng(seed)
+    n_products, k = 3_000, 60
+    pos = rng.integers(0, k, n_products)
+    pos[pos == 7] = 8                                # subcategory 7 has no products
+    rows = np.argsort(pos, kind="stable")
+    offsets = np.concatenate(([0], np.cumsum(np.bincount(pos, minlength=k)))).astype(np.int64)
+    weights = [rng.random(n_products) * (rng.random(n_products) > 0.2) for _ in range(5)]
+    picks = [pc._GroupedPick(rows, offsets, w) for w in weights]
+    n = 20_000
+    context = rng.integers(0, 5, n)
+    group = rng.integers(0, k, n)
+    group[group == 7] = 9
+    u = rng.random(n)
+    u[:50] = [0.0, 1.0 - 1e-9, 1.0, np.nextafter(1.0, 0.0), 0.5] * 10
+    expected = np.empty(n, dtype=np.int64)
+    for c, pick in enumerate(picks):
+        at = context == c
+        expected[at] = pick(group[at], u[at])
+    got = np.empty(n, dtype=np.int64)
+    kernels.pick_in_groups(
+        np.stack([p.cum for p in picks]), offsets, rows, context.astype(np.int64), group, u, got,
+    )
+    assert np.array_equal(got, expected)
+
+
+class _Tables:
+    """Just what ``_product_in`` reads from ``ProductTables``."""
+
+    def __init__(self, rng, n_products=800, k=20):
+        pos = rng.integers(0, k, n_products)
+        self.n_subcats = k
+        self.rows = np.argsort(pos, kind="stable")
+        self.offsets = np.concatenate(
+            ([0], np.cumsum(np.bincount(pos, minlength=k)))).astype(np.int64)
+        self.picks = {
+            c: pc._GroupedPick(self.rows, self.offsets, rng.random(n_products)) for c in range(12)
+        }
+
+    def context(self, channel, south, gender):
+        return self.picks[channel * 6 + south * 3 + gender]
+
+
+@pytest.mark.parametrize("bad", [None, -1, -20])
+def test_product_in_matches_numpy(monkeypatch, bad):
+    # Negative subcategories never occur, but the NumPy indexing of them stays.
+    rng = np.random.default_rng(5)
+    tables = _Tables(rng)
+    n = 4000
+    context = rng.integers(0, 12, n)
+    subcat = rng.integers(0, tables.n_subcats, n)
+    if bad is not None:
+        subcat[::50] = bad
+    u = rng.random(n)
+    monkeypatch.setattr(pc, "_USE_KERNELS", False)
+    expected = pc._product_in(tables, context, subcat, u)
+    monkeypatch.setattr(pc, "_USE_KERNELS", True)
+    assert np.array_equal(pc._product_in(tables, context, subcat, u), expected)
+
+
+def test_product_in_refuses_a_subcategory_past_the_end(monkeypatch):
+    tables = _Tables(np.random.default_rng(6))
+    subcat = np.array([0, tables.n_subcats])
+    for use in (False, True):
+        monkeypatch.setattr(pc, "_USE_KERNELS", use)
+        with pytest.raises(IndexError):
+            pc._product_in(tables, np.zeros(2, dtype=np.int64), subcat, np.full(2, 0.5))

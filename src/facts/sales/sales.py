@@ -843,59 +843,77 @@ def generate_sales_fact(
     )
     worker_metric_started = time.perf_counter()
 
+    streaming_merge = None
     try:
-        for result in iter_imap_unordered(
-            tasks=batched_tasks,
-            task_fn=_worker_task,
-            spec=pool_spec,
-            initializer=init_sales_worker,
-            initargs=(worker_cfg,),
-        ):
-            if isinstance(result, list):
-                for r in result:
+        try:
+            # The run's authoritative per-table schemas, derived from the same
+            # worker_cfg the workers use. The parquet merge and the Delta commit
+            # adopt them instead of sniffing an arbitrary part file.
+            sales_schema_by_table = (
+                build_worker_schemas_from_cfg(worker_cfg).schema_by_table
+                if file_format in {"parquet", "deltaparquet"}
+                else None
+            )
+            # Parquet runs that merge their chunks merge them while the workers run.
+            if file_format == "parquet" and merge_parquet:
+                streaming_merge = StreamingParquetMerge(
+                    tables, output_paths, len(tasks), compression, sales_schema_by_table)
+
+            for result in iter_imap_unordered(
+                tasks=batched_tasks,
+                task_fn=_worker_task,
+                spec=pool_spec,
+                initializer=init_sales_worker,
+                initargs=(worker_cfg,),
+            ):
+                if isinstance(result, list):
+                    for r in result:
+                        completed_units += 1
+                        collector.record(r, completed_units, total_units)
+                        if streaming_merge is not None:
+                            streaming_merge.record(r)
+                else:
                     completed_units += 1
-                    collector.record(r, completed_units, total_units)
-            else:
-                completed_units += 1
-                collector.record(result, completed_units, total_units)
+                    collector.record(result, completed_units, total_units)
+                    if streaming_merge is not None:
+                        streaming_merge.record(result)
+        finally:
+            _shm.cleanup()
+
+        log_write_metric(
+            "sales_worker_generation_write",
+            elapsed_seconds=time.perf_counter() - worker_metric_started,
+            output_paths=[output_paths.table_out_dir(table) for table in tables],
+            rows=total_rows,
+            codec=file_format,
+            detail=(
+                f"chunks={total_units},workers={n_workers},"
+                f"build_worker_s={collector.metric_totals.get('build_seconds', 0.0):.3f},"
+                f"write_worker_s={collector.metric_totals.get('write_seconds', 0.0):.3f}"
+            ),
+        )
+
+        # Final assembly (delta writes, CSV re-chunking, or parquet merge).
+        return _assemble_output(
+            file_format, tables, output_paths, collector,
+            partition_cols, sales_cfg, sales_output, out_folder_p,
+            chunk_size, delete_chunks, merge_parquet, compression,
+            row_group_size, optimize_after_merge,
+            order_id_int64=_order_id_int64,
+            schema_by_table=sales_schema_by_table,
+            streaming_merge=streaming_merge,
+        )
     finally:
-        _shm.cleanup()
-
-    log_write_metric(
-        "sales_worker_generation_write",
-        elapsed_seconds=time.perf_counter() - worker_metric_started,
-        output_paths=[output_paths.table_out_dir(table) for table in tables],
-        rows=total_rows,
-        codec=file_format,
-        detail=(
-            f"chunks={total_units},workers={n_workers},"
-            f"build_worker_s={collector.metric_totals.get('build_seconds', 0.0):.3f},"
-            f"write_worker_s={collector.metric_totals.get('write_seconds', 0.0):.3f}"
-        ),
-    )
-
-    # Final assembly (delta writes, CSV re-chunking, or parquet merge).
-    # For Delta, hand the assembler the run's authoritative per-table schemas
-    # (derived from the same worker_cfg the workers used) so the Delta commit
-    # adopts that schema instead of sniffing an arbitrary part file.
-    sales_schema_by_table = (
-        build_worker_schemas_from_cfg(worker_cfg).schema_by_table
-        if file_format in {"parquet", "deltaparquet"}
-        else None
-    )
-    return _assemble_output(
-        file_format, tables, output_paths, collector,
-        partition_cols, sales_cfg, sales_output, out_folder_p,
-        chunk_size, delete_chunks, merge_parquet, compression,
-        row_group_size, optimize_after_merge,
-        order_id_int64=_order_id_int64,
-        schema_by_table=sales_schema_by_table,
-    )
+        # Stops the merge threads and drops any streamed merge assembly did not
+        # take, also when the pool or assembly fails.
+        if streaming_merge is not None:
+            streaming_merge.abort()
 from .format_writer import SalesOutputFormat
 from .output_assembler import (
     ChunkResultCollector,
     SalesFactResult,
     SalesRunManifest,
+    StreamingParquetMerge,
     _assemble_output,
     build_sales_manifest,
 )

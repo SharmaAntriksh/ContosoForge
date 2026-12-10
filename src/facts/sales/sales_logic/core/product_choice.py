@@ -320,7 +320,10 @@ def _demand(tables, buyers, income_strength, org_strength):
 
     if income_strength > 0:
         level = np.asarray(State.subcat_price_level, dtype=np.float64)
-        weight *= np.exp(income_strength * buyers.income[:, None] * level[None, :])
+        # Incomes take a few hundred values: exp once per value gives the same
+        # numbers as exp per order.
+        incomes, income_row = np.unique(buyers.income, return_inverse=True)
+        weight *= np.exp(income_strength * incomes[:, None] * level[None, :])[income_row]
 
     if org_strength > 0 and buyers.is_org.any():
         org = np.flatnonzero(buyers.is_org)
@@ -357,6 +360,25 @@ def _pick_rows(weight: np.ndarray, u: np.ndarray, rows: Optional[np.ndarray] = N
 
 def _product_in(tables, context, subcat, u) -> np.ndarray:
     out = np.empty(subcat.size, dtype=np.int64)
+    kernels = _kernels()
+    group = np.asarray(subcat, dtype=np.int64)
+    # Subcategories outside [0, n) go to the NumPy code, which indexes them as
+    # it always has (or raises); the kernel would not match it there.
+    if (
+        kernels is not None and group.size
+        and group.min() >= 0 and group.max() < tables.n_subcats
+    ):
+        contexts, row_of = np.unique(context, return_inverse=True)
+        cums = np.stack([
+            tables.context(int(c) // 6, int(c) % 6 // 3, int(c) % 3).cum for c in contexts
+        ])
+        _same_shape(cums.shape[1:], (tables.rows.size + 1,), "Product weights")
+        u = np.asarray(u, dtype=np.float64)
+        _same_shape(u.shape, group.shape, "Draws")
+        kernels.pick_in_groups(
+            cums, tables.offsets, tables.rows, row_of.astype(np.int64, copy=False), group, u, out,
+        )
+        return out
     for c in np.unique(context):
         at = np.flatnonzero(context == c)
         pick = tables.context(int(c) // 6, int(c) % 6 // 3, int(c) % 3)

@@ -297,6 +297,158 @@ def _write_chunk_row_groups(
         writer.write_table(t)
 
 
+class ParquetChunkMerger:
+    """Writes parquet chunk files into one merged file, one chunk at a time.
+
+    ``merge_parquet_files`` gives it every chunk at the end of a run; the sales
+    run gives it each chunk as its worker finishes (``output_assembler``). The
+    merged file is the same either way. It is written to ``<merged>.tmp`` and
+    renamed by :meth:`finish`; :meth:`abort` removes the temp file.
+    """
+
+    def __init__(
+        self,
+        merged_file: PathLike,
+        *,
+        schema_files: Sequence[str] = (),
+        schema_strategy: str = "union",
+        canonical_schema=None,
+        expected_cols: Optional[Sequence[str]] = None,
+        strict_expected: bool = False,
+        reject_extra_cols: bool = False,
+        required_cols: Optional[Set[str]] = None,
+        use_dictionary: Union[bool, Sequence[str]] = True,
+        dict_exclude: Optional[Set[str]] = None,
+        validate_schema_fn: Optional[Callable[[Any], None]] = None,
+        compression: str = DEFAULT_COMPRESSION,
+        compression_level: int | None = None,
+        write_statistics: bool = True,
+        cast_safe: bool = True,
+    ):
+        started = time.perf_counter()
+        self._pa, self._pc, self._pq = _arrow()
+        self.merged_file = os.path.abspath(os.fspath(merged_file))
+        _ensure_dir_for_file(self.merged_file)
+        self.tmp_path = self.merged_file + ".tmp"
+        # Seconds spent merging. Chunks may arrive while workers still run, so
+        # the time from start to finish would also count the waits between them.
+        self.busy_seconds = 0.0
+        self.files: list[str] = []
+        self._expected_cols = expected_cols
+        self._expected_set = frozenset(expected_cols) if expected_cols else None
+        self._strict_expected = strict_expected
+        self._reject_extra_cols = reject_extra_cols
+        self._required_cols = required_cols
+        self._cast_safe = cast_safe
+        self._compression_label = compression
+        self._writer = None
+        try:
+            self.schema, self._writer = _prepare_schema_and_writer(
+                list(schema_files), self.tmp_path,
+                schema_strategy=schema_strategy,
+                canonical_schema=canonical_schema,
+                expected_cols=expected_cols,
+                validate_schema_fn=validate_schema_fn,
+                use_dictionary=use_dictionary,
+                dict_exclude=dict_exclude,
+                compression=compression,
+                compression_level=compression_level,
+                write_statistics=write_statistics,
+                pa=self._pa, pq=self._pq,
+            )
+        except BaseException:
+            self._remove_tmp()
+            raise
+        self.busy_seconds += time.perf_counter() - started
+
+    def add(self, path: str) -> None:
+        """Append every row group of the chunk at ``path``."""
+        started = time.perf_counter()
+        src, reader = _pm_open_parquet(path, self._pa, self._pq)
+        try:
+            chunk_cols = set(reader.schema_arrow.names)
+            _validate_chunk_columns(
+                chunk_cols, self._expected_set,
+                strict_expected=self._strict_expected,
+                reject_extra_cols=self._reject_extra_cols,
+                path=path,
+            )
+            _write_chunk_row_groups(
+                self._writer, reader, self.schema,
+                chunk_cols=chunk_cols,
+                expected_cols=self._expected_cols,
+                required_cols=self._required_cols,
+                cast_safe=self._cast_safe,
+                pa=self._pa, pc=self._pc,
+            )
+        finally:
+            try:
+                src.close()
+            except OSError:
+                pass
+        self.files.append(path)
+        self.busy_seconds += time.perf_counter() - started
+
+    def _close_writer(self) -> None:
+        # Close before renaming or removing: on Windows an open file can be neither.
+        if self._writer is not None:
+            writer, self._writer = self._writer, None
+            writer.close()
+
+    def _remove_tmp(self) -> None:
+        if os.path.exists(self.tmp_path):
+            try:
+                os.remove(self.tmp_path)
+            except OSError:
+                pass
+
+    def abort(self) -> None:
+        """Drop the partial merged file; the chunks stay."""
+        try:
+            self._close_writer()
+        finally:
+            self._remove_tmp()
+
+    def finish(self, *, delete_after: bool = False, log: bool = True, log_prefix: str = "") -> str:
+        """Publish the merged file, optionally delete the chunks, and log the write metric."""
+        started = time.perf_counter()
+        metric_input_stats = artifact_stats(self.files)
+        try:
+            self._close_writer()
+        except BaseException:
+            self._remove_tmp()
+            raise
+        os.replace(self.tmp_path, self.merged_file)
+
+        if delete_after:
+            for path in self.files:
+                try:
+                    os.remove(path)
+                except OSError as ex:
+                    warn(f"[merge] Failed to delete chunk {os.path.basename(path)}: {ex}")
+
+        if log:
+            done(f"{log_prefix}Merged chunks: {os.path.basename(self.merged_file)}".strip())
+        try:
+            metadata = self._pq.ParquetFile(self.merged_file).metadata
+            rows = int(metadata.num_rows) if metadata is not None else None
+            row_groups = int(metadata.num_row_groups) if metadata is not None else 0
+        except (OSError, ValueError):
+            rows = None
+            row_groups = 0
+        log_write_metric(
+            "parquet_merge",
+            elapsed_seconds=self.busy_seconds + (time.perf_counter() - started),
+            input_paths=self.files,
+            output_paths=[self.merged_file],
+            rows=rows,
+            codec=self._compression_label,
+            detail=f"chunks={len(self.files)},row_groups={row_groups}",
+            input_stats=metric_input_stats,
+        )
+        return self.merged_file
+
+
 def _merge_parquet_files_common(
     parquet_files: Iterable[PathLike],
     merged_file: PathLike,
@@ -319,100 +471,39 @@ def _merge_parquet_files_common(
     log_prefix: str = "",
     log: bool = True,
 ) -> Optional[str]:
-    pa, pc, pq = _arrow()
-
     files = _resolve_parquet_files(parquet_files, sort_files=sort_files)
     if not files:
         if log:
             skip(f"{log_prefix}No parquet chunk files to merge".strip())
         return None
 
-    merged_file_abs = os.path.abspath(os.fspath(merged_file))
-    _ensure_dir_for_file(merged_file_abs)
-    metric_started = time.perf_counter()
-    metric_input_stats = artifact_stats(files)
-
     if log:
-        info(f"{log_prefix}Merging {len(files)} chunks: {os.path.basename(merged_file_abs)}".strip())
+        info(f"{log_prefix}Merging {len(files)} chunks: {os.path.basename(os.fspath(merged_file))}".strip())
 
-    # Write to a temp sibling and atomically rename on success (via
-    # atomic_output), so a mid-merge crash never leaves a truncated-but-plausible
-    # file at the final path (which the path-probing packager would happily ship).
-    with atomic_output(merged_file_abs, suffix=".tmp") as tmp_path:
-        schema, writer = _prepare_schema_and_writer(
-            files, tmp_path,
-            schema_strategy=schema_strategy,
-            canonical_schema=canonical_schema,
-            expected_cols=expected_cols,
-            validate_schema_fn=validate_schema_fn,
-            use_dictionary=use_dictionary,
-            dict_exclude=dict_exclude,
-            compression=compression,
-            compression_level=compression_level,
-            write_statistics=write_statistics,
-            pa=pa, pq=pq,
-        )
-
-        expected_set = frozenset(expected_cols) if expected_cols else None
-
-        try:
-            for path in files:
-                src, reader = _pm_open_parquet(path, pa, pq)
-                try:
-                    chunk_cols = set(reader.schema_arrow.names)
-
-                    _validate_chunk_columns(
-                        chunk_cols, expected_set,
-                        strict_expected=strict_expected,
-                        reject_extra_cols=reject_extra_cols,
-                        path=path,
-                    )
-
-                    _write_chunk_row_groups(
-                        writer, reader, schema,
-                        chunk_cols=chunk_cols,
-                        expected_cols=expected_cols,
-                        required_cols=required_cols,
-                        cast_safe=cast_safe,
-                        pa=pa, pc=pc,
-                    )
-                finally:
-                    try:
-                        src.close()
-                    except OSError:
-                        pass
-        finally:
-            # Close the writer before the block exits: on Windows an open file
-            # can be neither renamed (success) nor removed (failure cleanup).
-            writer.close()
-
-    if delete_after:
-        for path in files:
-            try:
-                os.remove(path)
-            except OSError as ex:
-                warn(f"[merge] Failed to delete chunk {os.path.basename(path)}: {ex}")
-
-    if log:
-        done(f"{log_prefix}Merged chunks: {os.path.basename(merged_file_abs)}".strip())
-    try:
-        metadata = pq.ParquetFile(merged_file_abs).metadata
-        rows = int(metadata.num_rows) if metadata is not None else None
-        row_groups = int(metadata.num_row_groups) if metadata is not None else 0
-    except (OSError, ValueError):
-        rows = None
-        row_groups = 0
-    log_write_metric(
-        "parquet_merge",
-        elapsed_seconds=time.perf_counter() - metric_started,
-        input_paths=files,
-        output_paths=[merged_file_abs],
-        rows=rows,
-        codec=compression,
-        detail=f"chunks={len(files)},row_groups={row_groups}",
-        input_stats=metric_input_stats,
+    merger = ParquetChunkMerger(
+        merged_file,
+        schema_files=files,
+        schema_strategy=schema_strategy,
+        canonical_schema=canonical_schema,
+        expected_cols=expected_cols,
+        strict_expected=strict_expected,
+        reject_extra_cols=reject_extra_cols,
+        required_cols=required_cols,
+        use_dictionary=use_dictionary,
+        dict_exclude=dict_exclude,
+        validate_schema_fn=validate_schema_fn,
+        compression=compression,
+        compression_level=compression_level,
+        write_statistics=write_statistics,
+        cast_safe=cast_safe,
     )
-    return merged_file_abs
+    try:
+        for path in files:
+            merger.add(path)
+    except BaseException:
+        merger.abort()
+        raise
+    return merger.finish(delete_after=delete_after, log=log, log_prefix=log_prefix)
 
 
 def _load_expected_cols_schemas():
@@ -493,8 +584,6 @@ def merge_parquet_files(
         Absolute path to the merged file, or ``None`` if no input files
         were found.
     """
-    pa, _, pq = _arrow()
-
     files = [os.path.abspath(p) for p in parquet_files if p and os.path.exists(p)]
     if not files:
         if log:
@@ -503,9 +592,37 @@ def merge_parquet_files(
 
     files.sort()
 
+    return _merge_parquet_files_common(
+        files,
+        merged_file,
+        delete_after=delete_after,
+        compression=compression,
+        compression_level=compression_level,
+        write_statistics=write_statistics,
+        **table_merge_settings(
+            table_name, canonical_schema, files=files, schema_strategy=schema_strategy,
+        ),
+        sort_files=False,
+        log=log,
+    )
+
+
+def table_merge_settings(
+    table_name: str | None,
+    canonical_schema=None,
+    *,
+    files: Sequence[str] = (),
+    schema_strategy: str = "union",
+) -> dict:
+    """The schema and column rules ``merge_parquet_files`` merges ``table_name`` with.
+
+    Keyword arguments for :class:`ParquetChunkMerger`. Without a
+    ``canonical_schema`` it is built from ``files``.
+    """
+    pa, _, pq = _arrow()
     if canonical_schema is None:
         canonical_schema = _pm_build_canonical_schema(
-            files, schema_strategy=schema_strategy, pa=pa, pq=pq
+            list(files), schema_strategy=schema_strategy, pa=pa, pq=pq
         )
 
     expected_cols = _expected_cols_for_table(table_name)
@@ -515,26 +632,14 @@ def merge_parquet_files(
         )
 
     _validate_required(canonical_schema, table_name=table_name)
-    dict_cols = _schema_dict_cols(canonical_schema, table_name=table_name)
-
     required_set = required_pricing_cols_for_table(table_name)
-    required_cols = required_set if required_set else None
-
-    return _merge_parquet_files_common(
-        files,
-        merged_file,
-        delete_after=delete_after,
-        compression=compression,
-        compression_level=compression_level,
-        write_statistics=write_statistics,
+    return dict(
         canonical_schema=canonical_schema,
         expected_cols=expected_cols,
         strict_expected=bool(expected_cols),
         reject_extra_cols=bool(expected_cols),
-        required_cols=required_cols,
-        use_dictionary=dict_cols,
-        sort_files=False,
-        log=log,
+        required_cols=required_set if required_set else None,
+        use_dictionary=_schema_dict_cols(canonical_schema, table_name=table_name),
     )
 
 

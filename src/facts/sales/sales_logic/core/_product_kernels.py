@@ -140,6 +140,40 @@ if AVAILABLE:
                 )
                 out[i, j] = offset == due
         return out
+
+    @njit(cache=True)
+    def pick_in_groups(cums, offsets, rows, context, group, u, out):
+        """Product row drawn within ``group[i]`` by the weights of ``context[i]``.
+
+        ``cums[c]`` is the running weight of context ``c`` over ``rows``, with a
+        leading 0. Same as ``_GroupedPick.__call__``: the point is
+        ``cum[start] + min(u, 1 - 1e-9) * mass``, located by a right-side binary
+        search over the whole running weight and kept within the group.
+        """
+        top = 1.0 - 1e-9
+        size = cums.shape[1]
+        for i in range(group.size):
+            cum = cums[context[i]]
+            g = group[i]
+            lo = offsets[g]
+            hi = offsets[g + 1] - 1
+            start = cum[lo]
+            mass = cum[offsets[g + 1]] - start
+            ui = u[i]
+            at = start + (top if ui > top else ui) * mass
+            left, right = 0, size          # first index with cum > at
+            while left < right:
+                mid = (left + right) >> 1
+                if cum[mid] > at:
+                    right = mid
+                else:
+                    left = mid + 1
+            pos = left - 1
+            if pos < lo:
+                pos = lo
+            if pos > hi:
+                pos = hi
+            out[i] = rows[pos]
 else:
     taste_into = None
     demand_into = None
@@ -147,3 +181,4 @@ else:
     scale_not_carried = None
     pick_rows = None
     due_matrix = None
+    pick_in_groups = None

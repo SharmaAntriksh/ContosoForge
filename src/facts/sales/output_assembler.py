@@ -15,6 +15,8 @@ from __future__ import annotations
 
 import glob
 import os
+import queue
+import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -35,6 +37,7 @@ from .output_paths import (
 )
 from .prep.sales_helpers import _CSV_COPY_BUF
 from .sales_writer import merge_parquet_files, optimize_parquet
+from .sales_writer.parquet_merge import ParquetChunkMerger, table_merge_settings
 
 
 @dataclass(frozen=True)
@@ -173,6 +176,125 @@ class ChunkResultCollector:
         if produced:
             tag = f"chunk{int(r.chunk_idx):04d}"
             work(f"[{completed_units}/{total_units}] {tag} -> " + ", ".join(produced))
+
+
+class _TableStream:
+    """Merges one table's chunks on a background thread, in chunk order."""
+
+    def __init__(self, table: str, merged_path: str, schema, compression: str):
+        self.table = table
+        self.merged_path = merged_path
+        self.schema = schema
+        self.compression = compression
+        self.next_idx = 0
+        self.ready: Dict[int, Optional[str]] = {}
+        self.merger: Optional[ParquetChunkMerger] = None
+        self.error: Optional[Exception] = None
+        self._cancelled = threading.Event()
+        self._queue: "queue.Queue[Optional[str]]" = queue.Queue()
+        self._thread = threading.Thread(
+            target=self._run, name=f"merge-{table}", daemon=True)
+        self._thread.start()
+
+    def chunk_done(self, idx: int, path: Optional[str]) -> None:
+        """Record chunk ``idx`` (``None``: no file for this table); queue what is now in order."""
+        self.ready[idx] = path
+        while self.next_idx in self.ready:
+            ready_path = self.ready.pop(self.next_idx)
+            self.next_idx += 1
+            if ready_path is not None:
+                self._queue.put(os.path.abspath(ready_path))
+
+    def _run(self) -> None:
+        # Anything else ends the thread; take() then sees missing chunks and
+        # leaves the table to the end-of-run merge.
+        while True:
+            path = self._queue.get()
+            if path is None:
+                return
+            if self.error is not None or self._cancelled.is_set():
+                continue
+            try:
+                if self.merger is None:
+                    self.merger = ParquetChunkMerger(
+                        self.merged_path, compression=self.compression,
+                        **table_merge_settings(self.table, self.schema),
+                    )
+                self.merger.add(path)
+            # Reading or writing errors, Arrow's included (ArrowInvalid is a
+            # ValueError, and so on). The end-of-run merge reads the same
+            # chunks and reports the error.
+            except (OSError, ValueError, TypeError, KeyError, IndexError,
+                    NotImplementedError, SalesError) as exc:
+                self.error = exc
+
+    def stop(self) -> None:
+        """Wait for every queued chunk to be merged."""
+        self._queue.put(None)
+        self._thread.join()
+
+    def abort(self) -> None:
+        """Skip the chunks still queued and drop the partial file."""
+        self._cancelled.set()
+        self.stop()
+        if self.merger is not None:
+            self.merger.abort()
+            self.merger = None
+
+
+class StreamingParquetMerge:
+    """Merges parquet chunks while the workers still run.
+
+    The end-of-run merge reads every chunk after the last worker finishes, while
+    the main process sat idle during the worker phase. Here each table gets a
+    thread that appends chunks in chunk order as they arrive. That is the
+    sorted-name order the end-of-run merge uses, since chunk names carry a
+    four-digit index, so it is only used for fewer than 10,000 chunks. At the end
+    :meth:`take` hands over a table's merged file only when the chunks it holds
+    are exactly the ones the end-of-run merge would read; otherwise that merge
+    runs as before.
+    """
+
+    def __init__(self, tables, output_paths, total_chunks: int, compression: str, schema_by_table):
+        self.streams: Dict[str, _TableStream] = {}
+        self.total_chunks = int(total_chunks)
+        if self.total_chunks > 10_000 or not schema_by_table:
+            return
+        for t in tables:
+            schema = schema_by_table.get(t)
+            if schema is not None:
+                self.streams[t] = _TableStream(
+                    t, output_paths.merged_path(t), schema, compression)
+
+    def record(self, r: ChunkResult) -> None:
+        for t, stream in self.streams.items():
+            out = r.outputs.get(t)
+            stream.chunk_done(int(r.chunk_idx), out if isinstance(out, str) else None)
+
+    def take(self, table: str, chunks: List[str], delete_after: bool) -> bool:
+        """Publish ``table``'s streamed merge if it holds exactly ``chunks``; False to merge normally."""
+        stream = self.streams.pop(table, None)
+        if stream is None:
+            return False
+        stream.stop()
+        merger = stream.merger
+        if (
+            stream.error is not None
+            or merger is None
+            or stream.next_idx != self.total_chunks
+            or merger.files != [os.path.abspath(c) for c in sorted(chunks)]
+        ):
+            if merger is not None:
+                merger.abort()
+            return False
+        merger.finish(delete_after=delete_after, log=False)
+        return True
+
+    def abort(self) -> None:
+        """Stop every thread and drop the partial files; the chunks stay."""
+        for stream in self.streams.values():
+            stream.abort()
+        self.streams.clear()
 
 
 def _merge_parquet_job(job: tuple) -> None:
@@ -324,7 +446,7 @@ def _assemble_output(
     partition_cols, sales_cfg, sales_output, out_folder_p,
     chunk_size, delete_chunks, merge_parquet, compression,
     row_group_size, optimize_after_merge,
-    *, order_id_int64=False, schema_by_table=None,
+    *, order_id_int64=False, schema_by_table=None, streaming_merge=None,
 ):
     """Post-pool output assembly: delta writes, CSV re-chunking, or parquet merge.
 
@@ -407,6 +529,7 @@ def _assemble_output(
         if merge_parquet:
             merge_jobs = []
             skipped = []
+            streamed = []
 
             for t in tables:
                 chunks = sorted(
@@ -416,16 +539,22 @@ def _assemble_output(
                 if not chunks:
                     skipped.append(t)
                     continue
+                if streaming_merge is not None and streaming_merge.take(t, chunks, bool(delete_chunks)):
+                    streamed.append(t)
+                    continue
                 merge_jobs.append((t, chunks, output_paths.merged_path(t)))
 
-            if merge_jobs:
-                short = {
-                    TABLE_SALES: "sales",
-                    TABLE_SALES_ORDER_DETAIL: "detail",
-                    TABLE_SALES_ORDER_HEADER: "header",
-                    TABLE_SALES_RETURN: "return",
-                }
+            short = {
+                TABLE_SALES: "sales",
+                TABLE_SALES_ORDER_DETAIL: "detail",
+                TABLE_SALES_ORDER_HEADER: "header",
+                TABLE_SALES_RETURN: "return",
+            }
+            if streamed:
+                info("Merged parquet while workers ran: "
+                     + ", ".join(short.get(t, t) for t in streamed))
 
+            if merge_jobs:
                 counts = [(short.get(t, t), len(chunks)) for (t, chunks, _out) in merge_jobs]
 
                 if len({c for _, c in counts}) == 1:
@@ -470,20 +599,22 @@ def _assemble_output(
                         ),
                         log=False,
                     )
-
-                if optimize_after_merge:
-                    info("Optimize parquet: sorting merged files...")
-                    for t, _chunks, out in merge_jobs:
-                        result = optimize_parquet(
-                            out,
-                            table_name=t,
-                            compression=compression,
-                            row_group_size=row_group_size,
-                        )
-                        if result:
-                            info(f"  Optimized: {os.path.basename(out)}")
-            else:
+            elif not streamed:
                 info("Merge parquet: none")
+
+            merged_tables = streamed + [t for (t, _chunks, _out) in merge_jobs]
+            if optimize_after_merge and merged_tables:
+                info("Optimize parquet: sorting merged files...")
+                for t in merged_tables:
+                    out = output_paths.merged_path(t)
+                    result = optimize_parquet(
+                        out,
+                        table_name=t,
+                        compression=compression,
+                        row_group_size=row_group_size,
+                    )
+                    if result:
+                        info(f"  Optimized: {os.path.basename(out)}")
 
         return _make_result()
 

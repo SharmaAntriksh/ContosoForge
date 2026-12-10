@@ -195,10 +195,12 @@ class _WorkerCaches:
       offset alone (per CLAUDE.md gotcha #27, ``m`` fully determines the value
       given the worker-constant inputs).
     - ``delta_pcols``: the Delta partition-column set read once from State.
+    - ``salesperson``: ``(eff, _SalespersonTable)`` for State's constant
+      salesperson bridge, built on the first chunk.
     """
 
     __slots__ = (
-        "products", "eligible", "month_pool", "delta_pcols",
+        "products", "eligible", "month_pool", "delta_pcols", "salesperson",
     )
 
     def __init__(self) -> None:
@@ -209,6 +211,7 @@ class _WorkerCaches:
         self.eligible: dict = {}
         self.month_pool: dict = {}
         self.delta_pcols = None
+        self.salesperson: tuple | None = None
 
 
 _CACHES = _WorkerCaches()
@@ -701,6 +704,121 @@ def _sample_salesperson_vectorized(
     return out
 
 
+_DAY_BITS = np.int64(40)
+_DAY_BIAS = np.int64(1) << np.int64(39)
+
+
+class _SalespersonTable:
+    """The salesperson bridge as day segments, for :func:`_sample_salesperson`.
+
+    For each store the assignment starts and ends cut time into segments; on
+    each segment a fixed set of employees is active. Segments with the same set
+    form one group, numbered in (store, set) order, which is the order in which
+    :func:`_sample_salesperson_vectorized` draws. ``keys`` holds each segment's
+    first day as ``store << 40 | (day + 2**39)``, so one searchsorted finds the
+    segment of any (store, day).
+
+    Stores with more than 63 employees are drawn one day at a time by that
+    function, so each of their segments is its own group, marked in
+    ``segment_wide``, and the sampler draws it per day.
+    """
+
+    def __init__(self, eff: dict):
+        keys, seg_group, seg_wide = [], [], []
+        self.groups: list = []   # (employee keys, CDF or None when the weights are all zero)
+        for sk in sorted(int(s) for s in eff):
+            emp_keys, start_d, end_d, weights = eff[sk]
+            emp_keys = np.asarray(emp_keys, dtype=np.int32)
+            start_d = np.asarray(start_d, dtype="datetime64[D]")
+            end_d = np.asarray(end_d, dtype="datetime64[D]")
+            weights = np.asarray(weights, dtype=np.float64)
+            non_mgr = (emp_keys < 30_000_000) | (emp_keys >= 40_000_000)
+            emp_keys, start_d, end_d, weights = (
+                emp_keys[non_mgr], start_d[non_mgr], end_d[non_mgr], weights[non_mgr])
+            if emp_keys.size == 0:
+                continue
+            start = np.where(np.isnat(start_d), _FAR_PAST, start_d).astype(np.int64)
+            end = np.where(np.isnat(end_d), _FAR_FUTURE, end_d).astype(np.int64)
+            cuts = np.unique(np.concatenate([start, end + 1]))
+            active = (start[:, None] <= cuts[None, :]) & (cuts[None, :] <= end[:, None])
+            wide = emp_keys.size > 63
+            if wide:
+                any_active = active.any(axis=0)
+                group = np.full(cuts.size, -1, dtype=np.int64)
+                group[any_active] = len(self.groups) + np.arange(int(any_active.sum()))
+                masks = [active[:, j] for j in np.flatnonzero(any_active)]
+            else:
+                powers = np.uint64(1) << np.arange(emp_keys.size, dtype=np.uint64)
+                pattern = active.astype(np.uint64).T @ powers
+                patterns = np.unique(pattern[pattern != 0])
+                group = np.where(
+                    pattern == 0, -1, len(self.groups) + np.searchsorted(patterns, pattern))
+                masks = [active[:, int(np.flatnonzero(pattern == pat)[0])] for pat in patterns]
+            for mask in masks:
+                w2 = weights[mask]
+                self.groups.append((
+                    emp_keys[mask],
+                    None if float(w2.sum()) <= 1e-12 else _normalize_cdf(w2),
+                ))
+            keys.append((np.int64(sk) << _DAY_BITS) + _DAY_BIAS + cuts)
+            seg_group.append(group)
+            seg_wide.append(np.full(cuts.size, wide))
+        self.keys = np.concatenate(keys) if keys else np.empty(0, dtype=np.int64)
+        self.segment_group = (
+            np.concatenate(seg_group).astype(np.int64) if seg_group else np.empty(0, dtype=np.int64))
+        self.segment_wide = np.concatenate(seg_wide) if seg_wide else np.empty(0, dtype=bool)
+
+
+def _sample_salesperson(
+    store_ids: np.ndarray,
+    dates_D: np.ndarray,
+    eff: dict,
+    rng: np.random.Generator,
+) -> np.ndarray:
+    """Same picks and RNG use as :func:`_sample_salesperson_vectorized`, faster.
+
+    Rows are ordered as that function visits them: by store, then by set of
+    active employees (or by day, in a store of more than 63), then day, then
+    row. Each run of rows with the same store and set (or day) gets one draw.
+    """
+    n = store_ids.shape[0]
+    out = np.full(n, -1, dtype=np.int32)
+    if not isinstance(eff, dict) or not eff or n == 0:
+        return out
+    # Keyed by the bridge object: State's bridge is bound once per worker and
+    # never changed in place, so a new bridge is a new dict.
+    cached = _CACHES.salesperson
+    if cached is None or cached[0] is not eff:
+        cached = _CACHES.salesperson = (eff, _SalespersonTable(eff))
+    table = cached[1]
+    store = store_ids.astype(np.int64)
+    day = dates_D.astype("datetime64[D]").astype(np.int64)
+    key = (store << _DAY_BITS) + _DAY_BIAS + day
+    seg = np.searchsorted(table.keys, key, side="right") - 1
+    found = seg >= 0
+    found[found] = (table.keys[seg[found]] >> _DAY_BITS) == store[found]
+    group = np.full(n, -1, dtype=np.int64)
+    group[found] = table.segment_group[seg[found]]
+    rows = np.flatnonzero(group >= 0)
+    if rows.size == 0:
+        return out
+    draw = np.where(table.segment_wide[seg[rows]], day[rows], group[rows])
+    order_in = np.lexsort((rows, key[rows], draw, store[rows]))
+    order = rows[order_in]
+    run_store, run_draw = store[order], draw[order_in]
+    starts = np.flatnonzero(np.concatenate((
+        [True], (run_store[1:] != run_store[:-1]) | (run_draw[1:] != run_draw[:-1]))))
+    ends = np.append(starts[1:], order.size)
+    for a, b in zip(starts.tolist(), ends.tolist()):
+        emp_keys, cdf = table.groups[int(group[order[a]])]
+        if cdf is None:
+            picked = emp_keys[rng.integers(0, emp_keys.size, size=b - a)]
+        else:
+            picked = emp_keys[np.searchsorted(cdf, rng.random(b - a), side="right")]
+        out[order[a:b]] = picked
+    return out
+
+
 def _empty_table(schema: pa.Schema) -> pa.Table:
     """Return a zero-row table with the exact schema types."""
     arrays = [pa.array([], type=f.type, safe=False) for f in schema]
@@ -863,7 +981,7 @@ def _assign_salespersons(
     order_date_sp = order_dates[first_idx].astype("datetime64[D]", copy=False)
 
     if isinstance(eff, dict) and eff:
-        salesperson_order = _sample_salesperson_vectorized(
+        salesperson_order = _sample_salesperson(
             order_store_sp, order_date_sp, eff, rng)
     else:
         salesperson_order = np.full(uniq_orders.size, -1, dtype=np.int32)
