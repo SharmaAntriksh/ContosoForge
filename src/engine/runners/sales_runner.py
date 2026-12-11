@@ -199,6 +199,8 @@ def run_sales_pipeline(sales_cfg, fact_out, parquet_dims, cfg, *, force_regenera
     - Customer lifecycle is fully driven by customers.parquet; this runner does NOT filter customers.
     - Product active_ratio filtering is applied here at load time (no longer stored in dimension).
     - CSV / Delta outputs are regenerated per run; Parquet output folder is preserved (not pre-deleted).
+
+    Returns the packaged final output folder.
     """
 
     # --- Resolve paths
@@ -424,4 +426,4 @@ def run_sales_pipeline(sales_cfg, fact_out, parquet_dims, cfg, *, force_regenera
 
         _run_step("Quality Report", _do_report)
 
-    return None
+    return final_folder_result

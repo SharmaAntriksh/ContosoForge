@@ -18,8 +18,7 @@ set "EXITCODE=%ERRORLEVEL%"
 
 echo.
 if not "%EXITCODE%"=="0" goto failed
-echo Done. The dataset is in a new timestamped folder inside the output
-echo folder that config.yaml names in defaults.final_output.
+echo Done. The last log line above names the new output folder.
 goto finish
 
 :failed

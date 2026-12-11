@@ -278,6 +278,7 @@ def run_pipeline(
             info("Random mode ON — all seeds will use OS entropy (non-deterministic run).")
         info("Starting full pipeline.")
         dim_summary = None
+        final_folder = None
 
         if only != "sales":
             dim_summary = generate_dimensions(cfg, parquet_dims, force_regenerate=force_regenerate)
@@ -285,7 +286,7 @@ def run_pipeline(
         if only != "dimensions":
             # Config-level quality_report toggle (CLI --no-report overrides)
             _report = report and bool(getattr(sales_cfg, "quality_report", True))
-            run_sales_pipeline(sales_cfg, fact_out, parquet_dims, cfg, report=_report)
+            final_folder = run_sales_pipeline(sales_cfg, fact_out, parquet_dims, cfg, report=_report)
 
         # ----------------------------
         # Final cleanup (scratch)
@@ -315,11 +316,15 @@ def run_pipeline(
 
         elapsed = time.time() - start_ts
         done(f"All pipelines completed in {fmt_sec(elapsed)}.")
+        # Last line of the run, so the new dataset is easy to find.
+        if final_folder is not None:
+            done(f"Output folder: {Path(final_folder).name}")
 
         return {
             "ok": True,
             "dry_run": False,
             "only": only,
+            "final_folder": str(final_folder) if final_folder is not None else None,
             "force_regenerate": sorted(force_regenerate),
             "parquet_dims": str(parquet_dims),
             "fact_out_scratch": str(fact_out),

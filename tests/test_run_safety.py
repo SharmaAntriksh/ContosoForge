@@ -114,6 +114,24 @@ def test_clean_removes_datasets_only_after_success(ws, old_dataset, monkeypatch)
     assert [p.name for p in ws.final.iterdir()] == ["new run"]
 
 
+def test_run_ends_by_naming_the_output_folder(ws, monkeypatch, capsys):
+    folder = ws.final / "2026-01-01 Customers 400 Sales 3K Parquet"
+    monkeypatch.setattr(pipeline_runner, "generate_dimensions", lambda *a, **k: {})
+    monkeypatch.setattr(pipeline_runner, "run_sales_pipeline", lambda *a, **k: folder)
+    result = ws.run()
+    assert result["final_folder"] == str(folder)
+    lines = capsys.readouterr().out.strip().splitlines()
+    assert "All pipelines completed" in lines[-2]
+    assert lines[-1].endswith(f"| Output folder: {folder.name}")
+
+
+def test_dimensions_only_run_names_no_output_folder(ws, monkeypatch, capsys):
+    monkeypatch.setattr(pipeline_runner, "generate_dimensions", lambda *a, **k: {})
+    result = ws.run(only="dimensions")
+    assert result["final_folder"] is None
+    assert "Output folder:" not in capsys.readouterr().out
+
+
 @pytest.mark.parametrize("dims", ["dims", "work/dims", "."])
 def test_clean_keeps_working_folders_inside_the_output_root(ws, old_dataset, monkeypatch, dims):
     """The dimensions this run just built must survive, wherever they live."""
