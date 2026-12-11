@@ -68,13 +68,18 @@ powershell -ExecutionPolicy Bypass -File .\scripts\create_venv.ps1
 
 ### 3. Generate your first dataset
 
-Choose either option below.
+Choose any option below.
 
 ### Option A: Use the web interface (recommended for new users)
+
+Double-click **`Open Web UI.cmd`** in the ContosoForge folder, or run:
 
 ```powershell
 .\scripts\run_web.ps1
 ```
+
+Both start the same way: they first bring `.venv` up to date with `uv.lock`,
+creating it on first use, without removing extras such as the dev tools.
 
 Your browser opens to `http://127.0.0.1:8502` in **Quick Start**. Work through
 the six short steps:
@@ -93,7 +98,8 @@ logs appear below the review while generation is running.
 
 ![ContosoForge pipeline run status](docs/assets/web-pipeline-run.png)
 
-Press `Ctrl+C` in PowerShell when you want to stop the web server.
+Press `Ctrl+C` in PowerShell when you want to stop the web server. If you
+started it with `Open Web UI.cmd`, close its window instead.
 
 The web interface is self-contained: its production JavaScript and styles are
 included in the repository, so launching it does not require Node.js or access
@@ -125,6 +131,19 @@ For a smaller, easier-to-explore first dataset:
 ```
 
 CLI overrides affect only that run; they do not modify `config.yaml`.
+
+### Option C: Edit config.yaml, then double-click
+
+Open `config.yaml` in any text editor. The most common settings are sales
+rows, customers, stores, and products in `scale`; the date range in
+`defaults.dates`; the output format in `sales.file_format`; and worker
+processes in `sales.advanced.workers`. Change them, save, then
+double-click **`Generate Dataset.cmd`** to generate. Unlike CLI overrides,
+these edits stay until you change them back.
+
+The web interface reads `config.yaml` when it starts, so restart it to pick up
+edits made while it is running. Quick Start choices stay in the web
+interface's memory and never reach `Generate Dataset.cmd`.
 
 Before a large or unfamiliar run, validate the resolved configuration without
 generating data:

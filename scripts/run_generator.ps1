@@ -77,11 +77,12 @@ function Invoke-SyncVenv {
     $sync = Join-Path (Join-Path $Root "scripts") "sync_venv.ps1"
     if (-not (Test-Path -LiteralPath $sync)) { return }
 
+    # -Inexact: install what is missing, but keep extras such as pytest.
     try {
-        & $sync -VenvDir $VenvFolder -Quiet | Out-Null
+        & $sync -VenvDir $VenvFolder -Quiet -Inexact | Out-Null
         if ($LASTEXITCODE -ne 0) { throw "sync_venv returned $LASTEXITCODE" }
     } catch {
-        & $sync | Out-Null
+        & $sync -Inexact | Out-Null
         if ($LASTEXITCODE -ne 0) { throw "sync_venv returned $LASTEXITCODE" }
     }
 }

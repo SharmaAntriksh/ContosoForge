@@ -221,18 +221,21 @@ function Build-UvSyncArgs {
     <#
     .SYNOPSIS
         Assemble the argument array for `uv sync`, shared by create_venv/sync_venv.
-        Extras are appended unless -Minimal is set.
+        Extras are appended unless -Minimal is set. -Inexact installs what is
+        missing but never removes packages, such as the dev extra's pytest.
     #>
     param(
         [Parameter(Mandatory)][string]$ProjectRoot,
         [switch]$Dev,
         [switch]$Minimal,
         [string[]]$Extras = @(),
-        [switch]$Quiet
+        [switch]$Quiet,
+        [switch]$Inexact
     )
 
     $uvArgs = @("sync", "--project", $ProjectRoot)
     $uvArgs += if ($Dev) { "--dev" } else { "--no-dev" }
+    if ($Inexact) { $uvArgs += "--inexact" }
     if (-not $Minimal) {
         foreach ($x in $Extras) {
             if (-not [string]::IsNullOrWhiteSpace($x)) { $uvArgs += @("--extra", $x) }

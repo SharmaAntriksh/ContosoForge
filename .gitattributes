@@ -1,0 +1,5 @@
+# cmd.exe can miss goto labels in batch files with LF-only line endings, so
+# check out the double-click launchers with CRLF on every platform and in
+# GitHub's ZIP downloads.
+*.cmd text eol=crlf
+*.bat text eol=crlf

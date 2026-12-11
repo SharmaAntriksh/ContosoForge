@@ -19,6 +19,10 @@
 #   .\scripts\sync_venv.ps1 -Minimal             # core deps including both database drivers
 #   .\scripts\sync_venv.ps1 -Extras sql          # core deps including both database drivers
 #   .\scripts\sync_venv.ps1 -Quiet
+#   .\scripts\sync_venv.ps1 -Inexact            # install what is missing, remove nothing
+#
+# The launchers (run_generator.ps1, run_web.ps1) sync with -Inexact, so a
+# venv set up with the dev extra keeps pytest, httpx and ruff.
 #
 # Both database drivers are core dependencies. The sql/postgres extras remain
 # compatibility aliases; -Minimal skips only optional extras. See README.
@@ -33,6 +37,7 @@ param(
     [string[]]$Extras = @(),
     [switch]$Minimal,
     [switch]$Quiet,
+    [switch]$Inexact,
     [string]$ProjectRoot
 )
 
@@ -65,7 +70,7 @@ try {
 
     Log "Using uv sync (locked dependencies)" -Level ok
 
-    $uvArgs = Build-UvSyncArgs -ProjectRoot $RootPath -Dev:$Dev -Minimal:$Minimal -Extras $Extras -Quiet:$Quiet
+    $uvArgs = Build-UvSyncArgs -ProjectRoot $RootPath -Dev:$Dev -Minimal:$Minimal -Extras $Extras -Quiet:$Quiet -Inexact:$Inexact
     Invoke-Checked -Exe "uv" -Arguments $uvArgs -ErrorMessage "uv sync failed."
     Log "Virtual environment synced successfully (uv, locked)." -Level ok
     exit 0
